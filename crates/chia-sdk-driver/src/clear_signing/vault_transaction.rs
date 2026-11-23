@@ -1142,7 +1142,7 @@ fn parse_vault(
         &verified_spends,
         launcher_id,
         &p2_puzzle_hash_set,
-        &trade,
+        trade,
         &asserted_payments,
     )?;
 
@@ -1479,12 +1479,7 @@ fn build_asset_flows(
 ) -> Vec<AssetFlow> {
     // The children of a spend that isn't bound to its message may not be created, so they aren't counted as outputs.
     // A verified spend of one of them is counted as an input instead.
-    let child_coin_ids: HashSet<Bytes32> = spends
-        .iter()
-        .filter(|spend| !spend.custody.is_unbound())
-        .flat_map(|spend| spend.children.iter())
-        .map(|child| child.asset.coin().coin_id())
-        .collect();
+    let child_coin_ids = child_coin_ids(spends);
     let spend_by_coin_id: HashMap<Bytes32, &VerifiedSpend> = spends
         .iter()
         .map(|spend| (spend.asset.coin().coin_id(), spend))
@@ -1679,6 +1674,18 @@ fn calculate_p2_puzzle_hashes(reveals: &Reveals, launcher_id: Bytes32) -> Vec<By
     }
 
     p2_puzzle_hashes
+}
+
+/// The coin ids of the children of the spends. A spend whose coin isn't one of them is an input of the transaction,
+/// since its coin existed before it. The children of a spend that isn't bound to the vault's message (see
+/// [`CustodyInfo::is_unbound`]) are left out, since they may not be created, so a spend of one is an input.
+pub(super) fn child_coin_ids(spends: &[VerifiedSpend]) -> HashSet<Bytes32> {
+    spends
+        .iter()
+        .filter(|spend| !spend.custody.is_unbound())
+        .flat_map(|spend| &spend.children)
+        .map(|child| child.asset.coin().coin_id())
+        .collect()
 }
 
 /// The children of the spends that aren't spent again by another spend in the list, which are the coins that remain
