@@ -6417,7 +6417,7 @@ fn test_clear_signing_take_nonce_bound(#[values(false, true)] taker_claims: bool
 }
 
 /// A coin spend that the vault authorizes by message can't receive another message. The vault's
-/// message is the same in every transaction that approves the spend, so a second RECEIVE_MESSAGE
+/// message is the same in every transaction that approves the spend, so a second `RECEIVE_MESSAGE`
 /// could take it from another vault transaction, and one spend would satisfy both.
 #[rstest]
 fn test_clear_signing_extra_receive_message() -> Result<()> {
