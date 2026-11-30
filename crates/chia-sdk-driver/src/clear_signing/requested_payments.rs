@@ -112,9 +112,9 @@ impl TradeContext {
     /// can't exist without it. A spend that's only verified because the transaction asserts it isn't included if its
     /// coin can be spent another way (a clawback by its other paths, or a revocable CAT by its hidden puzzle), or
     /// isn't a descendant at all, since any number of transactions confirmed together can assert the same spend, and
-    /// one of them could spend the coin the other way. This assumes that the conditions the vault commits to don't
-    /// themselves receive another message from it, which would let the coin's one spend take a message from a second
-    /// transaction too.
+    /// one of them could spend the coin the other way. The conditions the vault commits to can't receive another
+    /// message ([`DriverError::UnexpectedReceiveMessage`]), which would let the coin's one spend take the same message
+    /// from a second transaction too.
     ///
     /// The nonce can commit to one of these coins, or to all of them that aren't created by another verified spend,
     /// which are the coins an offer made by the transaction offers. It commits to a set of coins if it's
