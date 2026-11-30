@@ -5,14 +5,15 @@ use std::{
 
 use chia_protocol::{Bytes32, Coin, CoinSpend};
 use chia_puzzle_types::singleton::SingletonArgs;
-use clvm_traits::ToClvm;
+use clvm_traits::{ToClvm, clvm_quote};
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 use indexmap::{IndexMap, IndexSet};
 
 use crate::{
-    AssetInfo, BagAsset, ClawbackV2, DriverError, P2ConditionsOrSingleton, Puzzle,
-    RequestedPayments, SecureTheBag, Spend, VAULT_AMOUNT, VaultVersion,
+    AssetInfo, BagAsset, ClawbackV2, DriverError, P2ConditionsOrSingleton,
+    P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, SecureTheBag, Spend, VAULT_AMOUNT,
+    VaultVersion,
 };
 
 /// The current custody hash and coin of the vault being signed for, which are revealed with
@@ -111,6 +112,7 @@ pub struct RevealedControlledVault {
 pub struct Reveals {
     coin_spends: IndexMap<Bytes32, RevealedCoinSpend>,
     p2_puzzles: HashMap<TreeHash, RevealedP2Puzzle>,
+    p2_conditions_or_singleton_versions: HashMap<TreeHash, P2ConditionsOrSingletonVersion>,
     bags: HashMap<(Bytes32, BagAsset), Arc<SecureTheBag>>,
     requested_payments: RequestedPayments,
     asset_info: AssetInfo,
@@ -129,6 +131,7 @@ impl Default for Reveals {
         Self {
             coin_spends: IndexMap::new(),
             p2_puzzles: HashMap::new(),
+            p2_conditions_or_singleton_versions: HashMap::new(),
             bags: HashMap::new(),
             requested_payments: RequestedPayments::default(),
             asset_info: AssetInfo::default(),
@@ -237,11 +240,51 @@ impl Reveals {
     }
 
     /// Reveals a p2 conditions or singleton puzzle, so that we can look it up by p2 puzzle hash.
+    ///
+    /// Only the hash of its fixed path is known this way, which could be any puzzle. A spend of the coin's singleton
+    /// path then isn't bound to the vault's message, since the fixed path could receive the same message while
+    /// outputting other conditions. Reveal the fixed path with
+    /// [`reveal_p2_conditions_or_singleton_fixed_path`](Self::reveal_p2_conditions_or_singleton_fixed_path) instead
+    /// when its quoted conditions hash is known.
     pub fn reveal_p2_conditions_or_singleton(&mut self, p2: P2ConditionsOrSingleton) {
         self.p2_puzzles.insert(
             p2.tree_hash(),
             RevealedP2Puzzle::P2ConditionsOrSingleton(p2),
         );
+    }
+
+    /// Reveals a p2 conditions or singleton puzzle along with the tree hash of the conditions that its fixed path
+    /// outputs (the list itself, not quoted), from which the fixed path's [`P2ConditionsOrSingletonVersion`] is found.
+    /// Returns [`DriverError::WrongP2ConditionsOrSingletonFixedPath`] if the fixed path doesn't output them in either
+    /// version.
+    ///
+    /// The conditions are quoted here rather than taking a quoted conditions hash, since a
+    /// [`FixedPuzzleMember`](chia_sdk_types::puzzles::FixedPuzzleMember) only fixes the hash of its delegated puzzle.
+    /// If that puzzle weren't known to be a quote, it could output whatever its solution says.
+    ///
+    /// A spend of the coin's singleton path is only bound to the vault's message if the fixed path is the
+    /// [`FixedPuzzleMember`](P2ConditionsOrSingletonVersion::FixedPuzzleMember) version. That fixed path can only output
+    /// its quoted conditions, which can't receive the message, since the message commits to the coin id and therefore to
+    /// the fixed path. A [`Legacy`](P2ConditionsOrSingletonVersion::Legacy) fixed path also runs a delegated puzzle that
+    /// anyone can choose, so it can receive the message while outputting other conditions.
+    pub fn reveal_p2_conditions_or_singleton_fixed_path(
+        &mut self,
+        p2: P2ConditionsOrSingleton,
+        conditions_hash: Bytes32,
+    ) -> Result<(), DriverError> {
+        let quoted_conditions_hash = clvm_quote!(TreeHash::from(conditions_hash))
+            .tree_hash()
+            .into();
+
+        let version = p2
+            .match_quoted_conditions_hash(quoted_conditions_hash)
+            .ok_or(DriverError::WrongP2ConditionsOrSingletonFixedPath)?;
+
+        self.reveal_p2_conditions_or_singleton(p2);
+        self.p2_conditions_or_singleton_versions
+            .insert(p2.tree_hash(), version);
+
+        Ok(())
     }
 
     /// Reveals a Secure the Bag, so that a coin created with its root hash and total amount is shown as the bag's
@@ -357,6 +400,18 @@ impl Reveals {
     /// The revealed p2 puzzle with the puzzle hash, if any.
     pub fn p2_puzzle(&self, puzzle_hash: TreeHash) -> Option<&RevealedP2Puzzle> {
         self.p2_puzzles.get(&puzzle_hash)
+    }
+
+    /// The version of the revealed p2 conditions or singleton puzzle with the puzzle hash, if its fixed path was
+    /// revealed with
+    /// [`reveal_p2_conditions_or_singleton_fixed_path`](Self::reveal_p2_conditions_or_singleton_fixed_path).
+    pub fn p2_conditions_or_singleton_version(
+        &self,
+        puzzle_hash: TreeHash,
+    ) -> Option<P2ConditionsOrSingletonVersion> {
+        self.p2_conditions_or_singleton_versions
+            .get(&puzzle_hash)
+            .copied()
     }
 
     /// The revealed bag with the root hash and asset, if any.

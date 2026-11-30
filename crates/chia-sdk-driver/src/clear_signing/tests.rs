@@ -20,20 +20,20 @@ use chia_sdk_types::{
     tree_hash_notarized_payment,
 };
 use clvm_traits::{clvm_list, clvm_quote};
-use clvm_utils::{ToTreeHash, tree_hash};
+use clvm_utils::{ToTreeHash, TreeHash, tree_hash};
 use clvmr::NodePtr;
 use rstest::rstest;
 
 use crate::{
     Action, AssetFlow, BURN_PUZZLE_HASH, BagAsset, BagCoin, BagFormat, BagPayment, Bulletin,
     BulletinMessage, Cat, CatInfo, CatSpend, ClawbackInfo, ClawbackPath, ClawbackV2,
-    ClearSigningAsset, CustodyInfo, Delta, Deltas, DriverError, DropCoin, FeeAction, HashedPtr, Id,
-    IssuanceKind, Layer, LinkedOffer, Nft, NftInfo, OfferPreSplitInfo, OptionInfo,
-    P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, ParsedAsset, ParsedBagPayment,
-    ParsedChild, Puzzle, Reveals, SecureTheBag, SecureTheBagInfo, SingleCatSpend, Spend,
-    SpendContext, SpendKind, Spends, TestP2Puzzle, TestVault, TransactionData, TransferNftById,
-    TransferType, VaultOutput, VaultTransaction, get_extra_delta_message, iter_final_children,
-    parse_vault_transaction,
+    ClearSigningAsset, ClearSigningOptions, CustodyInfo, Delta, Deltas, DriverError, DropCoin,
+    FeeAction, HashedPtr, Id, IssuanceKind, Layer, LinkedOffer, Nft, NftInfo, OfferPreSplitInfo,
+    OptionInfo, P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, ParsedAsset,
+    ParsedBagPayment, ParsedChild, Puzzle, Reveals, SecureTheBag, SecureTheBagInfo, SingleCatSpend,
+    Spend, SpendContext, SpendKind, Spends, TestP2Puzzle, TestVault, TransactionData,
+    TransferNftById, TransferType, VaultOutput, VaultTransaction, get_extra_delta_message,
+    iter_final_children, parse_vault_transaction, parse_vault_transaction_with_options,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3460,6 +3460,15 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_fixed(
     Ok(())
 }
 
+/// How a [`P2ConditionsOrSingleton`] is revealed to clear signing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum P2ConditionsOrSingletonReveal {
+    /// Only the puzzle, whose fixed path is an unknown hash.
+    Puzzle,
+    /// The puzzle along with the quoted conditions hash of its fixed path.
+    FixedPath,
+}
+
 #[rstest]
 fn test_clear_signing_spend_p2_conditions_or_singleton_vault(
     #[values(
@@ -3467,6 +3476,12 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_vault(
         P2ConditionsOrSingletonVersion::FixedPuzzleMember
     )]
     version: P2ConditionsOrSingletonVersion,
+    #[values(
+        P2ConditionsOrSingletonReveal::Puzzle,
+        P2ConditionsOrSingletonReveal::FixedPath
+    )]
+    reveal: P2ConditionsOrSingletonReveal,
+    #[values(true, false)] allow_unbound: bool,
 ) -> Result<()> {
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
@@ -3477,11 +3492,13 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_vault(
         .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 750, Memos::None)
         .reserve_fee(250);
     let delegated_spend = ctx.delegated_spend(conditions.clone())?;
-    let conditions_hash = ctx.tree_hash(delegated_spend.puzzle).into();
+    let quoted_conditions_hash = ctx.tree_hash(delegated_spend.puzzle).into();
+    let conditions_ptr = ctx.alloc(&conditions)?;
+    let conditions_hash = ctx.tree_hash(conditions_ptr).into();
     let p2 = P2ConditionsOrSingleton::from_quoted_conditions_hash(
         alice.info.launcher_id,
         0,
-        conditions_hash,
+        quoted_conditions_hash,
         version,
     );
     let memos = ctx.memos(&clvm_list!(alice.p2_puzzle_hash, &conditions))?;
@@ -3496,12 +3513,11 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_vault(
         &[Action::send(Id::Xch, p2.tree_hash().into(), 1000, memos)],
     )?;
 
-    let actions = [Action::send(
-        Id::Xch,
-        alice.p2_puzzle_hash,
-        1000,
-        Memos::None,
-    )];
+    // The fee is reserved by the spend of the p2 conditions or singleton coin, which is the only coin spent.
+    let actions = [
+        Action::send(Id::Xch, alice.p2_puzzle_hash, 900, Memos::None),
+        Action::fee(100),
+    ];
 
     let mut spends = Spends::new(alice.p2_puzzle_hash);
     alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
@@ -3514,13 +3530,37 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_vault(
     let result = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
 
     let mut reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
-    reveals.reveal_p2_conditions_or_singleton(p2);
-    let tx = parse_vault_transaction(
+
+    match reveal {
+        P2ConditionsOrSingletonReveal::Puzzle => reveals.reveal_p2_conditions_or_singleton(p2),
+        P2ConditionsOrSingletonReveal::FixedPath => {
+            reveals.reveal_p2_conditions_or_singleton_fixed_path(p2, conditions_hash)?;
+        }
+    }
+
+    let result = parse_vault_transaction_with_options(
         reveals,
         &mut ctx,
         alice.info.launcher_id,
         result.delegated_spend,
-    )?;
+        ClearSigningOptions {
+            allow_unbound_p2_conditions_or_singleton_spends: allow_unbound,
+        },
+    );
+
+    // Only a revealed fixed puzzle member fixed path can't receive the vault's message instead.
+    let is_message_bound = reveal == P2ConditionsOrSingletonReveal::FixedPath
+        && version == P2ConditionsOrSingletonVersion::FixedPuzzleMember;
+
+    if !is_message_bound && !allow_unbound {
+        assert!(matches!(
+            result.unwrap_err(),
+            DriverError::UnboundP2ConditionsOrSingletonSpend
+        ));
+        return Ok(());
+    }
+
+    let tx = result?;
 
     assert_eq!(tx.spends.len(), 1);
 
@@ -3529,9 +3569,110 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_vault(
     assert_eq!(spend.asset.coin().puzzle_hash, p2.tree_hash().into());
     assert_eq!(spend.children.len(), 1);
 
+    let CustodyInfo::P2ConditionsOrSingleton(info) = &spend.custody else {
+        panic!("expected a p2 conditions or singleton spend");
+    };
+    assert_eq!(
+        info.fixed_path_version,
+        (reveal == P2ConditionsOrSingletonReveal::FixedPath).then_some(version)
+    );
+    assert_eq!(info.is_message_bound(), is_message_bound);
+    assert_eq!(spend.custody.is_message_bound(), is_message_bound);
+
     let child = &spend.children[0];
-    assert_eq!(child.asset.coin().amount, 1000);
+    assert_eq!(child.asset.coin().amount, 900);
     assert_eq!(child.memos.p2_puzzle_hash, alice.p2_puzzle_hash);
+
+    // The reserved fee and the child are only guaranteed if the spend is bound to the vault's message. Otherwise,
+    // the fixed path could receive the message without outputting them, so the whole coin is left unaccounted for.
+    let (reserved_fee, output_amount, unaccounted_amount) = if is_message_bound {
+        (100, 900, 0)
+    } else {
+        (0, 0, 1000)
+    };
+    assert_eq!(tx.reserved_fee, reserved_fee);
+
+    let flow = asset_flow(&tx.asset_flows, ClearSigningAsset::Xch).expect("xch flow");
+    assert_eq!(flow.input_amount, 1000);
+    assert_eq!(flow.output_amount, output_amount);
+    assert_eq!(flow.unaccounted_amount, unaccounted_amount);
+
+    Ok(())
+}
+
+#[rstest]
+fn test_clear_signing_reveal_p2_conditions_or_singleton_wrong_fixed_path(
+    #[values(
+        P2ConditionsOrSingletonVersion::Legacy,
+        P2ConditionsOrSingletonVersion::FixedPuzzleMember
+    )]
+    version: P2ConditionsOrSingletonVersion,
+) {
+    let conditions_hash = Bytes32::new([2; 32]);
+    let quoted_conditions_hash = clvm_quote!(TreeHash::from(conditions_hash))
+        .tree_hash()
+        .into();
+
+    let p2 = P2ConditionsOrSingleton::from_quoted_conditions_hash(
+        Bytes32::new([1; 32]),
+        0,
+        quoted_conditions_hash,
+        version,
+    );
+
+    let mut reveals = Reveals::default();
+
+    // The quoted conditions hash isn't accepted in place of the conditions hash, since it's quoted again.
+    for wrong_hash in [Bytes32::new([3; 32]), quoted_conditions_hash] {
+        assert!(matches!(
+            reveals
+                .reveal_p2_conditions_or_singleton_fixed_path(p2, wrong_hash)
+                .unwrap_err(),
+            DriverError::WrongP2ConditionsOrSingletonFixedPath
+        ));
+    }
+
+    // A fixed path that doesn't match isn't revealed, not even as the puzzle alone.
+    assert!(reveals.p2_puzzle(p2.tree_hash()).is_none());
+    assert_eq!(
+        reveals.p2_conditions_or_singleton_version(p2.tree_hash()),
+        None
+    );
+
+    reveals
+        .reveal_p2_conditions_or_singleton_fixed_path(p2, conditions_hash)
+        .unwrap();
+    assert_eq!(
+        reveals.p2_conditions_or_singleton_version(p2.tree_hash()),
+        Some(version)
+    );
+}
+
+/// A fixed puzzle member only fixes the hash of its delegated puzzle. If that puzzle isn't a quote, the fixed path
+/// can output whatever its solution says, so it can't be revealed as a fixed path that is bound to the vault's message.
+#[test]
+fn test_clear_signing_reveal_p2_conditions_or_singleton_unquoted_fixed_puzzle() -> Result<()> {
+    let mut ctx = SpendContext::new();
+
+    // A puzzle that outputs its solution as conditions.
+    let echo = ctx.alloc(&1)?;
+    let echo_hash: Bytes32 = ctx.tree_hash(echo).into();
+
+    let p2 = P2ConditionsOrSingleton::from_quoted_conditions_hash(
+        Bytes32::new([1; 32]),
+        0,
+        echo_hash,
+        P2ConditionsOrSingletonVersion::FixedPuzzleMember,
+    );
+
+    let mut reveals = Reveals::default();
+
+    assert!(matches!(
+        reveals
+            .reveal_p2_conditions_or_singleton_fixed_path(p2, echo_hash)
+            .unwrap_err(),
+        DriverError::WrongP2ConditionsOrSingletonFixedPath
+    ));
 
     Ok(())
 }

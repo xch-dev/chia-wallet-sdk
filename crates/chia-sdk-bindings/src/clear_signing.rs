@@ -4,8 +4,9 @@ use bindy::Result;
 use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend};
 use chia_sdk_driver::{
     self as sdk, BagFormat, BagPayment, Bulletin, Cat, ClawbackPath, ClawbackV2,
-    ControlledVaultRecovery, DropCoin, P2ConditionsOrSingleton, SigningVault, SpendContext,
-    VaultAuthorization, VaultInfo, VaultMessageProof, VaultOutput, VaultVersion,
+    ClearSigningOptions, ControlledVaultRecovery, DropCoin, P2ConditionsOrSingleton,
+    P2ConditionsOrSingletonVersion, SigningVault, SpendContext, VaultAuthorization, VaultInfo,
+    VaultMessageProof, VaultOutput, VaultVersion,
 };
 
 use crate::{
@@ -61,6 +62,18 @@ impl Reveals {
         Ok(())
     }
 
+    pub fn reveal_p2_conditions_or_singleton_fixed_path(
+        &self,
+        p2: P2ConditionsOrSingleton,
+        conditions_hash: Bytes32,
+    ) -> Result<()> {
+        self.inner
+            .lock()
+            .unwrap()
+            .reveal_p2_conditions_or_singleton_fixed_path(p2, conditions_hash)?;
+        Ok(())
+    }
+
     pub fn reveal_bag(&self, bag: SecureTheBag) -> Result<()> {
         self.inner.lock().unwrap().reveal_bag(bag.0);
         Ok(())
@@ -107,11 +120,32 @@ pub fn parse_vault_transaction(
     launcher_id: Bytes32,
     delegated_spend: Spend,
 ) -> Result<VaultTransaction> {
+    parse_vault_transaction_with_options(
+        clvm,
+        reveals,
+        launcher_id,
+        delegated_spend,
+        ClearSigningOptions::default(),
+    )
+}
+
+pub fn parse_vault_transaction_with_options(
+    clvm: Clvm,
+    reveals: Reveals,
+    launcher_id: Bytes32,
+    delegated_spend: Spend,
+    options: ClearSigningOptions,
+) -> Result<VaultTransaction> {
     let reveals = reveals.inner.lock().unwrap().clone();
     let mut ctx = clvm.0.lock().unwrap();
 
-    let transaction =
-        sdk::parse_vault_transaction(reveals, &mut ctx, launcher_id, delegated_spend.into())?;
+    let transaction = sdk::parse_vault_transaction_with_options(
+        reveals,
+        &mut ctx,
+        launcher_id,
+        delegated_spend.into(),
+        options,
+    )?;
 
     VaultTransaction::from_sdk(&mut ctx, &clvm.0, transaction)
 }
@@ -478,6 +512,7 @@ impl CustodyInfo {
                     nonce: info.nonce,
                     conditions: conditions_to_programs(ctx, clvm, &info.conditions)?,
                     p2_puzzle_hash: info.p2_puzzle_hash,
+                    fixed_path_version: info.fixed_path_version,
                 })
             }
         })
@@ -503,6 +538,14 @@ impl CustodyInfo {
             _ => None,
         })
     }
+
+    pub fn is_message_bound(&self) -> Result<bool> {
+        Ok(match self {
+            Self::P2Singleton(_) => true,
+            Self::P2ConditionsOrSingleton(info) => info.is_message_bound()?,
+            Self::DelegatedConditions(_) => false,
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -519,6 +562,13 @@ pub struct P2ConditionsOrSingletonInfo {
     pub nonce: usize,
     pub conditions: Vec<Program>,
     pub p2_puzzle_hash: Bytes32,
+    pub fixed_path_version: Option<P2ConditionsOrSingletonVersion>,
+}
+
+impl P2ConditionsOrSingletonInfo {
+    pub fn is_message_bound(&self) -> Result<bool> {
+        Ok(self.fixed_path_version == Some(P2ConditionsOrSingletonVersion::FixedPuzzleMember))
+    }
 }
 
 #[derive(Clone)]

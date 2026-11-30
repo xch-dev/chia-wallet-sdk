@@ -1063,6 +1063,13 @@ export declare class ClearSigningNft {
   set royaltyBasisPoints(value: number)
 }
 
+export declare class ClearSigningOptions {
+  clone(): ClearSigningOptions
+  constructor(allowUnboundP2ConditionsOrSingletonSpends: boolean)
+  get allowUnboundP2ConditionsOrSingletonSpends(): boolean
+  set allowUnboundP2ConditionsOrSingletonSpends(value: boolean)
+}
+
 export declare class Clvm {
   clone(): Clvm
   constructor()
@@ -1733,6 +1740,7 @@ export declare class CustodyInfo {
   asP2Singleton(): P2SingletonInfo | null
   asDelegatedConditions(): Array<Program> | null
   asP2ConditionsOrSingleton(): P2ConditionsOrSingletonInfo | null
+  isMessageBound(): boolean
 }
 
 export declare class DaemonClient {
@@ -3016,7 +3024,8 @@ export declare class P2ConditionsOrSingleton {
 
 export declare class P2ConditionsOrSingletonInfo {
   clone(): P2ConditionsOrSingletonInfo
-  constructor(launcherId: Uint8Array, nonce: bigint, conditions: Array<Program>, p2PuzzleHash: Uint8Array)
+  isMessageBound(): boolean
+  constructor(launcherId: Uint8Array, nonce: bigint, conditions: Array<Program>, p2PuzzleHash: Uint8Array, fixedPathVersion?: P2ConditionsOrSingletonVersion | undefined | null)
   get launcherId(): Buffer
   set launcherId(value: Uint8Array)
   get nonce(): bigint
@@ -3025,6 +3034,8 @@ export declare class P2ConditionsOrSingletonInfo {
   set conditions(value: Array<Program>)
   get p2PuzzleHash(): Buffer
   set p2PuzzleHash(value: Uint8Array)
+  get fixedPathVersion(): P2ConditionsOrSingletonVersion | null
+  set fixedPathVersion(value: P2ConditionsOrSingletonVersion | undefined | null)
 }
 
 export declare class P2NextRewardDistributorEpochCoinInfo {
@@ -3950,6 +3961,7 @@ export declare class Reveals {
   revealCoinSpend(coinSpend: CoinSpend): void
   revealClawback(clawback: ClawbackV2): void
   revealP2ConditionsOrSingleton(p2: P2ConditionsOrSingleton): void
+  revealP2ConditionsOrSingletonFixedPath(p2: P2ConditionsOrSingleton, conditionsHash: Uint8Array): void
   revealBag(bag: SecureTheBag): void
   revealVaultNonce(nonce: bigint): void
   revealSigningVault(custodyHash: Uint8Array, coin?: Coin | undefined | null): void
@@ -5679,6 +5691,8 @@ export declare const enum P2ConditionsOrSingletonVersion {
 }
 
 export declare function parseVaultTransaction(clvm: Clvm, reveals: Reveals, launcherId: Uint8Array, delegatedSpend: Spend): VaultTransaction
+
+export declare function parseVaultTransactionWithOptions(clvm: Clvm, reveals: Reveals, launcherId: Uint8Array, delegatedSpend: Spend, options: ClearSigningOptions): VaultTransaction
 
 export declare function passkeyMemberHash(config: MemberConfig, publicKey: R1PublicKey, fastForward: boolean): Buffer
 

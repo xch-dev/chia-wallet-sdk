@@ -46,7 +46,8 @@ pub fn build_linked_offer(
     let mut reserved_fee = 0_u128;
     let mut found_puzzle_assertions: Option<HashSet<Bytes32>> = None;
 
-    for spend in spends {
+    // The children of a spend that isn't bound to its message may not be created, so they can't make up the offer.
+    for spend in spends.iter().filter(|spend| !spend.custody.is_unbound()) {
         for child in &spend.children {
             let TransferType::OfferPreSplit(info) = &child.transfer_type else {
                 continue;

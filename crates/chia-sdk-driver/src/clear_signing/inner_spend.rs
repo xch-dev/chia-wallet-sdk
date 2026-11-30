@@ -8,8 +8,8 @@ use clvmr::{Allocator, NodePtr};
 
 use crate::{
     AugmentedConditionLayer, ClawbackV2, DelegatedPuzzleFeederLayer, DriverError,
-    IndexWrapperLayer, Layer, P2OneOfManyLayer, Puzzle, RevealedP2Puzzle, Reveals,
-    SingletonMemberLayer, Spend, parse_delegated_spend,
+    IndexWrapperLayer, Layer, P2ConditionsOrSingletonVersion, P2OneOfManyLayer, Puzzle,
+    RevealedP2Puzzle, Reveals, SingletonMemberLayer, Spend, parse_delegated_spend,
 };
 
 /// The custody of a coin's p2 puzzle, as parsed by [`parse_inner_spend`].
@@ -58,7 +58,8 @@ pub enum CustodyInfo {
     DelegatedConditions(Vec<Condition>),
     /// A revealed [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton), spent with the singleton path and a
     /// delegated puzzle of quoted conditions. The vault must send the coin a message with the delegated puzzle's
-    /// hash.
+    /// hash, but the spend is only bound to it if
+    /// [`is_message_bound`](P2ConditionsOrSingletonInfo::is_message_bound).
     P2ConditionsOrSingleton(P2ConditionsOrSingletonInfo),
 }
 
@@ -78,6 +79,27 @@ impl CustodyInfo {
             self,
             Self::P2Singleton(_) | Self::P2ConditionsOrSingleton(_)
         )
+    }
+
+    /// Whether the vault's message can only be received by this p2 puzzle's spend path, so that the conditions it
+    /// commits to are guaranteed to be output if the transaction is valid. This is false for a spend that doesn't
+    /// receive a message, and for a [`P2ConditionsOrSingleton`](Self::P2ConditionsOrSingleton) spend that isn't
+    /// [`is_message_bound`](P2ConditionsOrSingletonInfo::is_message_bound).
+    ///
+    /// This only covers the p2 puzzle. If the coin is locked in a clawback, another path of the clawback could still
+    /// receive the message, which [`parse_vault_transaction`](crate::parse_vault_transaction) checks separately.
+    pub fn is_message_bound(&self) -> bool {
+        match self {
+            Self::P2Singleton(_) => true,
+            Self::P2ConditionsOrSingleton(info) => info.is_message_bound(),
+            Self::DelegatedConditions(_) => false,
+        }
+    }
+
+    /// Whether the spend receives a vault message without being bound to it, so that its conditions and children
+    /// aren't guaranteed. See [`P2ConditionsOrSingletonInfo::is_message_bound`].
+    pub fn is_unbound(&self) -> bool {
+        self.receives_message() && !self.is_message_bound()
     }
 }
 
@@ -105,6 +127,24 @@ pub struct P2ConditionsOrSingletonInfo {
     pub conditions: Vec<Condition>,
     /// The puzzle hash of the p2 puzzle.
     pub p2_puzzle_hash: Bytes32,
+    /// The version of the fixed path, if it was revealed with
+    /// [`Reveals::reveal_p2_conditions_or_singleton_fixed_path`].
+    pub fixed_path_version: Option<P2ConditionsOrSingletonVersion>,
+}
+
+impl P2ConditionsOrSingletonInfo {
+    /// Whether the vault's message can only be received by this spend path, which is the case if the fixed path was
+    /// revealed as the [`FixedPuzzleMember`](P2ConditionsOrSingletonVersion::FixedPuzzleMember) version, with the
+    /// conditions it quotes. That fixed path can only output those conditions, which can't receive the message, since the message commits to the coin id
+    /// (with `ASSERT_MY_COIN_ID`) and therefore to the fixed path.
+    ///
+    /// Otherwise, the fixed path could receive the message while outputting other conditions. A
+    /// [`Legacy`](P2ConditionsOrSingletonVersion::Legacy) fixed path runs a delegated puzzle that anyone can choose, and
+    /// a fixed path that wasn't revealed could be any puzzle. Then the conditions of this spend aren't guaranteed, so
+    /// nothing they assert, reserve, or create can be relied on.
+    pub fn is_message_bound(&self) -> bool {
+        self.fixed_path_version == Some(P2ConditionsOrSingletonVersion::FixedPuzzleMember)
+    }
 }
 
 type P2SingletonLayers = IndexWrapperLayer<usize, DelegatedPuzzleFeederLayer<SingletonMemberLayer>>;
@@ -234,6 +274,8 @@ pub fn parse_inner_spend(
                             nonce: info.nonce,
                             conditions,
                             p2_puzzle_hash,
+                            fixed_path_version: reveals
+                                .p2_conditions_or_singleton_version(puzzle.curried_puzzle_hash()),
                         },
                     )),
                 })
