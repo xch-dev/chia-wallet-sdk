@@ -546,6 +546,12 @@ pub enum DriverError {
     #[error("multiple vault messages matched the same custody slot")]
     DuplicateVaultMessage,
 
+    /// The conditions of a spend authorized by a vault message receive another message. The vault's
+    /// message to the coin is the same in every transaction that approves the spend, so the extra
+    /// one could receive it from a second vault transaction, letting one spend satisfy both.
+    #[error("conditions of a spend authorized by a vault message receive another message")]
+    UnexpectedReceiveMessage,
+
     /// An offer pre-split coin is linked to a different vault launcher id than the vault being
     /// clear signed.
     #[error("wrong linked offer launcher id")]

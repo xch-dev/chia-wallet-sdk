@@ -14,7 +14,7 @@ use chia_puzzles::{
 use chia_sdk_test::Simulator;
 use chia_sdk_types::{
     Condition, Conditions, MessageFlags, MessageSide, Mod, announcement_id,
-    conditions::{MeltSingleton, RunCatTail, TradePrice, TransferNft},
+    conditions::{MeltSingleton, ReceiveMessage, RunCatTail, TradePrice, TransferNft},
     puzzles::{
         EverythingWithSingletonTailArgs, EverythingWithSingletonTailSolution, P2OneOfManySolution,
         RevocationArgs, SettlementPayment,
@@ -6196,6 +6196,49 @@ fn test_clear_signing_take_nonce_bound(#[values(false, true)] taker_claims: bool
         .concat(),
         maker.spend_bundle.aggregated_signature + &taker.spend_bundle.aggregated_signature,
     ))?;
+
+    Ok(())
+}
+
+/// A coin spend that the vault authorizes by message can't receive another message. The vault's
+/// message is the same in every transaction that approves the spend, so a second RECEIVE_MESSAGE
+/// could take it from another vault transaction, and one spend would satisfy both.
+#[rstest]
+fn test_clear_signing_extra_receive_message() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1000)?;
+
+    let actions = [Action::send(Id::Xch, Bytes32::default(), 1000, Memos::None)];
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+
+    let mode = MessageFlags::PUZZLE.encode(MessageSide::Sender)
+        | MessageFlags::COIN.encode(MessageSide::Receiver);
+    let sender = ctx.alloc(&alice.info.launcher_id)?;
+    spends
+        .conditions
+        .required
+        .push(Condition::ReceiveMessage(ReceiveMessage::new(
+            mode,
+            Bytes::new(vec![1; 32]),
+            vec![sender],
+        )));
+
+    let result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+
+    assert!(matches!(
+        parse_vault_transaction(
+            reveals,
+            &mut ctx,
+            alice.info.launcher_id,
+            result.delegated_spend
+        ),
+        Err(DriverError::UnexpectedReceiveMessage)
+    ));
 
     Ok(())
 }

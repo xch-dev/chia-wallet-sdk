@@ -1158,6 +1158,17 @@ fn verify_spend(
         return Err(DriverError::MissingVaultMessage);
     }
 
+    // The vault's message is identical in any transaction that approves this spend, so a second
+    // RECEIVE_MESSAGE in the conditions could take the same message from another vault transaction,
+    // and both would be confirmed with this one spend.
+    if custody.receives_message()
+        && conditions
+            .iter()
+            .any(|condition| matches!(condition, Condition::ReceiveMessage(_)))
+    {
+        return Err(DriverError::UnexpectedReceiveMessage);
+    }
+
     let conditions_hash = if custody.receives_message() {
         let delegated_puzzle = clvm_quote!(conditions).to_clvm(allocator)?;
         Some(tree_hash(allocator, delegated_puzzle))
