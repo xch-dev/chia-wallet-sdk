@@ -6305,3 +6305,113 @@ fn parse_linked_spend_with_reveals(
 fn vault_coin(vault: &TestVault, amount: u64) -> Coin {
     Coin::new(Bytes32::new([42; 32]), vault.p2_puzzle_hash, amount)
 }
+
+/// A vault offer and a vault take built the way Cloud Wallet builds them. The maker notarizes its
+/// requested payment with `Offer::nonce` of the coins it spends, so it's bound. If the taker lets the
+/// action system send the offered coins to its change, the payment is notarized with the settlement
+/// coin's id, which any transaction can assert, so it isn't bound. If the taker claims them with its
+/// own settle action notarized like the maker's, it is.
+#[rstest]
+fn test_clear_signing_take_nonce_bound(#[values(false, true)] taker_claims: bool) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1000)?;
+    let bob = TestVault::mint(&mut sim, &mut ctx, 1000)?;
+    let IssuedAsset { id, .. } = issue_asset(&mut sim, &mut ctx, &alice, AssetKind::Cat, 400)?;
+
+    // Offer 400 CAT for 300 XCH
+    let actions = [Action::send(
+        id,
+        SETTLEMENT_PAYMENT_HASH.into(),
+        400,
+        Memos::None,
+    )];
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+
+    let maker_nonce = Offer::nonce(spends.non_settlement_coin_ids());
+    let hint = ctx.hint(alice.p2_puzzle_hash)?;
+    let requested = NotarizedPayment::new(
+        maker_nonce,
+        vec![Payment::new(alice.p2_puzzle_hash, 300, hint)],
+    );
+    spends
+        .conditions
+        .required
+        .push(Condition::assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &requested),
+        )));
+
+    let maker =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    // The offer file's requested payments, as `Offer::from_input_spend_bundle` adds them
+    let requested_spend = requested_payment_spend(&mut ctx, Bytes32::default(), &requested)?;
+    let coin_spends = [
+        maker.spend_bundle.coin_spends.clone(),
+        vec![requested_spend],
+    ]
+    .concat();
+    let reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    let tx = parse_vault_transaction(
+        reveals,
+        &mut ctx,
+        alice.info.launcher_id,
+        maker.delegated_spend,
+    )?;
+    assert_eq!(tx.received_payments.len(), 1);
+    assert!(
+        tx.received_payments[0].nonce_bound,
+        "maker's received payment"
+    );
+
+    // Take the offer
+    let settlement_cat = maker.outputs.cats[&id][0];
+    let mut actions = vec![Action::settle(Id::Xch, requested.clone())];
+    let mut spends = Spends::new(bob.p2_puzzle_hash);
+    spends.conditions.return_unplaced_conditions = true;
+    spends.add(settlement_cat);
+    bob.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+
+    if taker_claims {
+        let taker_nonce = Offer::nonce(spends.non_settlement_coin_ids());
+        let hint = ctx.hint(bob.p2_puzzle_hash)?;
+        actions.push(Action::settle(
+            id,
+            NotarizedPayment::new(
+                taker_nonce,
+                vec![Payment::new(bob.p2_puzzle_hash, 400, hint)],
+            ),
+        ));
+    }
+
+    let taker =
+        bob.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let reveals = Reveals::from_coin_spends(&mut ctx, &taker.spend_bundle.coin_spends)?;
+    let tx = parse_vault_transaction(
+        reveals,
+        &mut ctx,
+        bob.info.launcher_id,
+        taker.delegated_spend,
+    )?;
+
+    assert_eq!(tx.received_payments.len(), 1);
+    assert_eq!(tx.received_payments[0].payment.amount, 400);
+    assert_eq!(
+        tx.received_payments[0].nonce_bound, taker_claims,
+        "taker's received payment"
+    );
+
+    // Both sides still confirm together
+    sim.new_transaction(SpendBundle::new(
+        [
+            maker.spend_bundle.coin_spends,
+            taker.spend_bundle.coin_spends,
+        ]
+        .concat(),
+        maker.spend_bundle.aggregated_signature + &taker.spend_bundle.aggregated_signature,
+    ))?;
+
+    Ok(())
+}
