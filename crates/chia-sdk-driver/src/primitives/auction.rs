@@ -552,7 +552,7 @@ impl Auction {
         solution: NodePtr,
     ) -> Result<Self, DriverError> {
         let singleton_solution = SingletonSolution::<NodePtr>::from_clvm(ctx, solution)?;
-        let action_layer_solution = ActionLayer::<AuctionState, NodePtr>::parse_solution(
+        let action_layer_solution = ActionLayer::<AuctionState, NodePtr>::parse_spend_solution(
             ctx,
             singleton_solution.inner_solution,
         )?;
