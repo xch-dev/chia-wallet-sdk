@@ -12,7 +12,7 @@ use chia_sdk_types::{
 };
 use clvm_traits::{FromClvm, ToClvm, clvm_tuple, match_tuple};
 use clvm_utils::{CurriedProgram, TreeHash, tree_hash};
-use clvmr::{Allocator, NodePtr};
+use clvmr::{Allocator, NodePtr, SExp};
 
 use crate::{DriverError, Layer, Puzzle, Spend, SpendContext};
 
@@ -277,7 +277,7 @@ impl<S, P> ActionLayer<S, P> {
     where
         S: ToClvm<Allocator> + FromClvm<Allocator> + Clone,
     {
-        let solution = ActionLayer::<S, NodePtr>::parse_solution(allocator, action_layer_solution)?;
+        let solution = Self::parse_spend_solution(allocator, action_layer_solution)?;
 
         let mut state_incl_ephemeral: (NodePtr, S) = (NodePtr::NIL, initial_state);
         for raw_action in solution.action_spends {
@@ -291,6 +291,98 @@ impl<S, P> ActionLayer<S, P> {
         }
 
         Ok(state_incl_ephemeral.1)
+    }
+
+    /// Parses the solution of a spend of an action layer, finding each action's puzzle the way
+    /// that the puzzle does.
+    ///
+    /// The puzzle runs each selector with the revealed puzzles as its environment, and checks the
+    /// merkle proof of the puzzle that it returns. So a spend can select an action with any
+    /// program, such as a path other than the ones that [`Layer::construct_solution`] writes, or a
+    /// quoted puzzle. [`Layer::parse_solution`] can't run programs, so it only accepts those paths.
+    ///
+    /// Like the puzzle, an action without a proof must repeat an earlier selector atom, and the
+    /// proof of that selector is used. The proofs aren't checked.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the solution can't be parsed, a selector fails, or an action has no
+    /// solution.
+    pub fn parse_spend_solution(
+        allocator: &mut Allocator,
+        solution: NodePtr,
+    ) -> Result<ActionLayerSolution<NodePtr>, DriverError> {
+        // The same shape as `RawActionLayerSolution`, but the puzzle never checks the puzzles or
+        // the selectors before running them, so neither has a fixed type
+        let (puzzles, (selectors_and_proofs, (solutions, finalizer_solution))) =
+            <(
+                NodePtr,
+                (Vec<(NodePtr, Option<MerkleProof>)>, (Vec<NodePtr>, NodePtr)),
+            )>::from_clvm(allocator, solution)?;
+
+        if solutions.len() < selectors_and_proofs.len() {
+            return Err(DriverError::InvalidActionLayerSolution);
+        }
+
+        let mut actions = Vec::<NodePtr>::with_capacity(selectors_and_proofs.len());
+        let mut proofs = Vec::<MerkleProof>::with_capacity(selectors_and_proofs.len());
+        let mut selector_proofs = HashMap::<Vec<u8>, MerkleProof>::new();
+
+        for (selector, proof) in selectors_and_proofs {
+            // The puzzle compares selectors with `=`, which raises if either one is a pair
+            let selector_atom = match allocator.sexp(selector) {
+                SExp::Atom => Some(allocator.atom(selector).as_ref().to_vec()),
+                SExp::Pair(..) => None,
+            };
+
+            let proof = match proof {
+                Some(proof) => proof,
+                None => selector_atom
+                    .as_ref()
+                    .and_then(|atom| selector_proofs.get(atom))
+                    .ok_or(DriverError::InvalidMerkleProof)?
+                    .clone(),
+            };
+
+            if let Some(atom) = selector_atom {
+                selector_proofs.entry(atom).or_insert_with(|| proof.clone());
+            }
+
+            actions.push(run_puzzle(allocator, selector, puzzles)?);
+            proofs.push(proof);
+        }
+
+        Ok(Self::solution_from_selected_actions(
+            actions,
+            proofs,
+            &solutions,
+            finalizer_solution,
+        ))
+    }
+
+    /// Pairs the actions that the selectors picked with their solutions.
+    ///
+    /// The selectors are in the reverse order of the solutions, so the first solution is for the
+    /// action that the last selector picks. The puzzle stops once it runs out of selectors and
+    /// ignores any extra solutions.
+    fn solution_from_selected_actions(
+        actions: Vec<NodePtr>,
+        proofs: Vec<MerkleProof>,
+        solutions: &[NodePtr],
+        finalizer_solution: NodePtr,
+    ) -> ActionLayerSolution<NodePtr> {
+        let action_spends = solutions
+            .iter()
+            .zip(actions.into_iter().rev())
+            .map(|(action_solution, action_puzzle)| Spend::new(action_puzzle, *action_solution))
+            .collect();
+        let proofs = proofs.into_iter().rev().collect();
+
+        ActionLayerSolution {
+            proofs,
+            action_spends,
+            finalizer_solution,
+        }
     }
 }
 
@@ -400,6 +492,8 @@ where
         }
     }
 
+    /// Parses a solution with the selectors that [`Layer::construct_solution`] writes. A spend can
+    /// also select its actions in other ways, which [`ActionLayer::parse_spend_solution`] accepts.
     fn parse_solution(
         allocator: &Allocator,
         solution: NodePtr,
@@ -407,9 +501,7 @@ where
         let solution =
             RawActionLayerSolution::<NodePtr, NodePtr, NodePtr>::from_clvm(allocator, solution)?;
 
-        // The selectors are in the reverse order of the solutions, so the first solution is for
-        // the action that the last selector picks. The puzzle stops once it runs out of selectors
-        // and ignores any extra solutions, but fails if a selector has no solution.
+        // The puzzle fails if a selector has no solution
         if solution.solutions.len() < solution.selectors_and_proofs.len() {
             return Err(DriverError::InvalidActionLayerSolution);
         }
@@ -449,19 +541,12 @@ where
             );
         }
 
-        let action_spends = solution
-            .solutions
-            .iter()
-            .zip(actions.into_iter().rev())
-            .map(|(action_solution, action_puzzle)| Spend::new(action_puzzle, *action_solution))
-            .collect();
-        let proofs = proofs.into_iter().rev().collect();
-
-        Ok(ActionLayerSolution {
+        Ok(Self::solution_from_selected_actions(
+            actions,
             proofs,
-            action_spends,
-            finalizer_solution: solution.finalizer_solution,
-        })
+            &solution.solutions,
+            solution.finalizer_solution,
+        ))
     }
 
     fn construct_puzzle(&self, ctx: &mut SpendContext) -> Result<NodePtr, DriverError> {
