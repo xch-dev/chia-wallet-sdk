@@ -1749,6 +1749,46 @@ fn test_parse_ignores_other_launchers() -> Result<()> {
     Ok(())
 }
 
+#[rstest]
+fn test_launcher_memo_has_the_chip_layout(
+    #[values(ReserveKind::Xch, ReserveKind::Cat, ReserveKind::RevocableCat)] reserve: ReserveKind,
+) -> Result<()> {
+    let mut h = Harness::new(Config {
+        reserve,
+        ..Config::default()
+    })?;
+    let memo = h.auction.info.memo();
+
+    // CHIP-0065 specifies the memo as `(version settings nft_coin_id . reserve)` with version 0,
+    // which is encoded as nil
+    let chip_memo = ((), (memo.settings, (memo.nft_coin_id, memo.reserve)));
+
+    let spend = launcher_spend(&h, h.auction.info.launcher_id)?;
+    let solution = spend.solution.to_clvm(&mut h.ctx)?;
+    let (puzzle_hash, (amount, (written_memo, ()))) = h
+        .ctx
+        .extract::<(NodePtr, (NodePtr, (NodePtr, ())))>(solution)?;
+    let (version, _) = h.ctx.extract::<(NodePtr, NodePtr)>(written_memo)?;
+    assert_eq!(version, NodePtr::NIL);
+    assert_eq!(h.ctx.tree_hash(written_memo), chip_memo.tree_hash());
+
+    let parse = |h: &mut Harness, memo: NodePtr| -> Result<Option<AuctionLaunch>> {
+        let solution = h.ctx.alloc(&clvm_list!(puzzle_hash, amount, memo))?;
+        Ok(AuctionLaunch::parse(&h.ctx, spend.coin, solution))
+    };
+
+    let chip_memo = h.ctx.alloc(&chip_memo)?;
+    let launch = parse(&mut h, chip_memo)?.ok_or(anyhow!("CHIP memo didn't parse"))?;
+    assert_eq!(launch.memo, memo);
+
+    let without_version = h
+        .ctx
+        .alloc(&(memo.settings, (memo.nft_coin_id, memo.reserve)))?;
+    assert_eq!(parse(&mut h, without_version)?, None);
+
+    Ok(())
+}
+
 #[test]
 fn test_parse_rejects_memos_that_dont_match_the_singleton() -> Result<()> {
     let mut h = Harness::new(Config::default())?;
