@@ -119,23 +119,29 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Kept out of ~/.cargo/bin: actions/cache saves a path relative to the
+      # checkout, so a runner whose checkout moved to another drive (as
+      # windows-11-arm's did) restores ~/.cargo/bin onto the wrong one
+      - name: Put the UniFFI binding generators on PATH
+        run: echo "$RUNNER_TEMP/uniffi-tools/bin" >> "$GITHUB_PATH"
+
       - name: Restore uniffi-bindgen-go
         id: uniffi-bindgen-go
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-go*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-go*
           key: uniffi-bindgen-go-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_GO }}
 
       - name: Install uniffi-bindgen-go
         if: steps.uniffi-bindgen-go.outputs.cache-hit != 'true'
-        run: cargo install uniffi-bindgen-go --git https://github.com/NordSecurity/uniffi-bindgen-go --tag "$UNIFFI_BINDGEN_GO" --locked
+        run: cargo install uniffi-bindgen-go --git https://github.com/NordSecurity/uniffi-bindgen-go --tag "$UNIFFI_BINDGEN_GO" --locked --root "$RUNNER_TEMP/uniffi-tools"
 
       # Saved right away, so a later failure doesn't throw away the build
       - name: Save uniffi-bindgen-go
         if: steps.uniffi-bindgen-go.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-go*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-go*
           key: uniffi-bindgen-go-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_GO }}
 
       - name: Build and generate bindings
@@ -193,23 +199,29 @@ jobs:
           go-version-file: go/go.mod
           cache: false
 
+      # Kept out of ~/.cargo/bin: actions/cache saves a path relative to the
+      # checkout, so a runner whose checkout moved to another drive (as
+      # windows-11-arm's did) restores ~/.cargo/bin onto the wrong one
+      - name: Put the UniFFI binding generators on PATH
+        run: echo "$RUNNER_TEMP/uniffi-tools/bin" >> "$GITHUB_PATH"
+
       - name: Restore uniffi-bindgen-go
         id: uniffi-bindgen-go
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-go*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-go*
           key: uniffi-bindgen-go-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_GO }}
 
       - name: Install uniffi-bindgen-go
         if: steps.uniffi-bindgen-go.outputs.cache-hit != 'true'
-        run: cargo install uniffi-bindgen-go --git https://github.com/NordSecurity/uniffi-bindgen-go --tag "$UNIFFI_BINDGEN_GO" --locked
+        run: cargo install uniffi-bindgen-go --git https://github.com/NordSecurity/uniffi-bindgen-go --tag "$UNIFFI_BINDGEN_GO" --locked --root "$RUNNER_TEMP/uniffi-tools"
 
       # Saved right away, so a later failure doesn't throw away the build
       - name: Save uniffi-bindgen-go
         if: steps.uniffi-bindgen-go.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-go*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-go*
           key: uniffi-bindgen-go-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_GO }}
 
       - name: Download library
@@ -276,23 +288,29 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Kept out of ~/.cargo/bin: actions/cache saves a path relative to the
+      # checkout, so a runner whose checkout moved to another drive (as
+      # windows-11-arm's did) restores ~/.cargo/bin onto the wrong one
+      - name: Put the UniFFI binding generators on PATH
+        run: echo "$RUNNER_TEMP/uniffi-tools/bin" >> "$GITHUB_PATH"
+
       - name: Restore uniffi-bindgen-cs
         id: uniffi-bindgen-cs
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-cs*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-cs*
           key: uniffi-bindgen-cs-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_CS }}
 
       - name: Install uniffi-bindgen-cs
         if: steps.uniffi-bindgen-cs.outputs.cache-hit != 'true'
-        run: cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag "$UNIFFI_BINDGEN_CS" --locked
+        run: cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag "$UNIFFI_BINDGEN_CS" --locked --root "$RUNNER_TEMP/uniffi-tools"
 
       # Saved right away, so a later failure doesn't throw away the build
       - name: Save uniffi-bindgen-cs
         if: steps.uniffi-bindgen-cs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-cs*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-cs*
           key: uniffi-bindgen-cs-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_CS }}
 
       - name: Build and generate bindings
@@ -329,23 +347,29 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
+      # Kept out of ~/.cargo/bin: actions/cache saves a path relative to the
+      # checkout, so a runner whose checkout moved to another drive (as
+      # windows-11-arm's did) restores ~/.cargo/bin onto the wrong one
+      - name: Put the UniFFI binding generators on PATH
+        run: echo "$RUNNER_TEMP/uniffi-tools/bin" >> "$GITHUB_PATH"
+
       - name: Restore uniffi-bindgen-cs
         id: uniffi-bindgen-cs
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-cs*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-cs*
           key: uniffi-bindgen-cs-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_CS }}
 
       - name: Install uniffi-bindgen-cs
         if: steps.uniffi-bindgen-cs.outputs.cache-hit != 'true'
-        run: cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag "$UNIFFI_BINDGEN_CS" --locked
+        run: cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag "$UNIFFI_BINDGEN_CS" --locked --root "$RUNNER_TEMP/uniffi-tools"
 
       # Saved right away, so a later failure doesn't throw away the build
       - name: Save uniffi-bindgen-cs
         if: steps.uniffi-bindgen-cs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-cs*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-cs*
           key: uniffi-bindgen-cs-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_CS }}
 
       - name: Download library
@@ -402,23 +426,29 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Kept out of ~/.cargo/bin: actions/cache saves a path relative to the
+      # checkout, so a runner whose checkout moved to another drive (as
+      # windows-11-arm's did) restores ~/.cargo/bin onto the wrong one
+      - name: Put the UniFFI binding generators on PATH
+        run: echo "$RUNNER_TEMP/uniffi-tools/bin" >> "$GITHUB_PATH"
+
       - name: Restore uniffi-bindgen-cpp
         id: uniffi-bindgen-cpp
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-cpp*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-cpp*
           key: uniffi-bindgen-cpp-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_CPP }}
 
       - name: Install uniffi-bindgen-cpp
         if: steps.uniffi-bindgen-cpp.outputs.cache-hit != 'true'
-        run: cargo install uniffi-bindgen-cpp --git https://github.com/NordSecurity/uniffi-bindgen-cpp --tag "$UNIFFI_BINDGEN_CPP" --locked
+        run: cargo install uniffi-bindgen-cpp --git https://github.com/NordSecurity/uniffi-bindgen-cpp --tag "$UNIFFI_BINDGEN_CPP" --locked --root "$RUNNER_TEMP/uniffi-tools"
 
       # Saved right away, so a later failure doesn't throw away the build
       - name: Save uniffi-bindgen-cpp
         if: steps.uniffi-bindgen-cpp.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-cpp*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-cpp*
           key: uniffi-bindgen-cpp-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_CPP }}
 
       - name: Build and generate bindings
@@ -469,61 +499,67 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Kept out of ~/.cargo/bin: actions/cache saves a path relative to the
+      # checkout, so a runner whose checkout moved to another drive (as
+      # windows-11-arm's did) restores ~/.cargo/bin onto the wrong one
+      - name: Put the UniFFI binding generators on PATH
+        run: echo "$RUNNER_TEMP/uniffi-tools/bin" >> "$GITHUB_PATH"
+
       - name: Restore uniffi-bindgen-go
         id: uniffi-bindgen-go
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-go*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-go*
           key: uniffi-bindgen-go-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_GO }}
 
       - name: Install uniffi-bindgen-go
         if: steps.uniffi-bindgen-go.outputs.cache-hit != 'true'
-        run: cargo install uniffi-bindgen-go --git https://github.com/NordSecurity/uniffi-bindgen-go --tag "$UNIFFI_BINDGEN_GO" --locked
+        run: cargo install uniffi-bindgen-go --git https://github.com/NordSecurity/uniffi-bindgen-go --tag "$UNIFFI_BINDGEN_GO" --locked --root "$RUNNER_TEMP/uniffi-tools"
 
       # Saved right away, so a later failure doesn't throw away the build
       - name: Save uniffi-bindgen-go
         if: steps.uniffi-bindgen-go.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-go*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-go*
           key: uniffi-bindgen-go-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_GO }}
 
       - name: Restore uniffi-bindgen-cs
         id: uniffi-bindgen-cs
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-cs*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-cs*
           key: uniffi-bindgen-cs-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_CS }}
 
       - name: Install uniffi-bindgen-cs
         if: steps.uniffi-bindgen-cs.outputs.cache-hit != 'true'
-        run: cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag "$UNIFFI_BINDGEN_CS" --locked
+        run: cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag "$UNIFFI_BINDGEN_CS" --locked --root "$RUNNER_TEMP/uniffi-tools"
 
       # Saved right away, so a later failure doesn't throw away the build
       - name: Save uniffi-bindgen-cs
         if: steps.uniffi-bindgen-cs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-cs*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-cs*
           key: uniffi-bindgen-cs-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_CS }}
 
       - name: Restore uniffi-bindgen-cpp
         id: uniffi-bindgen-cpp
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-cpp*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-cpp*
           key: uniffi-bindgen-cpp-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_CPP }}
 
       - name: Install uniffi-bindgen-cpp
         if: steps.uniffi-bindgen-cpp.outputs.cache-hit != 'true'
-        run: cargo install uniffi-bindgen-cpp --git https://github.com/NordSecurity/uniffi-bindgen-cpp --tag "$UNIFFI_BINDGEN_CPP" --locked
+        run: cargo install uniffi-bindgen-cpp --git https://github.com/NordSecurity/uniffi-bindgen-cpp --tag "$UNIFFI_BINDGEN_CPP" --locked --root "$RUNNER_TEMP/uniffi-tools"
 
       # Saved right away, so a later failure doesn't throw away the build
       - name: Save uniffi-bindgen-cpp
         if: steps.uniffi-bindgen-cpp.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.cargo/bin/uniffi-bindgen-cpp*
+          path: ${{ runner.temp }}/uniffi-tools/bin/uniffi-bindgen-cpp*
           key: uniffi-bindgen-cpp-${{ runner.os }}-${{ runner.arch }}-${{ env.UNIFFI_BINDGEN_CPP }}
 
       - name: Go - build and generate bindings
