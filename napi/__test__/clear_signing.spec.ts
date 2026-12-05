@@ -8,6 +8,7 @@ import {
   calculateVaultCoinMessage,
   calculateVaultPuzzleMessage,
   calculateVaultStartRecoveryMessage,
+  ClearSigningOptions,
   Clvm,
   Coin,
   CoinSpend,
@@ -20,7 +21,10 @@ import {
   MemberConfig,
   MipsSpend,
   mOfNHash,
+  P2ConditionsOrSingleton,
+  P2ConditionsOrSingletonVersion,
   parseVaultTransaction,
+  parseVaultTransactionWithOptions,
   passkeyMemberHash,
   preventVaultSideEffectsRestriction,
   r1MemberHash,
@@ -810,6 +814,151 @@ function mintVault(sim: Simulator, clvm: Clvm, custodyHash: Uint8Array): Vault {
 
   return vault;
 }
+
+for (const [name, version, revealFixedPath, isMessageBound] of [
+  [
+    "a fixed puzzle member fixed path",
+    P2ConditionsOrSingletonVersion.FixedPuzzleMember,
+    true,
+    true,
+  ],
+  ["a legacy fixed path", P2ConditionsOrSingletonVersion.Legacy, true, false],
+  [
+    "an unrevealed fixed path",
+    P2ConditionsOrSingletonVersion.FixedPuzzleMember,
+    false,
+    false,
+  ],
+] as const) {
+  test(`only trusts a p2 conditions or singleton spend with ${name}`, (t) => {
+    const clvm = new Clvm();
+
+    const launcherId = new Uint8Array(32).fill(1);
+    const custodyHash = new Uint8Array(32).fill(2);
+    const bob = new Uint8Array(32).fill(3);
+
+    // The fixed path outputs these conditions, such as an offer's settlement payment. It's revealed with the tree
+    // hash of the conditions, and committed to with the tree hash of them quoted.
+    const fixedConditions = [clvm.createCoin(bob, 1000n, null)];
+    const conditionsHash = clvm.alloc(fixedConditions).treeHash();
+    const quotedConditionsHash = clvm
+      .delegatedSpend(fixedConditions)
+      .puzzle.treeHash();
+
+    const p2 = P2ConditionsOrSingleton.fromQuotedConditionsHash(
+      launcherId,
+      0n,
+      quotedConditionsHash,
+      version,
+    );
+
+    const coin = new Coin(new Uint8Array(32).fill(4), p2.puzzleHash(), 1000n);
+
+    // The vault spends the coin with its singleton path instead, which reserves a fee.
+    const coinDelegatedSpend = clvm.delegatedSpend([
+      clvm.assertMyCoinId(coin.coinId()),
+      clvm.createCoin(bob, 900n, null),
+      clvm.reserveFee(100n),
+    ]);
+
+    const p2SingletonHash = singletonMemberHash(
+      new MemberConfig(),
+      launcherId,
+      false,
+    );
+    const mips = clvm.mipsSpend(coin, coinDelegatedSpend);
+    mips.singletonMember(
+      new MemberConfig(),
+      launcherId,
+      false,
+      custodyHash,
+      1n,
+    );
+    mips.mOfN(new MemberConfig().withTopLevel(true), 1, [
+      p2.fixedConditionsHash,
+      p2SingletonHash,
+    ]);
+    clvm.spendCoin(coin, mips.spend(coin.puzzleHash));
+
+    const delegatedSpend = clvm.delegatedSpend([
+      clvm.createCoin(custodyHash, 1n, null),
+      clvm.sendMessage(23, coinDelegatedSpend.puzzle.treeHash(), [
+        clvm.alloc(coin.coinId()),
+      ]),
+    ]);
+
+    const coinSpends = clvm.coinSpends();
+
+    const reveals = () => {
+      const reveals = Reveals.fromCoinSpends(clvm, coinSpends);
+
+      if (revealFixedPath) {
+        reveals.revealP2ConditionsOrSingletonFixedPath(p2, conditionsHash);
+      } else {
+        reveals.revealP2ConditionsOrSingleton(p2);
+      }
+
+      return reveals;
+    };
+
+    const tx = parseVaultTransaction(
+      clvm,
+      reveals(),
+      launcherId,
+      delegatedSpend,
+    );
+
+    t.is(tx.spends.length, 1);
+    const [spend] = tx.spends;
+    const custody = spend.custody.asP2ConditionsOrSingleton();
+    t.is(custody?.fixedPathVersion, revealFixedPath ? version : null);
+    t.is(custody?.isMessageBound(), isMessageBound);
+    t.is(spend.custody.isMessageBound(), isMessageBound);
+
+    // The fee and the child are only guaranteed if the fixed path can't receive the vault's message instead.
+    t.is(tx.reservedFee, isMessageBound ? 100n : 0n);
+    t.is(spend.children.length, 1);
+    t.is(tx.assetFlows[0].outputAmount, isMessageBound ? 900n : 0n);
+    t.is(tx.assetFlows[0].unaccountedAmount, isMessageBound ? 0n : 1000n);
+
+    const strict = () =>
+      parseVaultTransactionWithOptions(
+        clvm,
+        reveals(),
+        launcherId,
+        delegatedSpend,
+        new ClearSigningOptions(false),
+      );
+
+    if (isMessageBound) {
+      t.is(strict().reservedFee, 100n);
+    } else {
+      t.throws(strict, { message: /not bound to the vault's message/ });
+    }
+  });
+}
+
+test("rejects a p2 conditions or singleton fixed path that doesn't match", (t) => {
+  const clvm = new Clvm();
+
+  const p2 = P2ConditionsOrSingleton.fromQuotedConditionsHash(
+    new Uint8Array(32).fill(1),
+    0n,
+    new Uint8Array(32).fill(2),
+    P2ConditionsOrSingletonVersion.FixedPuzzleMember,
+  );
+
+  const reveals = new Reveals(clvm);
+
+  t.throws(
+    () =>
+      reveals.revealP2ConditionsOrSingletonFixedPath(
+        p2,
+        new Uint8Array(32).fill(3),
+      ),
+    { message: /does not match the p2 conditions or singleton fixed path/ },
+  );
+});
 
 function mintVaultWithCoin(
   sim: Simulator,

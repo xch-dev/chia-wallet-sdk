@@ -599,6 +599,18 @@ pub enum DriverError {
     )]
     MissingP2ConditionsOrSingletonAssertion,
 
+    /// The quoted conditions hash revealed for a p2 conditions or singleton puzzle doesn't match its fixed path in
+    /// any version.
+    #[error("quoted conditions hash does not match the p2 conditions or singleton fixed path")]
+    WrongP2ConditionsOrSingletonFixedPath,
+
+    /// A p2 conditions or singleton spend isn't bound to the vault's message, because its fixed path wasn't revealed
+    /// as the fixed puzzle member version, and the clear signing options don't allow such spends.
+    #[error(
+        "p2 conditions or singleton spend is not bound to the vault's message, since its fixed path wasn't revealed as the fixed puzzle member version"
+    )]
+    UnboundP2ConditionsOrSingletonSpend,
+
     /// A stream payment time is before the last payment time, or the stream has already ended.
     #[error("stream payment time is before the last payment time, or the stream has already ended")]
     InvalidStreamPaymentTime,
