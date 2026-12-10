@@ -189,8 +189,10 @@ impl CatalogRegistry {
         let mut state_incl_ephemeral: (NodePtr, CatalogRegistryState) =
             (NodePtr::NIL, initial_state);
 
-        let inner_solution =
-            ActionLayer::<CatalogRegistryState, NodePtr>::parse_solution(ctx, inner_solution)?;
+        let inner_solution = ActionLayer::<CatalogRegistryState, NodePtr>::parse_spend_solution(
+            ctx,
+            inner_solution,
+        )?;
 
         for raw_action in &inner_solution.action_spends {
             let res = Self::pending_info_delta_from_spend(
