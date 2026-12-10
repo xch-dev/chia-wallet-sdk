@@ -5982,7 +5982,7 @@ fn test_clear_signing_linked_offer_nonce_bound(
     )?;
 
     let nonce = if bound {
-        Offer::nonce(selected_coins(&spends).iter().map(Coin::coin_id).collect())
+        Offer::nonce(spends.non_settlement_coin_ids())
     } else {
         Bytes32::default()
     };
