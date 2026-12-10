@@ -12,7 +12,7 @@ use chia_puzzles::{
 use chia_sdk_test::Simulator;
 use chia_sdk_types::{
     Condition, Conditions, MessageFlags, MessageSide, Mod, announcement_id,
-    conditions::TradePrice,
+    conditions::{ReceiveMessage, TradePrice},
     puzzles::{
         EverythingWithSingletonTailArgs, EverythingWithSingletonTailSolution, P2OneOfManySolution,
         RevocationArgs, SettlementPayment,
@@ -33,7 +33,7 @@ use crate::{
     ParsedChild, Puzzle, Reveals, SecureTheBag, SecureTheBagInfo, SingleCatSpend, Spend,
     SpendContext, SpendKind, Spends, TestP2Puzzle, TestVault, TransactionData, TransferNftById,
     TransferType, VaultOutput, VaultTransaction, get_extra_delta_message, iter_final_children,
-    parse_vault_transaction,
+    parse_delegated_spend, parse_vault_transaction,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2654,11 +2654,11 @@ fn test_clear_signing_receiver_path_without_message(
 
     let mut result =
         alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
+    let vault_spend_bundle = result.spend_bundle.clone();
 
     let spend = clawback.receiver_spend(&mut ctx, Spend::new(receiver_puzzle, NodePtr::NIL))?;
     ctx.spend(clawback_coin, spend)?;
     result.spend_bundle.coin_spends.extend(ctx.take());
-    sim.new_transaction(result.spend_bundle.clone())?;
 
     let mut reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
     reveals.reveal_clawback(clawback);
@@ -2669,13 +2669,36 @@ fn test_clear_signing_receiver_path_without_message(
         result.delegated_spend,
     )?;
 
-    let shown = tx
-        .spends
-        .iter()
-        .any(|spend| spend.asset.coin() == clawback_coin);
+    // Before the clawback expires, the receiver path could be replaced with the sender path. After it expires, it
+    // could be replaced with the push-through path. So the receiver's children aren't shown, even once the vault
+    // asserts that the clawback has expired.
+    assert!(
+        tx.spends
+            .iter()
+            .all(|spend| spend.asset.coin() != clawback_coin)
+    );
+    assert!(tx.spends.iter().all(|spend| {
+        spend
+            .children
+            .iter()
+            .all(|child| child.asset.coin().puzzle_hash != bob.p2_puzzle_hash)
+    }));
 
-    // Unless the vault asserts that the clawback has expired, the receiver path could be replaced with the sender path.
-    assert_eq!(shown, earliest_time == Some(clawback.seconds));
+    // Anyone can push the clawback through instead, which still satisfies the vault's assertion, but only creates a
+    // coin with the receiver's puzzle hash. Bob's coin isn't created in this transaction.
+    let bob_coins = sim.unspent_coins(bob.p2_puzzle_hash, false);
+
+    let mut push_through_bundle = vault_spend_bundle;
+    clawback.push_through_coin_spend(&mut ctx, clawback_coin)?;
+    push_through_bundle.coin_spends.extend(ctx.take());
+    sim.new_transaction(push_through_bundle)?;
+
+    assert_eq!(sim.unspent_coins(bob.p2_puzzle_hash, false), bob_coins);
+    assert_eq!(
+        sim.unspent_coins(clawback.receiver_puzzle_hash, false)
+            .len(),
+        1
+    );
 
     Ok(())
 }
@@ -3176,6 +3199,199 @@ fn test_clear_signing_transfer_type(
     let child = &spend.children[0];
     assert_eq!(child.memos.p2_puzzle_hash, p2_puzzle_hash);
     assert_eq!(child.transfer_type, transfer_type);
+
+    Ok(())
+}
+
+/// Issues a revocable CAT with the hidden puzzle hash to the vault.
+fn issue_revocable_cat(
+    sim: &mut Simulator,
+    ctx: &mut SpendContext,
+    alice: &TestVault,
+    hidden_puzzle_hash: Bytes32,
+    amount: u64,
+) -> Result<Cat> {
+    let tail_puzzle = ctx.curry(EverythingWithSingletonTailArgs::new(
+        alice.info.launcher_id,
+        Bytes::default(),
+    ))?;
+    let tail_solution = ctx.alloc(&EverythingWithSingletonTailSolution::new(
+        alice.info.custody_hash.into(),
+    ))?;
+
+    let result = alice.spend(
+        sim,
+        ctx,
+        &[Action::issue_cat(
+            Spend::new(tail_puzzle, tail_solution),
+            Some(hidden_puzzle_hash),
+            amount,
+        )],
+    )?;
+
+    Ok(result.outputs.cats[0][0])
+}
+
+/// A revocable CAT can be spent with its p2 puzzle or with the issuer's hidden puzzle, and either one can receive the
+/// vault's message, since it's sent to the coin rather than to a path. So whichever path is revealed, the other path
+/// could consume the message while outputting other conditions, and nothing the revealed conditions assert or reserve
+/// can vouch for the rest of the transaction.
+#[rstest]
+#[case::issuer_revokes_instead(false)]
+#[case::owner_spends_instead(true)]
+fn test_clear_signing_revocable_cat_conditions_arent_trusted(#[case] revoke: bool) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
+
+    // A puzzle that outputs its solution, which stands in for whoever controls the other path.
+    let other_puzzle = ctx.alloc(&1)?;
+    let other_puzzle_hash: Bytes32 = ctx.tree_hash(other_puzzle).into();
+
+    let cat = if revoke {
+        // The vault is the issuer, and revokes a coin that someone else owns.
+        let cat = issue_revocable_cat(&mut sim, &mut ctx, &alice, alice.p2_puzzle_hash, 1)?;
+        let actions = [Action::send(
+            Id::Existing(cat.info.asset_id),
+            other_puzzle_hash,
+            1,
+            Memos::None,
+        )];
+        let mut spends = Spends::new(alice.p2_puzzle_hash);
+        spends.add(cat);
+        let result = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+        result.outputs.cats[0][0]
+    } else {
+        // Someone else is the issuer, and the vault owns the coin.
+        issue_revocable_cat(&mut sim, &mut ctx, &alice, other_puzzle_hash, 1)?
+    };
+
+    let id = Id::Existing(cat.info.asset_id);
+    let actions = [Action::send(id, alice.p2_puzzle_hash, 1, Memos::None)];
+
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+
+    if revoke {
+        spends.add_for_revocation(cat)?;
+    } else {
+        spends.add(cat);
+    }
+
+    // The revealed path reserves a fee, which the other path doesn't have to.
+    let SpendKind::Conditions(spend) = &mut spends.cats[&id].items[0].kind else {
+        unreachable!("the CAT is spent with conditions");
+    };
+    spend.add_conditions(Conditions::new().reserve_fee(1));
+
+    let result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+
+    let reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+    let tx = parse_vault_transaction(
+        reveals,
+        &mut ctx,
+        alice.info.launcher_id,
+        result.delegated_spend,
+    )?;
+
+    // The spend is still shown, but its fee isn't trusted.
+    let spend = tx
+        .spends
+        .iter()
+        .find(|spend| spend.asset.coin() == cat.coin)
+        .expect("the CAT spend is verified");
+    assert_eq!(spend.revoked, revoke);
+    assert_eq!(tx.reserved_fee, 0);
+
+    // The other path receives the vault's message instead, and outputs other conditions.
+    let messages: Vec<Bytes> = parse_delegated_spend(&ctx, result.delegated_spend)?
+        .into_iter()
+        .filter_map(|condition| match condition {
+            Condition::SendMessage(message) => Some(message.message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages.len(), 1);
+
+    let mode = MessageFlags::PUZZLE.encode(MessageSide::Sender)
+        | MessageFlags::COIN.encode(MessageSide::Receiver);
+    let sender_puzzle_hash = ctx.alloc(&result.vault_spend.coin.puzzle_hash)?;
+    let mut conditions = Conditions::new().create_coin(Bytes32::new([1; 32]), 1, Memos::None);
+    conditions.push(ReceiveMessage::new(
+        mode,
+        messages[0].clone(),
+        vec![sender_puzzle_hash],
+    ));
+    let solution = ctx.alloc(&conditions)?;
+    let other_spend = Spend::new(other_puzzle, solution);
+
+    Cat::spend_all(
+        &mut ctx,
+        &[if revoke {
+            CatSpend::new(cat, other_spend)
+        } else {
+            CatSpend::revoke(cat, other_spend)
+        }],
+    )?;
+
+    let coin_spends = result
+        .spend_bundle
+        .coin_spends
+        .into_iter()
+        .filter(|coin_spend| coin_spend.coin != cat.coin)
+        .chain(ctx.take())
+        .collect();
+    sim.new_transaction(SpendBundle::new(coin_spends, result.signature))?;
+
+    Ok(())
+}
+
+/// The time bounds that decide whether a clawback can be trusted can't come from a revocable CAT's spend, since the
+/// issuer could revoke the coin instead, which consumes the vault's message without asserting them.
+#[test]
+fn test_clear_signing_revocable_cat_cant_assert_expiry() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let (alice, clawback, clawback_coin) = push_through_setup(&mut sim, &mut ctx)?;
+    let cat = issue_revocable_cat(&mut sim, &mut ctx, &alice, Bytes32::default(), 1)?;
+
+    let id = Id::Existing(cat.info.asset_id);
+    let actions = [Action::send(id, alice.p2_puzzle_hash, 1, Memos::None)];
+
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    spends.add(cat);
+
+    // Only the revocable CAT's spend asserts that the clawback has expired.
+    let SpendKind::Conditions(spend) = &mut spends.cats[&id].items[0].kind else {
+        unreachable!("the CAT is spent with conditions");
+    };
+    spend.add_conditions(Conditions::new().assert_seconds_absolute(clawback.seconds));
+
+    let vault_conditions = Conditions::new().assert_concurrent_spend(clawback_coin.coin_id());
+
+    let mut result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
+
+    clawback.push_through_coin_spend(&mut ctx, clawback_coin)?;
+    result.spend_bundle.coin_spends.extend(ctx.take());
+
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+    reveals.reveal_clawback(clawback);
+    let tx = parse_vault_transaction(
+        reveals,
+        &mut ctx,
+        alice.info.launcher_id,
+        result.delegated_spend,
+    )?;
+
+    assert!(tx.spends.iter().any(|spend| spend.asset.coin() == cat.coin));
+    assert!(
+        tx.spends
+            .iter()
+            .all(|spend| spend.asset.coin() != clawback_coin)
+    );
 
     Ok(())
 }
