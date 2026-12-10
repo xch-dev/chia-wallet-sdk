@@ -3899,6 +3899,75 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_vault(
     Ok(())
 }
 
+/// The vault's spend of a pre-split coin can't receive another message, which could come from another vault
+/// transaction, whether or not the spend is bound to the vault's message.
+#[rstest]
+fn test_clear_signing_p2_conditions_or_singleton_vault_spend_cant_receive_another_message(
+    #[values(
+        P2ConditionsOrSingletonVersion::Legacy,
+        P2ConditionsOrSingletonVersion::FixedPuzzleMember
+    )]
+    version: P2ConditionsOrSingletonVersion,
+    #[values(
+        P2ConditionsOrSingletonReveal::Puzzle,
+        P2ConditionsOrSingletonReveal::FixedPath
+    )]
+    reveal: P2ConditionsOrSingletonReveal,
+) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let mut alice = TestVault::mint(&mut sim, &mut ctx, 1000)?;
+    let (p2, conditions_hash) =
+        send_to_p2_conditions_or_singleton(&mut sim, &mut ctx, &mut alice, Id::Xch, 1000, version)?;
+
+    let actions = [
+        Action::send(Id::Xch, alice.p2_puzzle_hash, 900, Memos::None),
+        Action::fee(100),
+    ];
+
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+    spends
+        .conditions
+        .required
+        .push(Condition::assert_my_coin_id(
+            spends.xch.items[0].asset.coin_id(),
+        ));
+
+    let mode = MessageFlags::PUZZLE.encode(MessageSide::Sender)
+        | MessageFlags::COIN.encode(MessageSide::Receiver);
+    let sender = ctx.alloc(&alice.info.launcher_id)?;
+    spends
+        .conditions
+        .required
+        .push(Condition::ReceiveMessage(ReceiveMessage::new(
+            mode,
+            Bytes::new(vec![1; 32]),
+            vec![sender],
+        )));
+
+    let result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+    reveal.reveal(&mut reveals, p2, conditions_hash)?;
+
+    assert!(matches!(
+        parse_vault_transaction_with_options(
+            reveals,
+            &mut ctx,
+            alice.info.launcher_id,
+            result.delegated_spend,
+            ClearSigningOptions {
+                allow_unbound_p2_conditions_or_singleton_spends: true,
+            },
+        ),
+        Err(DriverError::UnexpectedReceiveMessage)
+    ));
+
+    Ok(())
+}
+
 /// The time bounds that decide whether a clawback can be trusted can't come from a spend that isn't bound to the
 /// vault's message, since its fixed path could receive the message instead without asserting them.
 #[rstest]
