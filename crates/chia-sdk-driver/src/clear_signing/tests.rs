@@ -4777,6 +4777,72 @@ fn test_clear_signing_vault_take_one_sided_offer(
     Ok(())
 }
 
+/// The vault takes an offer of XCH while spending only a revocable CAT, so the CAT spend is the first spend that can
+/// emit the transaction-wide conditions, and the fee comes from the offered XCH. The CAT spend's conditions can't be
+/// trusted, since the issuer could revoke the coin instead, so the received payment and the fee are only shown if
+/// the vault emits them itself, with `return_transaction_conditions`.
+#[rstest]
+fn test_clear_signing_take_paid_with_revocable_cat(
+    #[values(false, true)] return_transaction_conditions: bool,
+) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let offer = make_one_sided_offer(&mut sim, &mut ctx, AssetKind::Xch, 10)?;
+    // The vault's only XCH is used to issue the CAT, which someone else can revoke.
+    let bob = TestVault::mint(&mut sim, &mut ctx, 1)?;
+    let cat = issue_revocable_cat(&mut sim, &mut ctx, &bob, Bytes32::new([1; 32]), 1)?;
+    let hint = ctx.hint(bob.p2_puzzle_hash)?;
+
+    let OfferedCoin::Xch(offered) = offer.offered else {
+        unreachable!("the offer is of XCH");
+    };
+
+    let mut spends = Spends::new(bob.p2_puzzle_hash);
+    spends.add(offered);
+    spends.add(cat);
+    spends.conditions.return_transaction_conditions = return_transaction_conditions;
+
+    let actions = [
+        Action::send(Id::Existing(cat.info.asset_id), bob.p2_puzzle_hash, 1, hint),
+        Action::fee(1),
+    ];
+
+    let result =
+        bob.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+    let tx = parse_vault_transaction(
+        reveals,
+        &mut ctx,
+        bob.info.launcher_id,
+        result.delegated_spend,
+    )?;
+
+    sim.new_transaction(SpendBundle::new(
+        [
+            offer.maker_bundle.coin_spends,
+            result.spend_bundle.coin_spends,
+        ]
+        .concat(),
+        offer.maker_bundle.aggregated_signature + &result.spend_bundle.aggregated_signature,
+    ))?;
+
+    // The XCH spend isn't the vault's, so only the CAT spend is verified either way.
+    assert_eq!(tx.spends.len(), 1);
+    assert_eq!(tx.spends[0].asset.coin(), cat.coin);
+
+    if return_transaction_conditions {
+        assert_eq!(received_payment_amount(&tx, ClearSigningAsset::Xch), 9);
+        assert_eq!(tx.received_payments.len(), 1);
+        assert_eq!(tx.reserved_fee, 1);
+    } else {
+        assert!(tx.received_payments.is_empty());
+        assert_eq!(tx.reserved_fee, 0);
+    }
+
+    Ok(())
+}
+
 fn bag_asset(asset_id: Option<Bytes32>, hidden_puzzle_hash: Option<Bytes32>) -> BagAsset {
     match (asset_id, hidden_puzzle_hash) {
         (None, _) => BagAsset::Xch,

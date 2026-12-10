@@ -174,6 +174,16 @@ impl Spends {
         Ok(())
     }
 
+    pub fn return_transaction_conditions(&self) -> Result<()> {
+        self.spends
+            .lock()
+            .unwrap()
+            .conditions
+            .return_transaction_conditions = true;
+
+        Ok(())
+    }
+
     pub fn selected_xch_amount(&self) -> Result<u128> {
         Ok(self.spends.lock().unwrap().xch.selected_amount())
     }
