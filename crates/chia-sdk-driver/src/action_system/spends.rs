@@ -367,9 +367,11 @@ impl Spends<Unfinished> {
             self.payment_assertions()
         };
 
-        let has_required = !self.conditions.required.is_empty();
-        let has_transaction_required =
-            !payment_assertions.is_empty() || self.outputs.reserved_fee > 0;
+        // With `return_transaction_conditions`, only the required conditions are placed on a spend,
+        // and the rest are always returned for the caller to emit.
+        let required = !self.conditions.required.is_empty()
+            || (!self.conditions.return_transaction_conditions
+                && (!payment_assertions.is_empty() || self.outputs.reserved_fee > 0));
 
         let mut transaction_conditions = Conditions::new()
             .extend(payment_assertions)
@@ -379,21 +381,14 @@ impl Spends<Unfinished> {
             transaction_conditions = transaction_conditions.reserve_fee(self.outputs.reserved_fee);
         }
 
-        // With `return_transaction_conditions`, only the required conditions are placed on a spend,
-        // and the rest are always returned for the caller to emit.
-        let (mut conditions, required) = if self.conditions.return_transaction_conditions {
+        let mut conditions = self.conditions.required.clone();
+
+        if self.conditions.return_transaction_conditions {
             self.unplaced_conditions = transaction_conditions;
-            (self.conditions.required.clone(), has_required)
         } else {
             self.unplaced_conditions = Conditions::new();
-            (
-                self.conditions
-                    .required
-                    .clone()
-                    .extend(transaction_conditions),
-                has_required || has_transaction_required,
-            )
-        };
+            conditions = conditions.extend(transaction_conditions);
+        }
 
         if let Some((_, spend)) = self.iter_conditions_spends().next() {
             spend.add_conditions(conditions);
