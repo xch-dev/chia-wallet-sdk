@@ -587,10 +587,22 @@ pub enum DriverError {
     #[error("multiple vault messages matched the same custody slot")]
     DuplicateVaultMessage,
 
+    /// The conditions of a spend authorized by a vault message receive another message. The vault's
+    /// message to the coin is the same in every transaction that approves the spend, so the extra
+    /// one could receive it from a second vault transaction, letting one spend satisfy both.
+    #[error("conditions of a spend authorized by a vault message receive another message")]
+    UnexpectedReceiveMessage,
+
     /// An offer pre-split coin is linked to a different vault launcher id than the vault being
     /// clear signed.
     #[error("wrong linked offer launcher id")]
     WrongLinkedOfferLauncherId,
+
+    /// The fixed conditions of an offer pre-split coin, which anyone can spend the coin with, do
+    /// something other than create settlement coins: they create a coin at another puzzle hash (or
+    /// an XCH coin from an NFT), or melt the coin or run a TAIL.
+    #[error("offer pre-split fixed conditions may only create settlement coins")]
+    InvalidOfferPreSplitConditions,
 
     /// A p2 conditions or singleton spend doesn't assert its own coin id, so the spend path could
     /// be swapped without invalidating the vault's message.
