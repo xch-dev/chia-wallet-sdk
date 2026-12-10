@@ -38,10 +38,10 @@ pub struct AssertedPayment {
     /// It's set if the nonce is the launcher id of an NFT that a verified spend spends, or whose payment is asserted
     /// along with this one, the NFT has a nonzero royalty of at most 100%, the payment is of XCH or a CAT to its
     /// royalty puzzle hash, and the NFT's royalty payments in that asset add up to at most the royalty of the trade's
-    /// value in it. The value is what the trade sends to the settlement puzzle in the asset plus the other
-    /// non-royalty payments of it that are asserted along with this one. Since a royalty is a share of an NFT's trade price, which is at most this
-    /// value, larger payments aren't a royalty. The NFT's royalty puzzle hash and basis points come from its verified
-    /// spend or from the puzzle hash its payment asserts, so they can't be made up.
+    /// value in it. The value is what the trade sends to the settlement puzzle in the asset plus the other non-royalty
+    /// payments of it that are asserted along with this one. Since a royalty is a share of an NFT's trade price, which
+    /// is at most this value, larger payments aren't a royalty. The NFT's royalty puzzle hash and basis points come
+    /// from its verified spend or from the puzzle hash its payment asserts, so they can't be made up.
     ///
     /// This is a hint for showing the payment, which is reported either way.
     pub royalty_basis_points: Option<u16>,

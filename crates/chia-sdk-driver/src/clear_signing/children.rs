@@ -298,11 +298,11 @@ fn calculate_transfer_type(
 /// the amount the offer can be settled with.
 ///
 /// Anyone can spend the coin with its fixed conditions, so they may only send its value to the settlement payments
-/// puzzle, where it can only be taken by making the payments that the offer asserts. Each `CREATE_COIN` must be to
-/// the settlement payments puzzle. The fixed conditions of an NFT (`is_nft`) may only
-/// recreate the NFT, since its even outputs are XCH that the NFT doesn't hold. Melting the coin or running a TAIL
-/// (both are outputs with the amount `-113`) isn't allowed either. Other conditions, such as assertions,
-/// `RESERVE_FEE`, `AGG_SIG_ME` and the NFT transfer condition, don't create outputs and are allowed.
+/// puzzle, where it can only be taken by making the payments that the offer asserts. Each `CREATE_COIN` must be to the
+/// settlement payments puzzle. The fixed conditions of an NFT (`is_nft`) may only recreate the NFT, since its even
+/// outputs are XCH that the NFT doesn't hold. Melting the coin or running a TAIL (both are outputs with the amount
+/// `-113`) isn't allowed either. Other conditions, such as assertions, `RESERVE_FEE`, `AGG_SIG_ME` and the NFT transfer
+/// condition, don't create outputs and are allowed.
 ///
 /// Whatever is left of the coin's amount after the settlement coins and the reserved fee goes to whoever builds the
 /// bundle it's spent in, the same as the settlement coins themselves. Cloud Wallet uses this to fund the royalty
