@@ -43,7 +43,8 @@ pub struct Spends<S = Unfinished> {
     /// The coins created so far, which are returned when the transaction is finished.
     pub outputs: Outputs,
     /// Conditions that aren't tied to a specific coin, which are attached to a single spend by
-    /// [`Spends::prepare`].
+    /// [`Spends::prepare`], or returned in [`Spends::unplaced_conditions`], depending on the
+    /// [`ConditionConfig`] flags.
     pub conditions: ConditionConfig,
     /// The transaction-wide conditions that [`Spends::prepare`] didn't attach to any spend: those
     /// it couldn't attach when [`ConditionConfig::return_unplaced_conditions`] is set, and those
