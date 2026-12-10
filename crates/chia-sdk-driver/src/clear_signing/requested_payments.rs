@@ -113,12 +113,14 @@ impl TradeContext {
     /// ([`DriverError::UnexpectedReceiveMessage`]), which would let the coin's one spend take the same message from a
     /// second transaction too.
     ///
-    /// A coin that can be spent another way isn't included, since that other spend could receive the messages of any
-    /// number of transactions, or satisfy any number of assertions of the spend. That's a revocable CAT (by its hidden
-    /// puzzle, or by its p2 puzzle if it's revoked), a CAT spend that runs a TAIL that isn't recognized (whose
-    /// conditions could receive a message), and a clawback that doesn't receive a message from the vault (by its
-    /// other paths). A spend that's only verified because the transaction asserts it isn't included unless it's a
-    /// descendant, since any number of transactions confirmed together can assert the same spend.
+    /// A coin that can be spent another way isn't included. That's a revocable CAT (by its hidden puzzle, or by its p2
+    /// puzzle if it's revoked), a CAT spend that runs a TAIL that isn't recognized (whose conditions could receive a
+    /// message), and a clawback that doesn't receive a message from the vault (by its other paths). For a spend that
+    /// receives a message, this is needed: the other spend could receive the messages of any number of vault
+    /// transactions. A descendant can only exist once whichever way it's spent, so leaving these out of the
+    /// descendants is extra caution, which reports their payments as unbound. A spend that's only verified because the
+    /// transaction asserts it isn't included unless it's a descendant, since any number of transactions confirmed
+    /// together can assert the same spend.
     ///
     /// The nonce can commit to one of these coins, or to all of them that aren't created by another verified spend,
     /// which are the coins an offer made by the transaction offers. It commits to a set of coins if it's

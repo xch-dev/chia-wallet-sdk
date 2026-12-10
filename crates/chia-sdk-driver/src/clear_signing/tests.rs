@@ -6569,3 +6569,79 @@ fn test_clear_signing_revocable_cat_doesnt_bind_nonce(
 
     Ok(())
 }
+
+/// A CAT spend that the vault authorizes by message doesn't bind a nonce if it runs a TAIL that isn't recognized,
+/// since the TAIL's conditions are added to the spend's, and could receive the same message from another vault
+/// transaction without the spend's own conditions showing it.
+#[test]
+fn test_clear_signing_unknown_tail_spend_doesnt_bind_nonce() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1000)?;
+
+    let tail_puzzle = ctx.alloc(&clvm_quote!(()))?;
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::issue_cat(
+            Spend::new(tail_puzzle, NodePtr::NIL),
+            None,
+            400,
+        )],
+    )?;
+    let id = Id::Existing(result.outputs.cats[0][0].info.asset_id);
+
+    let actions = [Action::send(
+        id,
+        SETTLEMENT_PAYMENT_HASH.into(),
+        400,
+        Memos::None,
+    )];
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+
+    let cat_coin_id = spends.cats[&id].items[0].asset.coin.coin_id();
+    let tail_puzzle = ctx.alloc(&clvm_quote!(()))?;
+    spends
+        .conditions
+        .required
+        .push(Condition::RunCatTail(RunCatTail::new(
+            None,
+            tail_puzzle,
+            NodePtr::NIL,
+        )));
+
+    let notarized_payment = NotarizedPayment::new(
+        Offer::nonce(vec![cat_coin_id]),
+        vec![Payment::new(alice.p2_puzzle_hash, 1000, Memos::None)],
+    );
+    spends
+        .conditions
+        .required
+        .push(Condition::assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &notarized_payment),
+        )));
+
+    let result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let requested_payment =
+        requested_payment_spend(&mut ctx, Bytes32::default(), &notarized_payment)?;
+    let coin_spends = [result.spend_bundle.coin_spends, vec![requested_payment]].concat();
+    let reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    let tx = parse_vault_transaction(
+        reveals,
+        &mut ctx,
+        alice.info.launcher_id,
+        result.delegated_spend,
+    )?;
+
+    assert_eq!(tx.issuances.len(), 1);
+    assert_eq!(tx.issuances[0].coin_id, cat_coin_id);
+    assert_eq!(tx.issuances[0].kind, IssuanceKind::Unknown);
+    assert_eq!(tx.received_payments.len(), 1);
+    assert!(!tx.received_payments[0].nonce_bound);
+
+    Ok(())
+}
