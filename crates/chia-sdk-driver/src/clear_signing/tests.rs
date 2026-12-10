@@ -3706,6 +3706,7 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_vault(
         P2ConditionsOrSingletonVersion::FixedPuzzleMember
     )]
     version: P2ConditionsOrSingletonVersion,
+    #[values(false, true)] receives_another_message: bool,
 ) -> Result<()> {
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
@@ -3750,6 +3751,39 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_vault(
         .push(Condition::assert_my_coin_id(
             spends.xch.items[0].asset.coin_id(),
         ));
+
+    // The vault's spend of the coin can't receive another message, which could come from another vault transaction
+    if receives_another_message {
+        let mode = MessageFlags::PUZZLE.encode(MessageSide::Sender)
+            | MessageFlags::COIN.encode(MessageSide::Receiver);
+        let sender = ctx.alloc(&alice.info.launcher_id)?;
+        spends
+            .conditions
+            .required
+            .push(Condition::ReceiveMessage(ReceiveMessage::new(
+                mode,
+                Bytes::new(vec![1; 32]),
+                vec![sender],
+            )));
+
+        let result =
+            alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+        let mut reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+        reveals.reveal_p2_conditions_or_singleton(p2);
+
+        assert!(matches!(
+            parse_vault_transaction(
+                reveals,
+                &mut ctx,
+                alice.info.launcher_id,
+                result.delegated_spend,
+            ),
+            Err(DriverError::UnexpectedReceiveMessage)
+        ));
+
+        return Ok(());
+    }
+
     let result = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
 
     let mut reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
