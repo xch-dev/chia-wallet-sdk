@@ -43,12 +43,14 @@ pub struct Spends<S = Unfinished> {
     /// The coins created so far, which are returned when the transaction is finished.
     pub outputs: Outputs,
     /// Conditions that aren't tied to a specific coin, which are attached to a single spend by
-    /// [`Spends::prepare`].
+    /// [`Spends::prepare`], or returned in [`Spends::unplaced_conditions`], depending on the
+    /// [`ConditionConfig`] flags.
     pub conditions: ConditionConfig,
-    /// The transaction-wide conditions that [`Spends::prepare`] couldn't attach to any spend, when
-    /// [`ConditionConfig::return_unplaced_conditions`] is set. The caller must emit them from a
-    /// spend of its own, such as a vault's delegated spend. This is empty until the spends are
-    /// prepared.
+    /// The transaction-wide conditions that [`Spends::prepare`] didn't attach to any spend: those
+    /// it couldn't attach when [`ConditionConfig::return_unplaced_conditions`] is set, and those
+    /// returned by [`ConditionConfig::return_transaction_conditions`]. The caller must emit them
+    /// from a spend of its own, such as a vault's delegated spend. This is empty until the spends
+    /// are prepared.
     pub unplaced_conditions: Conditions,
     _state: S,
 }
@@ -57,7 +59,9 @@ pub struct Spends<S = Unfinished> {
 /// payments.
 #[derive(Debug, Default, Clone)]
 pub struct ConditionConfig {
-    /// Conditions that are only included if there's already a spend that can emit them.
+    /// Conditions that are only included if there's already a spend that can emit them. With
+    /// [`return_transaction_conditions`](Self::return_transaction_conditions), they're always
+    /// returned, since the caller's own spend can emit them.
     pub optional: Conditions,
     /// Conditions that must be included, even if an intermediate coin has to be created to emit them.
     pub required: Conditions,
@@ -73,6 +77,21 @@ pub struct ConditionConfig {
     /// payments made by the settlement coins itself, rather than spending an intermediate coin. The
     /// returned conditions include the optional conditions, since there is a spend to emit them.
     pub return_unplaced_conditions: bool,
+    /// Always returns the settlement payment assertions, the optional conditions, and the
+    /// `RESERVE_FEE` condition for [`Outputs::reserved_fee`] in [`Spends::unplaced_conditions`],
+    /// rather than attaching them to the first spend that can emit conditions.
+    ///
+    /// This is for callers that make another spend in the same transaction which isn't part of the
+    /// [`Spends`] (such as the delegated spend of a vault), and want the conditions emitted from it
+    /// whether or not any coin spend could emit them. For example, a vault whose first coin spend
+    /// is a revocable CAT can't rely on that spend's conditions, since the issuer could revoke the
+    /// coin instead.
+    ///
+    /// The [`required`](Self::required) conditions are still placed on a coin spend as usual
+    /// (creating an intermediate coin if there's none), since they may be specific to that coin.
+    /// If [`return_unplaced_conditions`](Self::return_unplaced_conditions) is also set and there's
+    /// no spend to place them on, they're returned too, ahead of the other conditions.
+    pub return_transaction_conditions: bool,
 }
 
 /// The coins created by a transaction.
@@ -339,23 +358,37 @@ impl Spends<Unfinished> {
     /// intermediate puzzle hash so that it can be spent to emit them. If
     /// [`ConditionConfig::return_unplaced_conditions`] is set, they're returned in
     /// [`Spends::unplaced_conditions`] instead.
+    ///
+    /// If [`ConditionConfig::return_transaction_conditions`] is set, only the required conditions
+    /// are placed this way, and the rest are always returned in [`Spends::unplaced_conditions`].
     fn emit_conditions(&mut self, ctx: &mut SpendContext) -> Result<(), DriverError> {
-        self.unplaced_conditions = Conditions::new();
+        let payment_assertions = if self.conditions.disable_settlement_assertions {
+            vec![]
+        } else {
+            self.payment_assertions()
+        };
 
-        let mut conditions = self.conditions.required.clone().extend(
-            if self.conditions.disable_settlement_assertions {
-                vec![]
-            } else {
-                self.payment_assertions()
-            },
-        );
+        // With `return_transaction_conditions`, only the required conditions are placed on a spend,
+        // and the rest are always returned for the caller to emit.
+        let required = !self.conditions.required.is_empty()
+            || (!self.conditions.return_transaction_conditions
+                && (!payment_assertions.is_empty() || self.outputs.reserved_fee > 0));
 
-        let required = !conditions.is_empty() || self.outputs.reserved_fee > 0;
-
-        conditions = conditions.extend(self.conditions.optional.clone());
+        let mut transaction_conditions = Conditions::new()
+            .extend(payment_assertions)
+            .extend(self.conditions.optional.clone());
 
         if self.outputs.reserved_fee > 0 {
-            conditions = conditions.reserve_fee(self.outputs.reserved_fee);
+            transaction_conditions = transaction_conditions.reserve_fee(self.outputs.reserved_fee);
+        }
+
+        let mut conditions = self.conditions.required.clone();
+
+        if self.conditions.return_transaction_conditions {
+            self.unplaced_conditions = transaction_conditions;
+        } else {
+            self.unplaced_conditions = Conditions::new();
+            conditions = conditions.extend(transaction_conditions);
         }
 
         if let Some((_, spend)) = self.iter_conditions_spends().next() {
@@ -364,7 +397,7 @@ impl Spends<Unfinished> {
         }
 
         if self.conditions.return_unplaced_conditions {
-            self.unplaced_conditions = conditions;
+            self.unplaced_conditions = conditions.extend(mem::take(&mut self.unplaced_conditions));
             return Ok(());
         }
 
@@ -582,6 +615,8 @@ impl Spends<Unfinished> {
     ///
     /// If [`ConditionConfig::return_unplaced_conditions`] is set and no spend can emit the
     /// transaction-wide conditions, they're left in [`Spends::unplaced_conditions`] for the caller.
+    /// With [`ConditionConfig::return_transaction_conditions`], everything but the required
+    /// conditions is always left there.
     ///
     /// Returns [`DriverError::InsufficientFunds`] if the selected coins don't cover the deltas, or
     /// [`DriverError::DuplicateSettlementPayment`] if two settlement coins with the same puzzle hash

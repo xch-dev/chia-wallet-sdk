@@ -60,7 +60,9 @@
 //! together) are attached to a single conditions spend. If there's none, an intermediate coin is
 //! created to emit them, or with [`ConditionConfig::return_unplaced_conditions`] they're returned in
 //! [`Spends::unplaced_conditions`], so that another spend (such as a vault's delegated spend) can
-//! emit them.
+//! emit them. With [`ConditionConfig::return_transaction_conditions`], the payment assertions,
+//! optional conditions and reserved fee are always returned there, even if a spend could emit them,
+//! and only the required conditions are attached to a spend.
 //!
 //! # Example
 //!

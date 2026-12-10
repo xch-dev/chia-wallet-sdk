@@ -18,9 +18,9 @@ use rstest::rstest;
 use crate::{
     Action, AssetInfo, Cat, CatAssetInfo, Delta, Deltas, DriverError, HashedPtr, Id, Layer,
     NftAssetInfo, Offer, OfferAmounts, OptionType, Outputs, Puzzle, Relation, RequestedPayments,
-    RoyaltyInfo, SettlementLayer, Spend, SpendContext, SpendKind, SpendableAsset, Spends,
-    StandardLayer, TransferNftById, calculate_royalty_amounts, calculate_royalty_payments,
-    calculate_trade_price_amounts, calculate_trade_prices, coin_amount,
+    RoyaltyInfo, SettlementLayer, Spend, SpendContext, SpendKind, SpendWithConditions,
+    SpendableAsset, Spends, StandardLayer, TransferNftById, calculate_royalty_amounts,
+    calculate_royalty_payments, calculate_trade_price_amounts, calculate_trade_prices, coin_amount,
 };
 
 fn keys(puzzle_hash: Bytes32, pk: PublicKey) -> IndexMap<Bytes32, PublicKey> {
@@ -2907,6 +2907,256 @@ fn test_unplaced_conditions_unused_with_conditions_spend() -> Result<()> {
         Relation::None,
         &keys(alice.puzzle_hash, alice.pk),
     )?;
+    sim.spend_coins(ctx.take(), &[alice.sk])?;
+
+    assert_eq!(balance(&sim, alice.puzzle_hash), 14);
+
+    Ok(())
+}
+
+/// Checks the conditions returned by `return_transaction_conditions`: the payment assertions, the
+/// optional `ASSERT_HEIGHT_RELATIVE`, and a `RESERVE_FEE` of 1, after any returned required
+/// conditions.
+fn assert_transaction_conditions(unplaced: &Conditions, required: usize, announcements: usize) {
+    let unplaced: Vec<Condition> = unplaced.clone().into_iter().collect();
+    assert_eq!(unplaced.len(), required + announcements + 2);
+
+    let returned = &unplaced[required..];
+    assert_eq!(
+        returned
+            .iter()
+            .filter(|c| matches!(c, Condition::AssertPuzzleAnnouncement(_)))
+            .count(),
+        announcements
+    );
+    assert!(
+        returned
+            .iter()
+            .any(|c| matches!(c, Condition::AssertHeightRelative(_)))
+    );
+    assert!(returned.contains(&Condition::reserve_fee(1)));
+}
+
+fn is_transaction_condition(condition: &Condition) -> bool {
+    matches!(
+        condition,
+        Condition::AssertPuzzleAnnouncement(_)
+            | Condition::ReserveFee(_)
+            | Condition::AssertHeightRelative(_)
+    )
+}
+
+/// A vault-style caller takes an offer of XCH for a revocable CAT, without spending any XCH of its
+/// own. The CAT spend is the first spend that can emit conditions, but its conditions can't be
+/// trusted, since the issuer could revoke the coin instead. With `return_transaction_conditions`,
+/// the payment assertions and the fee are returned for the caller's own spend to emit, while the
+/// required conditions stay on the coin, whether or not `return_unplaced_conditions` is also set.
+#[rstest]
+fn test_return_transaction_conditions_with_revocable_cat(
+    #[values(false, true)] return_unplaced_conditions: bool,
+) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = sim.bls(50);
+    let bob = sim.bls(1);
+    let issuer = sim.bls(0);
+    let alice_hint = ctx.hint(alice.puzzle_hash)?;
+
+    let revocable = issue_revocable_cats(&mut sim, &mut ctx, &issuer, bob.puzzle_hash, &[100])?;
+    let cat = revocable.cats[0];
+    let asset_id = revocable.asset_id;
+
+    // Alice offers 50 XCH for 100 of the revocable CAT
+    let mut requested_payments = RequestedPayments::new();
+    requested_payments.cats.insert(
+        asset_id,
+        vec![NotarizedPayment::new(
+            Offer::nonce(vec![alice.coin.coin_id()]),
+            vec![Payment::new(alice.puzzle_hash, 100, alice_hint)],
+        )],
+    );
+    let mut asset_info = AssetInfo::new();
+    asset_info.insert_cat(asset_id, CatAssetInfo::new(Some(issuer.puzzle_hash)))?;
+
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(alice.coin);
+    spends.conditions.required = spends
+        .conditions
+        .required
+        .extend(requested_payments.assertions(&mut ctx, &asset_info)?);
+
+    let (_, coin_spends) = build(
+        &mut ctx,
+        spends,
+        &[Action::send(
+            Id::Xch,
+            SETTLEMENT_PAYMENT_HASH.into(),
+            50,
+            Memos::None,
+        )],
+        Relation::AssertConcurrent,
+        &keys(alice.puzzle_hash, alice.pk),
+    )?;
+
+    let signature = sign_transaction(&coin_spends, &[alice.sk])?;
+    let offer = Offer::from_input_spend_bundle(
+        &mut ctx,
+        SpendBundle::new(coin_spends, signature),
+        requested_payments,
+        asset_info,
+    )?;
+
+    // Bob takes the offer with only the CAT, paying the fee from the offered XCH
+    let mut spends = Spends::new(bob.puzzle_hash);
+    spends.add(offer.offered_coins().clone());
+    spends.add(cat);
+    spends.conditions.return_transaction_conditions = true;
+    spends.conditions.return_unplaced_conditions = return_unplaced_conditions;
+    spends.conditions.required = spends
+        .conditions
+        .required
+        .clone()
+        .assert_my_coin_id(cat.coin.coin_id());
+    spends.conditions.optional = spends.conditions.optional.clone().assert_height_relative(0);
+
+    let mut actions = offer.requested_payments().actions();
+    actions.push(Action::fee(1));
+    let deltas = spends.apply(&mut ctx, &actions)?;
+
+    // The conditions can't be dropped by spending with keys, since there's nowhere to put them.
+    assert!(matches!(
+        spends.clone().finish_with_keys(
+            &mut ctx,
+            &deltas,
+            Relation::AssertConcurrent,
+            &keys(bob.puzzle_hash, bob.pk),
+        ),
+        Err(DriverError::CannotEmitConditions)
+    ));
+
+    // The CAT spend keeps the required condition, and none of the returned ones.
+    let emitted = emitted_conditions(&mut ctx, &spends, &deltas, Relation::AssertConcurrent)?;
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].0, cat.coin.coin_id());
+    assert_eq!(
+        count_conditions(&emitted, |c| {
+            *c == Condition::assert_my_coin_id(cat.coin.coin_id())
+        }),
+        1
+    );
+    assert_eq!(count_conditions(&emitted, is_transaction_condition), 0);
+
+    // The payments made by the settlement coins (the CAT to Alice, and the XCH to Bob) are asserted,
+    // along with the optional condition and the fee, all by the caller.
+    let finished = spends.prepare(&mut ctx, &deltas, Relation::AssertConcurrent)?;
+    assert_transaction_conditions(&finished.unplaced_conditions, 0, 2);
+
+    // Bob's own spend (standing in for a vault's delegated spend) emits the returned conditions.
+    let external_conditions = finished.unplaced_conditions.clone().create_coin(
+        bob.puzzle_hash,
+        bob.coin.amount,
+        Memos::None,
+    );
+
+    let mut coin_spends = HashMap::new();
+    for (asset, kind) in finished.unspent() {
+        let spend = match kind {
+            SpendKind::Conditions(spend) => {
+                StandardLayer::new(bob.pk).spend_with_conditions(&mut ctx, spend.finish())?
+            }
+            SpendKind::Settlement(spend) => SettlementLayer
+                .construct_spend(&mut ctx, SettlementPaymentsSolution::new(spend.finish()))?,
+        };
+        coin_spends.insert(asset.coin().coin_id(), spend);
+    }
+    let outputs = finished.spend(&mut ctx, coin_spends)?;
+    StandardLayer::new(bob.pk).spend(&mut ctx, bob.coin, external_conditions)?;
+
+    let coin_spends = ctx.take();
+    let signature = sign_transaction(&coin_spends, &[bob.sk])?;
+    sim.new_transaction(offer.take(SpendBundle::new(coin_spends, signature)))?;
+
+    assert_eq!(outputs.reserved_fee, 1);
+    assert_eq!(cat_balance(&sim, &cat, alice.puzzle_hash), 100);
+    assert_eq!(balance(&sim, bob.puzzle_hash), 50);
+
+    Ok(())
+}
+
+/// Without a spend that can emit conditions, the returned conditions don't need an intermediate
+/// coin, but the required conditions still do, and only they are placed on it.
+#[test]
+fn test_return_transaction_conditions_without_conditions_spend() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = sim.bls(5);
+    let (mut spends, deltas) = settlement_only_spends(&mut sim, &mut ctx, alice.puzzle_hash)?;
+    spends.conditions.return_transaction_conditions = true;
+
+    let emitted = emitted_conditions(&mut ctx, &spends, &deltas, Relation::None)?;
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(
+        count_conditions(&emitted, |c| matches!(
+            c,
+            Condition::AssertConcurrentSpend(_)
+        )),
+        1
+    );
+    assert_eq!(count_conditions(&emitted, is_transaction_condition), 0);
+
+    let finished = spends.clone().prepare(&mut ctx, &deltas, Relation::None)?;
+    assert_transaction_conditions(&finished.unplaced_conditions, 0, 1);
+
+    // With no required conditions, nothing needs an intermediate coin.
+    let mut no_required = spends.clone();
+    no_required.conditions.required = Conditions::new();
+    let finished = no_required.prepare(&mut ctx, &deltas, Relation::None)?;
+    assert!(
+        finished
+            .unspent()
+            .iter()
+            .all(|(_, kind)| kind.is_settlement())
+    );
+    assert_transaction_conditions(&finished.unplaced_conditions, 0, 1);
+
+    // With `return_unplaced_conditions` too, the required conditions are returned first, and
+    // there's no intermediate coin.
+    spends.conditions.return_unplaced_conditions = true;
+    let finished = spends.prepare(&mut ctx, &deltas, Relation::None)?;
+    assert!(
+        finished
+            .unspent()
+            .iter()
+            .all(|(_, kind)| kind.is_settlement())
+    );
+    assert!(matches!(
+        finished.unplaced_conditions.iter().next(),
+        Some(Condition::AssertConcurrentSpend(_))
+    ));
+    assert_transaction_conditions(&finished.unplaced_conditions, 1, 1);
+
+    // A spend outside of the action system emits all of them.
+    let external_conditions = finished.unplaced_conditions.clone().create_coin(
+        alice.puzzle_hash,
+        alice.coin.amount,
+        Memos::None,
+    );
+
+    let mut coin_spends = HashMap::new();
+    for (asset, kind) in finished.unspent() {
+        let SpendKind::Settlement(spend) = kind else {
+            panic!("unexpected conditions spend");
+        };
+        coin_spends.insert(
+            asset.coin().coin_id(),
+            SettlementLayer
+                .construct_spend(&mut ctx, SettlementPaymentsSolution::new(spend.finish()))?,
+        );
+    }
+    finished.spend(&mut ctx, coin_spends)?;
+    StandardLayer::new(alice.pk).spend(&mut ctx, alice.coin, external_conditions)?;
     sim.spend_coins(ctx.take(), &[alice.sk])?;
 
     assert_eq!(balance(&sim, alice.puzzle_hash), 14);
