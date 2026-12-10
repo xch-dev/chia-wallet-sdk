@@ -1261,6 +1261,8 @@ fn test_clear_signing_minimum_extra_delta() -> Result<()> {
     Ok(())
 }
 
+/// A TAIL that isn't recognized is arbitrary code whose conditions are added to the CAT spend's, so they could receive
+/// a message. So the eve CAT that runs it doesn't bind a nonce, even though it's a descendant of the vault's spend.
 #[test]
 fn test_clear_signing_unknown_tail_issuance() -> Result<()> {
     let mut sim = Simulator::new();
@@ -1311,16 +1313,35 @@ fn test_clear_signing_unknown_tail_issuance() -> Result<()> {
         .required
         .push(Condition::assert_concurrent_spend(eve_coin.coin_id()));
 
+    let notarized_payment = NotarizedPayment::new(
+        eve_coin.coin_id(),
+        vec![Payment::new(alice.p2_puzzle_hash, 1000, Memos::None)],
+    );
+    spends
+        .conditions
+        .required
+        .push(Condition::assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &notarized_payment),
+        )));
+
     let result =
         alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
 
-    let reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+    let requested_payment =
+        requested_payment_spend(&mut ctx, Bytes32::default(), &notarized_payment)?;
+    let coin_spends = [result.spend_bundle.coin_spends, vec![requested_payment]].concat();
+    let reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
     let tx = parse_vault_transaction(
         reveals,
         &mut ctx,
         alice.info.launcher_id,
         result.delegated_spend,
     )?;
+
+    assert!(tx.spends.iter().any(|spend| spend.asset.coin() == eve_coin));
+    assert_eq!(tx.received_payments.len(), 1);
+    assert!(!tx.received_payments[0].nonce_bound);
 
     assert_eq!(tx.issuances.len(), 1);
     assert_eq!(tx.issuances[0].kind, IssuanceKind::Unknown);
@@ -6455,6 +6476,62 @@ fn test_clear_signing_extra_receive_message() -> Result<()> {
         ),
         Err(DriverError::UnexpectedReceiveMessage)
     ));
+
+    Ok(())
+}
+
+/// A CAT the vault spends binds a nonce, unless it's revocable, since its issuer could spend it with the hidden puzzle
+/// instead, and that spend could receive the messages of more than one vault transaction.
+#[rstest]
+fn test_clear_signing_revocable_cat_doesnt_bind_nonce(
+    #[values(AssetKind::Cat, AssetKind::RevocableCat)] asset_kind: AssetKind,
+) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1000)?;
+    let IssuedAsset { id, .. } = issue_asset(&mut sim, &mut ctx, &alice, asset_kind, 400)?;
+
+    let actions = [Action::send(
+        id,
+        SETTLEMENT_PAYMENT_HASH.into(),
+        400,
+        Memos::None,
+    )];
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+
+    let cat_coin_id = spends.cats[&id].items[0].asset.coin.coin_id();
+    let notarized_payment = NotarizedPayment::new(
+        Offer::nonce(vec![cat_coin_id]),
+        vec![Payment::new(alice.p2_puzzle_hash, 1000, Memos::None)],
+    );
+    spends
+        .conditions
+        .required
+        .push(Condition::assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &notarized_payment),
+        )));
+
+    let result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let requested_payment =
+        requested_payment_spend(&mut ctx, Bytes32::default(), &notarized_payment)?;
+    let coin_spends = [result.spend_bundle.coin_spends, vec![requested_payment]].concat();
+    let reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    let tx = parse_vault_transaction(
+        reveals,
+        &mut ctx,
+        alice.info.launcher_id,
+        result.delegated_spend,
+    )?;
+
+    assert_eq!(tx.received_payments.len(), 1);
+    assert_eq!(
+        tx.received_payments[0].nonce_bound,
+        asset_kind == AssetKind::Cat
+    );
 
     Ok(())
 }

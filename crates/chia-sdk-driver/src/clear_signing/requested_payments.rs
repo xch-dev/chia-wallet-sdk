@@ -10,8 +10,8 @@ use clvmr::Allocator;
 
 use super::vault_transaction::child_coin_ids;
 use crate::{
-    CatInfo, DriverError, Facts, HashedPtr, NftInfo, Offer, OptionInfo, ParsedAsset, Reveals,
-    SingletonInfo, VerifiedSpend,
+    CatInfo, DriverError, Facts, HashedPtr, Issuance, IssuanceKind, NftInfo, Offer, OptionInfo,
+    ParsedAsset, Reveals, SingletonInfo, VerifiedSpend,
 };
 
 /// A revealed notarized payment of a settlement coin whose announcement is asserted, so the transaction is only
@@ -109,12 +109,16 @@ impl TradeContext {
     /// A nonce is bound if it commits to coins that only this transaction can spend: the coins of the verified spends
     /// that receive a message from the vault, and of the spends of their descendants that can only be spent one way.
     /// Another transaction can't send the same coin a message without making the bundle invalid, and a descendant
-    /// can't exist without it. A spend that's only verified because the transaction asserts it isn't included if its
-    /// coin can be spent another way (a clawback by its other paths, or a revocable CAT by its hidden puzzle), or
-    /// isn't a descendant at all, since any number of transactions confirmed together can assert the same spend, and
-    /// one of them could spend the coin the other way. The conditions the vault commits to can't receive another
-    /// message ([`DriverError::UnexpectedReceiveMessage`]), which would let the coin's one spend take the same message
-    /// from a second transaction too.
+    /// can't exist without it. The conditions the vault commits to can't receive another message
+    /// ([`DriverError::UnexpectedReceiveMessage`]), which would let the coin's one spend take the same message from a
+    /// second transaction too.
+    ///
+    /// A coin that can be spent another way isn't included, since that other spend could receive the messages of any
+    /// number of transactions, or satisfy any number of assertions of the spend. That's a revocable CAT (by its hidden
+    /// puzzle, or by its p2 puzzle if it's revoked), a CAT spend that runs a TAIL that isn't recognized (whose
+    /// conditions could receive a message), and a clawback that doesn't receive a message from the vault (by its
+    /// other paths). A spend that's only verified because the transaction asserts it isn't included unless it's a
+    /// descendant, since any number of transactions confirmed together can assert the same spend.
     ///
     /// The nonce can commit to one of these coins, or to all of them that aren't created by another verified spend,
     /// which are the coins an offer made by the transaction offers. It commits to a set of coins if it's
@@ -123,12 +127,12 @@ impl TradeContext {
     /// requested payments. A single coin's id is also a bound nonce.
     ///
     /// The NFTs that the verified spends spend are part of the trade, so their royalties can be paid.
-    pub fn new(spends: &[VerifiedSpend]) -> Self {
+    pub fn new(spends: &[VerifiedSpend], issuances: &[Issuance]) -> Self {
         let child_coin_ids = child_coin_ids(spends);
         let mut input_coins = Vec::new();
         let mut bound_nonces = HashSet::new();
 
-        for spend in exclusive_spends(spends) {
+        for spend in exclusive_spends(spends, issuances) {
             let coin = spend.asset.coin();
 
             if !child_coin_ids.contains(&coin.coin_id()) {
@@ -192,7 +196,21 @@ impl TradeContext {
 
 /// The verified spends that only this transaction can spend, in no particular order. These are the spends that receive
 /// a message from the vault, and the spends of their descendants that can only happen the way they're shown.
-fn exclusive_spends(spends: &[VerifiedSpend]) -> Vec<&VerifiedSpend> {
+fn exclusive_spends<'a>(
+    spends: &'a [VerifiedSpend],
+    issuances: &[Issuance],
+) -> Vec<&'a VerifiedSpend> {
+    let unknown_tail_coin_ids: HashSet<Bytes32> = issuances
+        .iter()
+        .filter(|issuance| matches!(issuance.kind, IssuanceKind::Unknown))
+        .map(|issuance| issuance.coin_id)
+        .collect();
+    let has_one_path = |spend: &VerifiedSpend| {
+        (spend.custody.receives_message() || spend.clawback.is_none())
+            && !matches!(&spend.asset, ParsedAsset::Cat(cat) if cat.info.hidden_puzzle_hash.is_some())
+            && !unknown_tail_coin_ids.contains(&spend.asset.coin().coin_id())
+    };
+
     let spends_by_coin_id: HashMap<Bytes32, &VerifiedSpend> = spends
         .iter()
         .map(|spend| (spend.asset.coin().coin_id(), spend))
@@ -202,7 +220,7 @@ fn exclusive_spends(spends: &[VerifiedSpend]) -> Vec<&VerifiedSpend> {
     let mut exclusive_spends = Vec::new();
     let mut stack: Vec<&VerifiedSpend> = spends
         .iter()
-        .filter(|spend| spend.custody.receives_message())
+        .filter(|spend| spend.custody.receives_message() && has_one_path(spend))
         .collect();
 
     while let Some(spend) = stack.pop() {
@@ -222,16 +240,6 @@ fn exclusive_spends(spends: &[VerifiedSpend]) -> Vec<&VerifiedSpend> {
     }
 
     exclusive_spends
-}
-
-/// Whether the coin can only be spent the way the verified spend shows. A spend that receives a message from the vault
-/// can't be replaced without leaving the message unreceived. Any other verified spend has conditions fixed by its
-/// puzzle, which can only be spent another way if it's a clawback (by its other paths) or a revocable CAT (by its
-/// hidden puzzle).
-fn has_one_path(spend: &VerifiedSpend) -> bool {
-    spend.custody.receives_message()
-        || (spend.clawback.is_none()
-            && !matches!(&spend.asset, ParsedAsset::Cat(cat) if cat.info.hidden_puzzle_hash.is_some()))
 }
 
 /// The nonce that chia-blockchain and Cloud Wallet notarize an offer's requested payments with: the tree hash of the
