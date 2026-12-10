@@ -5156,29 +5156,24 @@ fn test_clear_signing_descendant_binds_nonce(
         intermediate_cat.coin
     };
 
+    // The vault asserts these itself, since a revocable CAT's conditions aren't trusted
+    let mut vault_conditions = Conditions::new();
+
     if asserted {
-        spends
-            .conditions
-            .required
-            .push(Condition::assert_concurrent_spend(
-                intermediate_coin.coin_id(),
-            ));
+        vault_conditions = vault_conditions.assert_concurrent_spend(intermediate_coin.coin_id());
     }
 
     let notarized_payment = NotarizedPayment::new(
         Offer::nonce(vec![intermediate_coin.coin_id()]),
         vec![Payment::new(alice.p2_puzzle_hash, 1000, Memos::None)],
     );
-    spends
-        .conditions
-        .required
-        .push(Condition::assert_puzzle_announcement(announcement_id(
-            SETTLEMENT_PAYMENT_HASH.into(),
-            tree_hash_notarized_payment(&ctx, &notarized_payment),
-        )));
+    vault_conditions = vault_conditions.assert_puzzle_announcement(announcement_id(
+        SETTLEMENT_PAYMENT_HASH.into(),
+        tree_hash_notarized_payment(&ctx, &notarized_payment),
+    ));
 
     let result =
-        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
     let requested_payment =
         requested_payment_spend(&mut ctx, Bytes32::default(), &notarized_payment)?;
     let coin_spends = [result.spend_bundle.coin_spends, vec![requested_payment]].concat();
@@ -6540,16 +6535,14 @@ fn test_clear_signing_revocable_cat_doesnt_bind_nonce(
         Offer::nonce(vec![cat_coin_id]),
         vec![Payment::new(alice.p2_puzzle_hash, 1000, Memos::None)],
     );
-    spends
-        .conditions
-        .required
-        .push(Condition::assert_puzzle_announcement(announcement_id(
-            SETTLEMENT_PAYMENT_HASH.into(),
-            tree_hash_notarized_payment(&ctx, &notarized_payment),
-        )));
+    // The vault asserts the payment itself, since a revocable CAT's conditions aren't trusted
+    let vault_conditions = Conditions::new().assert_puzzle_announcement(announcement_id(
+        SETTLEMENT_PAYMENT_HASH.into(),
+        tree_hash_notarized_payment(&ctx, &notarized_payment),
+    ));
 
     let result =
-        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
     let requested_payment =
         requested_payment_spend(&mut ctx, Bytes32::default(), &notarized_payment)?;
     let coin_spends = [result.spend_bundle.coin_spends, vec![requested_payment]].concat();

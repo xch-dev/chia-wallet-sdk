@@ -8,7 +8,7 @@ use clvm_traits::clvm_list;
 use clvm_utils::ToTreeHash;
 use clvmr::Allocator;
 
-use super::vault_transaction::child_coin_ids;
+use super::vault_transaction::{child_coin_ids, is_revocable};
 use crate::{
     CatInfo, DriverError, Facts, HashedPtr, Issuance, IssuanceKind, NftInfo, Offer, OptionInfo,
     ParsedAsset, Reveals, SingletonInfo, VerifiedSpend,
@@ -209,7 +209,7 @@ fn exclusive_spends<'a>(
         .collect();
     let has_one_path = |spend: &VerifiedSpend| {
         (spend.custody.receives_message() || spend.clawback.is_none())
-            && !matches!(&spend.asset, ParsedAsset::Cat(cat) if cat.info.hidden_puzzle_hash.is_some())
+            && !is_revocable(&spend.asset)
             && !unknown_tail_coin_ids.contains(&spend.asset.coin().coin_id())
     };
 

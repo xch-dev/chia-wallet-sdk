@@ -1093,7 +1093,7 @@ fn parse_vault(
 /// Whether the coin is a revocable CAT, which can be spent with either its p2 puzzle or the issuer's hidden puzzle.
 /// Both paths can receive the vault's message (which is sent to the coin, not a path) and satisfy an
 /// `ASSERT_CONCURRENT_SPEND`, so whichever path is revealed, the other could be spent instead with other conditions.
-fn is_revocable(asset: &ParsedAsset) -> bool {
+pub(super) fn is_revocable(asset: &ParsedAsset) -> bool {
     matches!(asset, ParsedAsset::Cat(cat) if cat.info.hidden_puzzle_hash.is_some())
 }
 
