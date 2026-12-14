@@ -363,8 +363,10 @@ impl RewardDistributor {
     ) -> Result<RewardDistributorPendingSpendInfo, DriverError> {
         let mut pending_spend_info = RewardDistributorPendingSpendInfo::new(initial_state);
 
-        let inner_solution =
-            ActionLayer::<RewardDistributorState, NodePtr>::parse_solution(ctx, inner_solution)?;
+        let inner_solution = ActionLayer::<RewardDistributorState, NodePtr>::parse_spend_solution(
+            ctx,
+            inner_solution,
+        )?;
 
         for raw_action in &inner_solution.action_spends {
             let delta = Self::pending_info_delta_from_spend(

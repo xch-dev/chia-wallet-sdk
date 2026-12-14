@@ -239,6 +239,10 @@ pub struct VerifiedSpend {
     pub children: Vec<ParsedChild>,
     /// Whether the coin is a revocable CAT being spent with its hidden puzzle (revoked by the issuer), rather than
     /// its p2 puzzle.
+    ///
+    /// Either way, a revocable CAT's other path can be spent instead, and still consume the vault's message or satisfy
+    /// an `ASSERT_CONCURRENT_SPEND`. So its children are only created if the path that was revealed is the one that's
+    /// spent, and nothing its conditions assert or reserve is trusted.
     pub revoked: bool,
 }
 
@@ -333,12 +337,20 @@ pub fn parse_vault_transaction(
 /// vault, or from a spend that the vault sends a message to that isn't in a clawback), since the sender path could
 /// otherwise consume the message.
 ///
+/// *Revocable CATs.* The vault's message is received by the coin rather than by one of its paths, so a revocable CAT
+/// spent with its p2 puzzle could instead be revoked by the issuer, whose hidden puzzle can receive the same message
+/// while outputting other conditions, and a revoked one could instead be spent by its owner. Its spend is still
+/// verified, but its conditions (its assertions, time bounds, and reserved fees) are never trusted, so they can't
+/// vouch for the rest of the transaction.
+///
 /// *Spends that are asserted.* The spend of a child of a verified spend is also verified if the vault or a verified
 /// spend whose conditions are trusted asserts it with `ASSERT_CONCURRENT_SPEND`, and its p2 puzzle is a quoted list
-/// of conditions (possibly inside a revealed clawback, whose receiver path is only accepted once the clawback has
-/// expired). Any revealed clawback spent with its push-through path is verified if its spend is asserted, its amount
-/// matches the clawback, and the clawback has expired, with the conditions that the clawback commits to rather than
-/// the revealed solution. A spend that's asserted but can't be parsed returns the error from parsing it.
+/// of conditions (possibly inside a revealed clawback spent with its sender path). A clawback's receiver path isn't
+/// verified this way, since it could be replaced with the sender path before the clawback expires, and with the
+/// push-through path after, which anyone can spend and which creates a different coin. Any revealed clawback spent with
+/// its push-through path is verified if its spend is asserted, its amount matches the clawback, and the clawback has
+/// expired, with the conditions that the clawback commits to rather than the revealed solution. A spend that's asserted
+/// but can't be parsed returns the error from parsing it.
 ///
 /// *Clawbacks.* If a verified spend claws a coin back with the sender path of a clawback, the transaction must also
 /// be guaranteed to expire (with `ASSERT_BEFORE_SECONDS_ABSOLUTE` from the vault, or from a verified spend that isn't
@@ -778,6 +790,7 @@ fn parse_vault(
     // spend that isn't bound to its message could be replaced, so its time bounds aren't recorded.
     for coin_id in messages_by_coin.keys() {
         let Some(ParsedSpend {
+            asset,
             clawback: None,
             custody: Some(custody),
             ..
@@ -786,7 +799,7 @@ fn parse_vault(
             continue;
         };
 
-        if !custody.is_message_bound() {
+        if !custody.is_message_bound() || is_revocable(asset) {
             continue;
         }
 
@@ -899,16 +912,17 @@ fn parse_vault(
                 continue;
             };
 
-            // Without a vault message, the receiver path could be replaced with the sender path.
-            if let Some(ClawbackInfo {
-                clawback,
-                path: ClawbackPath::Receiver,
-            }) = parsed_spend.clawback
+            // Without a vault message, the receiver path could be replaced with the sender path before the clawback
+            // expires, and with the push-through path after it does, which anyone can spend and which creates one coin
+            // with the receiver puzzle hash rather than the receiver's children. Either way, the spend still satisfies
+            // the assertion, so the children aren't guaranteed to be created in this transaction.
+            if parsed_spend
+                .clawback
+                .is_some_and(|info| info.path == ClawbackPath::Receiver)
                 && !parsed_spend
                     .custody
                     .as_ref()
                     .is_some_and(CustodyInfo::receives_message)
-                && !is_expired(&facts, &clawback)
             {
                 continue;
             }
@@ -948,7 +962,7 @@ fn parse_vault(
 
         for &index in &trusted_senders {
             let spend = &verified_spends[index];
-            record_facts(&mut facts, &spend.custody, spend.clawback);
+            record_facts(&mut facts, &spend.asset, &spend.custody, spend.clawback);
         }
 
         // A spend can be asserted after the traversal has already visited its coin, so the coins that weren't
@@ -1125,6 +1139,13 @@ fn parse_vault(
     })
 }
 
+/// Whether the coin is a revocable CAT, which can be spent with either its p2 puzzle or the issuer's hidden puzzle.
+/// Both paths can receive the vault's message (which is sent to the coin, not a path) and satisfy an
+/// `ASSERT_CONCURRENT_SPEND`, so whichever path is revealed, the other could be spent instead with other conditions.
+fn is_revocable(asset: &ParsedAsset) -> bool {
+    matches!(asset, ParsedAsset::Cat(cat) if cat.info.hidden_puzzle_hash.is_some())
+}
+
 /// Whether the transaction can only be valid once the clawback has expired, which rules out its sender path.
 fn is_expired(facts: &Facts, clawback: &ClawbackV2) -> bool {
     facts
@@ -1278,7 +1299,7 @@ fn verify_spend(
         facts.update_required_expiration_time(time);
     }
 
-    record_facts(facts, &custody, parsed_spend.clawback);
+    record_facts(facts, &parsed_spend.asset, &custody, parsed_spend.clawback);
 
     let children = parse_children(reveals, allocator, &parsed_spend.asset, spend, conditions)?;
 
@@ -1309,11 +1330,16 @@ fn verify_spend(
 ///
 /// For the same reason, a spend that receives a message but isn't bound to it (a
 /// [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) whose fixed path could receive it instead) is never
-/// trusted.
-fn record_facts(facts: &mut Facts, custody: &CustodyInfo, clawback: Option<ClawbackInfo>) {
+/// trusted, and neither is a revocable CAT, whose other path could be spent instead.
+fn record_facts(
+    facts: &mut Facts,
+    asset: &ParsedAsset,
+    custody: &CustodyInfo,
+    clawback: Option<ClawbackInfo>,
+) {
     let is_message_bound = custody.is_message_bound();
 
-    if custody.receives_message() && !is_message_bound {
+    if custody.is_unbound() || is_revocable(asset) {
         return;
     }
 

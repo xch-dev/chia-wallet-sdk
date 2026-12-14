@@ -13,12 +13,13 @@ use chia_puzzle_types::{
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use chia_sdk_test::{BlsPairWithCoin, Simulator, sign_transaction};
 use chia_sdk_types::{
-    Conditions, announcement_id,
+    Conditions, MerkleProof, announcement_id,
     conditions::{AssertMyAmount, CreateCoin, TransferNft},
     puzzles::{
         AUCTION_CANCEL_MESSAGE, AUCTION_CANCEL_MESSAGE_MODE, AuctionBid, AuctionBidActionSolution,
         AuctionBpsPayment, AuctionNftUnlockerSolution, AuctionPayments, AuctionState,
-        AuctionTimings, DefaultReserveAmountFromStateProgramArgs, ReserveFinalizerSolution,
+        AuctionTimings, DefaultReserveAmountFromStateProgramArgs, RawActionLayerSolution,
+        ReserveFinalizerSolution,
     },
 };
 use clvm_traits::{ToClvm, clvm_list, clvm_quote};
@@ -645,6 +646,23 @@ impl Harness {
         Ok(())
     }
 
+    /// Rewrites the selectors of the auction's spend in the context, keeping the actions that they
+    /// select, the way that another wallet could write them.
+    fn rewrite_selectors(&mut self, selector: Selector) -> Result<()> {
+        let auction_coin_id = self.auction.coin.coin_id();
+        for mut coin_spend in self.ctx.take() {
+            if coin_spend.coin.coin_id() == auction_coin_id {
+                let solution = coin_spend.solution.to_clvm(&mut self.ctx)?;
+                let mut solution = self.ctx.extract::<SingletonSolution<NodePtr>>(solution)?;
+                solution.inner_solution =
+                    rewrite_selectors(&mut self.ctx, solution.inner_solution, selector)?;
+                coin_spend.solution = self.ctx.serialize(&solution)?;
+            }
+            self.ctx.insert(coin_spend);
+        }
+        Ok(())
+    }
+
     /// A new empty coin owned by the seller, with the auction's payout puzzle hash.
     fn seller_coin(&mut self) -> BlsPairWithCoin {
         let coin = self.sim.new_coin(self.seller.puzzle_hash, 0);
@@ -871,6 +889,75 @@ fn launcher_spend(h: &Harness, launcher_id: Bytes32) -> Result<CoinSpend> {
     h.sim
         .coin_spend(launcher_id)
         .ok_or(anyhow!("missing launcher spend"))
+}
+
+/// A way of writing the action layer's selectors other than the paths that the driver writes. The
+/// action layer runs each selector with the revealed puzzles as its environment, and checks the
+/// merkle proof of the puzzle that it returns.
+#[derive(Debug, Clone, Copy)]
+enum Selector {
+    /// The path with a leading zero byte, which CLVM ignores.
+    LeadingZero,
+    /// Every puzzle is wrapped in a list, and the selector is the path to the puzzle in its list.
+    Nested,
+    /// The selector quotes the puzzle. A quoted selector can't be compared to an earlier one, so
+    /// every action reveals a proof.
+    Quoted,
+}
+
+fn rewrite_selectors(
+    ctx: &mut SpendContext,
+    inner_solution: NodePtr,
+    selector: Selector,
+) -> Result<NodePtr> {
+    let solution =
+        ctx.extract::<RawActionLayerSolution<NodePtr, NodePtr, NodePtr>>(inner_solution)?;
+
+    let puzzles = match selector {
+        Selector::LeadingZero | Selector::Quoted => solution.puzzles.clone(),
+        Selector::Nested => solution
+            .puzzles
+            .iter()
+            .map(|puzzle| ctx.alloc(&clvm_list!(*puzzle)))
+            .collect::<Result<_, _>>()?,
+    };
+
+    let mut proofs = HashMap::<u32, MerkleProof>::new();
+    let mut selectors_and_proofs = Vec::new();
+    for (path, proof) in solution.selectors_and_proofs {
+        // A repeated path has no proof, since it's equal to an earlier one
+        if let Some(proof) = &proof {
+            proofs.entry(path).or_insert_with(|| proof.clone());
+        }
+        let (selector, proof) = match selector {
+            Selector::LeadingZero => {
+                let path = ctx.alloc(&path)?;
+                let bytes = [&[0], ctx.atom(path).as_ref()].concat();
+                (ctx.new_atom(&bytes)?, proof)
+            }
+            Selector::Nested => {
+                // The path to the first item of the item at `path`
+                let path = path + (1 << path.ilog2());
+                (ctx.alloc(&path)?, proof)
+            }
+            Selector::Quoted => {
+                let puzzle = solution.puzzles[path.trailing_ones() as usize];
+                (
+                    ctx.alloc(&clvm_quote!(puzzle))?,
+                    Some(proofs[&path].clone()),
+                )
+            }
+        };
+        selectors_and_proofs.push((selector, proof));
+    }
+
+    Ok(ctx.alloc(&(
+        puzzles,
+        (
+            selectors_and_proofs,
+            (solution.solutions, solution.finalizer_solution),
+        ),
+    ))?)
 }
 
 /// Parses the auction launcher with a modified launcher solution, and the given NFT. Only XCH
@@ -1163,6 +1250,28 @@ fn test_bids_must_strictly_increase() -> Result<()> {
     h.bid(50)?;
     assert_fails_with(h.bid(50), "raise");
     h.bid(51)?;
+
+    Ok(())
+}
+
+#[rstest]
+fn test_parse_child_runs_selectors_like_the_puzzle(
+    #[values(Selector::LeadingZero, Selector::Nested, Selector::Quoted)] selector: Selector,
+) -> Result<()> {
+    let mut h = Harness::new(Config::default())?;
+
+    // Both bids run the same action puzzle, so the second one repeats the first one's selector
+    let mut spend = BidSpend::default();
+    h.add_bids(&mut spend, &[(100, false), (200, false)])?;
+    let auction = h
+        .auction
+        .spend(&mut h.ctx, spend.actions, spend.cat_spends)?;
+    h.rewrite_selectors(selector)?;
+
+    let coin_spends = h.ctx.take();
+    h.sim.spend_coins(coin_spends.clone(), &spend.keys)?;
+    h.confirmed(&coin_spends, &auction)?;
+    assert_eq!(h.auction.info.state.winning_bid, spend.bidders[1].bid);
 
     Ok(())
 }
@@ -1745,6 +1854,46 @@ fn test_parse_ignores_other_launchers() -> Result<()> {
         spend.coin.amount,
     );
     assert_eq!(AuctionLaunch::parse(&h.ctx, not_a_launcher, solution), None);
+
+    Ok(())
+}
+
+#[rstest]
+fn test_launcher_memo_has_the_chip_layout(
+    #[values(ReserveKind::Xch, ReserveKind::Cat, ReserveKind::RevocableCat)] reserve: ReserveKind,
+) -> Result<()> {
+    let mut h = Harness::new(Config {
+        reserve,
+        ..Config::default()
+    })?;
+    let memo = h.auction.info.memo();
+
+    // CHIP-0065 specifies the memo as `(version settings nft_coin_id . reserve)` with version 0,
+    // which is encoded as nil
+    let chip_memo = ((), (memo.settings, (memo.nft_coin_id, memo.reserve)));
+
+    let spend = launcher_spend(&h, h.auction.info.launcher_id)?;
+    let solution = spend.solution.to_clvm(&mut h.ctx)?;
+    let (puzzle_hash, (amount, (written_memo, ()))) = h
+        .ctx
+        .extract::<(NodePtr, (NodePtr, (NodePtr, ())))>(solution)?;
+    let (version, _) = h.ctx.extract::<(NodePtr, NodePtr)>(written_memo)?;
+    assert_eq!(version, NodePtr::NIL);
+    assert_eq!(h.ctx.tree_hash(written_memo), chip_memo.tree_hash());
+
+    let parse = |h: &mut Harness, memo: NodePtr| -> Result<Option<AuctionLaunch>> {
+        let solution = h.ctx.alloc(&clvm_list!(puzzle_hash, amount, memo))?;
+        Ok(AuctionLaunch::parse(&h.ctx, spend.coin, solution))
+    };
+
+    let chip_memo = h.ctx.alloc(&chip_memo)?;
+    let launch = parse(&mut h, chip_memo)?.ok_or(anyhow!("CHIP memo didn't parse"))?;
+    assert_eq!(launch.memo, memo);
+
+    let without_version = h
+        .ctx
+        .alloc(&(memo.settings, (memo.nft_coin_id, memo.reserve)))?;
+    assert_eq!(parse(&mut h, without_version)?, None);
 
     Ok(())
 }

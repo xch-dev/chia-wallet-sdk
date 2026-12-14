@@ -6,8 +6,9 @@ use crate::AuctionSettings;
 /// Stored in the key value list of the auction's launcher solution. Along with the royalty info of
 /// the NFT at `nft_coin_id`, which wallets fetch from the blockchain, it contains everything needed
 /// to reconstruct the auction from its launcher spend.
+#[derive(ToClvm, FromClvm)]
 #[apply_constants]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ToClvm, FromClvm)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[clvm(list)]
 pub struct AuctionMemo {
     /// The version of the memo format, which is always `0`.

@@ -4777,6 +4777,7 @@ export declare class Spends {
   addRequiredCondition(condition: Program): void
   disableSettlementAssertions(): void
   returnUnplacedConditions(): void
+  returnTransactionConditions(): void
   selectedXchAmount(): bigint
   selectedAssetIds(): Array<Buffer>
   selectedCatAmount(assetId: Uint8Array): bigint

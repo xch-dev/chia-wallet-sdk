@@ -186,8 +186,10 @@ impl Reserve {
         S: ToClvm<Allocator> + FromClvm<Allocator> + Clone + Reserveful,
     {
         let controller_solution = ctx.extract::<SingletonSolution<NodePtr>>(controller_solution)?;
-        let inner_solution =
-            ActionLayer::<S, NodePtr>::parse_solution(ctx, controller_solution.inner_solution)?;
+        let inner_solution = ActionLayer::<S, NodePtr>::parse_spend_solution(
+            ctx,
+            controller_solution.inner_solution,
+        )?;
 
         let mut state = (NodePtr::NIL, controller_initial_state);
         let mut reserve_conditions = Vec::new();

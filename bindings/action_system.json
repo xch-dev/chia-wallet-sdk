@@ -70,6 +70,7 @@
       },
       "disable_settlement_assertions": {},
       "return_unplaced_conditions": {},
+      "return_transaction_conditions": {},
       "selected_xch_amount": {
         "return": "u128"
       },
