@@ -15,7 +15,7 @@ use chia_consensus::{
     validation_error::{ErrorCode, ValidationErr},
 };
 use chia_protocol::{Bytes, SpendBundle};
-use chia_sdk_types::run_puzzle_with_cost;
+use chia_sdk_types::run_puzzle_with_flags;
 use chia_sha2::Sha256;
 use clvm_utils::tree_hash;
 use clvmr::{Allocator, reduction::Reduction, serde::node_from_bytes};
@@ -93,7 +93,8 @@ pub fn run_spendbundle(
         let amount = a.new_number(coin_spend.coin.amount.into())?;
         let atoms_before = a.atom_count();
         let pairs_before = a.pair_count();
-        let Reduction(clvm_cost, conditions) = run_puzzle_with_cost(a, puz, sol, cost_left, false)?;
+        let Reduction(clvm_cost, conditions) =
+            run_puzzle_with_flags(a, puz, sol, cost_left, flags.to_clvm_flags())?;
 
         ret.execution_cost += clvm_cost;
         subtract_cost(&mut cost_left, clvm_cost)?;

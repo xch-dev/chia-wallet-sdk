@@ -38,6 +38,26 @@ pub struct SimulatorConfig {
     /// additional data that [`Simulator::spend_coins`](crate::Simulator::spend_coins) signs
     /// with. Defaults to [`TESTNET11_CONSTANTS`]. Use
     /// [`default_constants`](chia_sdk_types::default_constants) to simulate another network.
+    ///
+    /// Puzzles run with the consensus rules of these constants just before hard fork 2 (see
+    /// [`consensus_flags`](chia_sdk_types::consensus_flags)), which match mainnet until hard
+    /// fork 2 activates, whatever the simulator's height. Set `hard_fork2_height` to `0` to
+    /// simulate the rules from hard fork 2 instead, such as to use `keccak256` outside of the
+    /// softfork guard:
+    ///
+    /// ```
+    /// use chia_sdk_test::{Simulator, SimulatorConfig};
+    /// use chia_sdk_types::TESTNET11_CONSTANTS;
+    ///
+    /// let mut constants = TESTNET11_CONSTANTS.clone();
+    /// constants.hard_fork2_height = 0;
+    ///
+    /// let sim = Simulator::with_config(SimulatorConfig {
+    ///     constants,
+    ///     ..Default::default()
+    /// });
+    /// # let _ = sim;
+    /// ```
     pub constants: ConsensusConstants,
 }
 

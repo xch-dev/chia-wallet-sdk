@@ -218,6 +218,55 @@ test("curry add function", (t) => {
   t.is(result.cost, 1082n);
 });
 
+test("run with consensus rules", (t) => {
+  const clvm = new Clvm();
+
+  // (a (i (= (keccak256 (q . "foobar")) (q . hash)) (q . 1) (q x)) ()), which returns nil if the
+  // hash matches and raises otherwise. It uses keccak256
+  // outside of the softfork guard.
+  const program = clvm.deserialize(
+    fromHex(
+      "ff02ffff03ffff09ffff3effff0186666f6f62617280ffff01a038d18acb67d25c8bb9942764b62f18e17054f66a817bd4295423adf9ed98873e80ffff0101ffff01ff088080ff8080",
+    ),
+  );
+  const mainnet = ConsensusConstants.mainnet();
+  const hardFork2 = mainnet.hardFork2Height();
+
+  // Before hard fork 2, keccak256 is only available inside the softfork guard.
+  t.throws(() => program.run(clvm.nil(), 0n, false));
+  t.throws(() => program.runWithConstants(clvm.nil(), 0n, false, mainnet));
+  t.throws(() =>
+    program.runWithConstants(clvm.nil(), 0n, false, mainnet, hardFork2 - 1),
+  );
+
+  // From hard fork 2, it's available outside the guard too, even in mempool mode.
+  const atFork = program.runWithConstants(
+    clvm.nil(),
+    0n,
+    true,
+    mainnet,
+    hardFork2,
+  );
+  t.true(atFork.value.isNull());
+
+  // With no height, a network that activates hard fork 2 at genesis uses its rules.
+  const genesisFork = mainnet.withHardFork2Height(0);
+  const result = program.runWithConstants(clvm.nil(), 0n, true, genesisFork);
+  t.true(result.value.isNull());
+
+  // modpow is disabled before hard fork 2.
+  const modpow = clvm.deserialize(
+    fromHex("ff3cffff0102ffff010affff018203e880"),
+  );
+  t.throws(() => modpow.run(clvm.nil(), 0n, false));
+  t.is(
+    modpow
+      .runWithConstants(clvm.nil(), 0n, false, mainnet, hardFork2)
+      .value.toBoundCheckedNumber(),
+    24,
+  );
+});
+
 test("curry roundtrip", (t) => {
   const clvm = new Clvm();
 

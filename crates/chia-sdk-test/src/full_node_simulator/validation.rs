@@ -2,7 +2,7 @@ use chia_consensus::{
     conditions::ELIGIBLE_FOR_DEDUP, flags::ConsensusFlags, validation_error::ErrorCode,
 };
 use chia_protocol::{Bytes32, Coin, SpendBundle};
-use chia_sdk_types::default_constants;
+use chia_sdk_types::{consensus_flags, default_constants};
 use indexmap::{IndexMap, IndexSet};
 
 use crate::{
@@ -61,8 +61,7 @@ impl FullNodeSimulator {
             ValidationSettings {
                 constants: &constants,
                 max_cost: 11_000_000_000 / 2,
-                flags: ConsensusFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD
-                    | ConsensusFlags::COMPUTE_FINGERPRINT,
+                flags: consensus_flags(&constants, None) | ConsensusFlags::COMPUTE_FINGERPRINT,
                 clock,
             },
         )

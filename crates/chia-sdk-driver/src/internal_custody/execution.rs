@@ -6,10 +6,11 @@ use chia_sdk_signer::{AggSigConstants, RequiredBlsSignature};
 use chia_sdk_types::{
     Condition,
     conditions::{AggSig, AggSigKind},
+    run_puzzle_with_cost,
 };
 use clvm_traits::FromClvm;
 use clvmr::{
-    ChiaDialect, ClvmFlags, NodePtr, run_program,
+    NodePtr,
     serde::{node_from_bytes, node_to_bytes},
 };
 
@@ -147,13 +148,7 @@ fn run_budgeted(
     if *remaining == 0 {
         return Err(InternalCustodyError::InvalidProgram.into());
     }
-    let reduction = run_program(
-        ctx,
-        &ChiaDialect::new(ClvmFlags::empty()),
-        puzzle,
-        solution,
-        *remaining,
-    )?;
+    let reduction = run_puzzle_with_cost(ctx, puzzle, solution, *remaining, false)?;
     *remaining = remaining
         .checked_sub(reduction.0)
         .ok_or(InternalCustodyError::InvalidProgram)?;

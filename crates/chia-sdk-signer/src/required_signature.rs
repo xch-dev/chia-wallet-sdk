@@ -1,19 +1,14 @@
 use chia_protocol::{Bytes32, CoinSpend};
-use chia_sdk_types::{Condition, is_debug_dialect_enabled};
+use chia_sdk_types::{Condition, default_clvm_flags, is_debug_dialect_enabled};
 use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::tree_hash;
-use clvmr::{Allocator, ChiaDialect, ClvmFlags, dialect::Dialect, run_program};
+use clvmr::{Allocator, ChiaDialect, dialect::Dialect, run_program};
 use rue_lir::DebugDialect;
 use tracing::debug;
 
 use crate::{
     AggSigConstants, RequiredBlsSignature, RequiredSecpSignature, SecpDialect, SignerError,
 };
-
-/// The CLVM flags used to run puzzles when calculating required signatures.
-/// These match `chia_sdk_types::run_puzzle` and the flags consensus uses after
-/// the keccak256 operator was enabled outside of the softfork guard.
-const DIALECT_FLAGS: ClvmFlags = ClvmFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD;
 
 /// The maximum cost allowed when running a puzzle to calculate required signatures.
 const MAX_COST: u64 = 11_000_000_000;
@@ -101,7 +96,7 @@ impl RequiredSignature {
         constants: &AggSigConstants,
     ) -> Result<Vec<Self>, SignerError> {
         if is_debug_dialect_enabled() {
-            let dialect = DebugDialect::new(DIALECT_FLAGS, false);
+            let dialect = DebugDialect::new(default_clvm_flags(), false);
 
             let result =
                 Self::from_coin_spend_with_dialect(allocator, coin_spend, constants, &dialect);
@@ -119,7 +114,7 @@ impl RequiredSignature {
                 allocator,
                 coin_spend,
                 constants,
-                &ChiaDialect::new(DIALECT_FLAGS),
+                &ChiaDialect::new(default_clvm_flags()),
             )
         }
     }
@@ -200,6 +195,7 @@ mod tests {
     use chia_sdk_types::{
         MAINNET_CONSTANTS,
         conditions::{AggSig, AggSigKind},
+        consensus_flags,
     };
     use chia_secp::K1SecretKey;
     use clvm_traits::{clvm_list, clvm_quote};
@@ -239,7 +235,7 @@ mod tests {
             a,
             coin_spend,
             &constants(),
-            &ChiaDialect::new(DIALECT_FLAGS),
+            &ChiaDialect::new(default_clvm_flags()),
         );
         let debug = RequiredSignature::from_coin_spend(a, coin_spend, &constants());
         assert_eq!(summarize(&release), summarize(&debug));
@@ -426,8 +422,10 @@ mod tests {
         ));
     }
 
+    /// `keccak256` is only available outside of the softfork guard from hard fork 2, so the
+    /// message it computes isn't the one signed before then.
     #[test]
-    fn test_keccak_in_release_dialect() {
+    fn test_keccak_outside_guard() {
         let mut a = Allocator::new();
 
         // (c (c (q . 50) (c (q . pk) (c (keccak256 (q . "abc")) ()))) ())
@@ -454,19 +452,23 @@ mod tests {
 
         let keccak_abc = hex!("4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45");
 
+        // Before hard fork 2, the operator is unknown outside the guard and returns nil.
         let required = required(&mut a, &coin_spend).unwrap();
-        assert_eq!(bls(&required)[0].raw_message.as_ref(), keccak_abc);
+        assert!(bls(&required)[0].raw_message.is_empty());
 
-        // Without the keccak flag, the operator is treated as unknown and the message is wrong
-        let result = RequiredSignature::from_coin_spend_with_dialect(
+        let flags = consensus_flags(
+            &MAINNET_CONSTANTS,
+            Some(MAINNET_CONSTANTS.hard_fork2_height),
+        )
+        .to_clvm_flags();
+        let required = RequiredSignature::from_coin_spend_with_dialect(
             &mut a,
             &coin_spend,
             &constants(),
-            &ChiaDialect::new(ClvmFlags::empty()),
-        );
-        assert!(
-            !matches!(result, Ok(ref required) if bls(required)[0].raw_message.as_ref() == keccak_abc)
-        );
+            &ChiaDialect::new(flags),
+        )
+        .unwrap();
+        assert_eq!(bls(&required)[0].raw_message.as_ref(), keccak_abc);
     }
 
     fn secp_puzzle(a: &mut Allocator, message_hash: [u8; 32]) -> (NodePtr, SecpPublicKey) {

@@ -22,6 +22,16 @@
         },
         "return": "Output"
       },
+      "run_with_constants": {
+        "args": {
+          "solution": "Program",
+          "max_cost": "u64",
+          "mempool_mode": "bool",
+          "constants": "ConsensusConstants",
+          "height": "Option<u32>"
+        },
+        "return": "Output"
+      },
       "curry": {
         "args": {
           "args": "Vec<Program>"
