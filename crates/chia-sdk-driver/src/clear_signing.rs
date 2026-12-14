@@ -48,6 +48,10 @@ pub use vault_spend::*;
 pub use vault_transaction::*;
 
 #[cfg(test)]
+mod action_tests;
+#[cfg(test)]
 mod controlled_vault_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vault_spend_tests;
