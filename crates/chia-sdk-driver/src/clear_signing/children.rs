@@ -275,7 +275,7 @@ fn calculate_transfer_type(
         TransferType::Burned
     } else if memos.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into() {
         TransferType::Offered
-    } else if let Some(RevealedP2Puzzle::P2ConditionsOrSingleton(reveal)) =
+    } else if let Some(RevealedP2Puzzle::P2ConditionsOrSingleton { p2: reveal, .. }) =
         reveals.p2_puzzle(memos.p2_puzzle_hash.into())
         && let Some(fixed_conditions) = &memos.fixed_conditions
     {

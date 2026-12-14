@@ -70,8 +70,10 @@ pub fn parse_memos(
     }
 
     // If we're parsing a p2 conditions or singleton, we can try to parse the fixed conditions.
-    if let Some(RevealedP2Puzzle::P2ConditionsOrSingleton(p2_conditions_or_singleton)) =
-        reveals.p2_puzzle(p2_create_coin.puzzle_hash.into())
+    if let Some(RevealedP2Puzzle::P2ConditionsOrSingleton {
+        p2: p2_conditions_or_singleton,
+        ..
+    }) = reveals.p2_puzzle(p2_create_coin.puzzle_hash.into())
         && let Ok((_hint, (memo, rest))) =
             <(Bytes32, (NodePtr, NodePtr))>::from_clvm(allocator, memos)
         && let Some(conditions) = parse_conditions(allocator, memo)

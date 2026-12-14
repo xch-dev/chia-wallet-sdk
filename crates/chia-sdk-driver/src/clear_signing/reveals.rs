@@ -34,8 +34,15 @@ pub struct RevealedSigningVault {
 pub enum RevealedP2Puzzle {
     /// A clawback, revealed with [`Reveals::reveal_clawback`].
     Clawback(ClawbackV2),
-    /// A p2 conditions or singleton puzzle, revealed with [`Reveals::reveal_p2_conditions_or_singleton`].
-    P2ConditionsOrSingleton(P2ConditionsOrSingleton),
+    /// A p2 conditions or singleton puzzle, revealed with [`Reveals::reveal_p2_conditions_or_singleton`] or
+    /// [`Reveals::reveal_p2_conditions_or_singleton_fixed_path`].
+    P2ConditionsOrSingleton {
+        /// The puzzle.
+        p2: P2ConditionsOrSingleton,
+        /// The version of the fixed path, if it was revealed with
+        /// [`Reveals::reveal_p2_conditions_or_singleton_fixed_path`]. Otherwise, only the fixed path's hash is known.
+        fixed_path_version: Option<P2ConditionsOrSingletonVersion>,
+    },
 }
 
 /// A revealed coin spend, whose puzzle has been checked to match the coin's puzzle hash.
@@ -112,7 +119,6 @@ pub struct RevealedControlledVault {
 pub struct Reveals {
     coin_spends: IndexMap<Bytes32, RevealedCoinSpend>,
     p2_puzzles: HashMap<TreeHash, RevealedP2Puzzle>,
-    p2_conditions_or_singleton_versions: HashMap<TreeHash, P2ConditionsOrSingletonVersion>,
     bags: HashMap<(Bytes32, BagAsset), Arc<SecureTheBag>>,
     requested_payments: RequestedPayments,
     asset_info: AssetInfo,
@@ -131,7 +137,6 @@ impl Default for Reveals {
         Self {
             coin_spends: IndexMap::new(),
             p2_puzzles: HashMap::new(),
-            p2_conditions_or_singleton_versions: HashMap::new(),
             bags: HashMap::new(),
             requested_payments: RequestedPayments::default(),
             asset_info: AssetInfo::default(),
@@ -245,11 +250,13 @@ impl Reveals {
     /// path then isn't bound to the vault's message, since the fixed path could receive the same message while
     /// outputting other conditions. Reveal the fixed path with
     /// [`reveal_p2_conditions_or_singleton_fixed_path`](Self::reveal_p2_conditions_or_singleton_fixed_path) instead
-    /// when its quoted conditions hash is known.
+    /// when its conditions hash is known. A fixed path that was already revealed stays revealed.
     pub fn reveal_p2_conditions_or_singleton(&mut self, p2: P2ConditionsOrSingleton) {
-        self.p2_puzzles.insert(
-            p2.tree_hash(),
-            RevealedP2Puzzle::P2ConditionsOrSingleton(p2),
+        self.p2_puzzles.entry(p2.tree_hash()).or_insert(
+            RevealedP2Puzzle::P2ConditionsOrSingleton {
+                p2,
+                fixed_path_version: None,
+            },
         );
     }
 
@@ -276,9 +283,13 @@ impl Reveals {
             .match_conditions_hash(conditions_hash.into())
             .ok_or(DriverError::WrongP2ConditionsOrSingletonFixedPath)?;
 
-        self.reveal_p2_conditions_or_singleton(p2);
-        self.p2_conditions_or_singleton_versions
-            .insert(p2.tree_hash(), version);
+        self.p2_puzzles.insert(
+            p2.tree_hash(),
+            RevealedP2Puzzle::P2ConditionsOrSingleton {
+                p2,
+                fixed_path_version: Some(version),
+            },
+        );
 
         Ok(())
     }
@@ -396,18 +407,6 @@ impl Reveals {
     /// The revealed p2 puzzle with the puzzle hash, if any.
     pub fn p2_puzzle(&self, puzzle_hash: TreeHash) -> Option<&RevealedP2Puzzle> {
         self.p2_puzzles.get(&puzzle_hash)
-    }
-
-    /// The version of the revealed p2 conditions or singleton puzzle with the puzzle hash, if its fixed path was
-    /// revealed with
-    /// [`reveal_p2_conditions_or_singleton_fixed_path`](Self::reveal_p2_conditions_or_singleton_fixed_path).
-    pub fn p2_conditions_or_singleton_version(
-        &self,
-        puzzle_hash: TreeHash,
-    ) -> Option<P2ConditionsOrSingletonVersion> {
-        self.p2_conditions_or_singleton_versions
-            .get(&puzzle_hash)
-            .copied()
     }
 
     /// The revealed bag with the root hash and asset, if any.

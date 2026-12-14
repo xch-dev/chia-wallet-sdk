@@ -30,10 +30,10 @@ use crate::{
     ClearSigningAsset, ClearSigningOptions, CustodyInfo, Delta, Deltas, DriverError, DropCoin,
     FeeAction, HashedPtr, Id, IssuanceKind, Layer, LinkedOffer, Nft, NftInfo, OfferPreSplitInfo,
     OptionInfo, P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, ParsedAsset,
-    ParsedBagPayment, ParsedChild, Puzzle, Reveals, SecureTheBag, SecureTheBagInfo, SingleCatSpend,
-    Spend, SpendContext, SpendKind, Spends, TestP2Puzzle, TestVault, TransactionData,
-    TransferNftById, TransferType, VaultOutput, VaultTransaction, get_extra_delta_message,
-    iter_final_children, parse_delegated_spend, parse_vault_transaction,
+    ParsedBagPayment, ParsedChild, Puzzle, RevealedP2Puzzle, Reveals, SecureTheBag,
+    SecureTheBagInfo, SingleCatSpend, Spend, SpendContext, SpendKind, Spends, TestP2Puzzle,
+    TestVault, TransactionData, TransferNftById, TransferType, VaultOutput, VaultTransaction,
+    get_extra_delta_message, iter_final_children, parse_delegated_spend, parse_vault_transaction,
     parse_vault_transaction_with_options,
 };
 
@@ -4105,18 +4105,29 @@ fn test_clear_signing_reveal_p2_conditions_or_singleton_wrong_fixed_path(
 
     // A fixed path that doesn't match isn't revealed, not even as the puzzle alone.
     assert!(reveals.p2_puzzle(p2.tree_hash()).is_none());
-    assert_eq!(
-        reveals.p2_conditions_or_singleton_version(p2.tree_hash()),
-        None
-    );
+
+    let fixed_path_version = |reveals: &Reveals| match reveals.p2_puzzle(p2.tree_hash()) {
+        Some(RevealedP2Puzzle::P2ConditionsOrSingleton {
+            p2: revealed,
+            fixed_path_version,
+        }) => {
+            assert_eq!(revealed.tree_hash(), p2.tree_hash());
+            *fixed_path_version
+        }
+        other => panic!("expected a revealed p2 conditions or singleton, got {other:?}"),
+    };
+
+    reveals.reveal_p2_conditions_or_singleton(p2);
+    assert_eq!(fixed_path_version(&reveals), None);
 
     reveals
         .reveal_p2_conditions_or_singleton_fixed_path(p2, conditions_hash)
         .unwrap();
-    assert_eq!(
-        reveals.p2_conditions_or_singleton_version(p2.tree_hash()),
-        Some(version)
-    );
+    assert_eq!(fixed_path_version(&reveals), Some(version));
+
+    // Revealing the puzzle alone again doesn't forget the fixed path.
+    reveals.reveal_p2_conditions_or_singleton(p2);
+    assert_eq!(fixed_path_version(&reveals), Some(version));
 }
 
 /// A fixed puzzle member only fixes the hash of its delegated puzzle. If that puzzle isn't a quote, the fixed path

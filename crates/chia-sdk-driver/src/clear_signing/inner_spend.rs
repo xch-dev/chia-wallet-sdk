@@ -255,7 +255,10 @@ pub fn parse_inner_spend(
 
                 Ok(result)
             }
-            RevealedP2Puzzle::P2ConditionsOrSingleton(info) => {
+            RevealedP2Puzzle::P2ConditionsOrSingleton {
+                p2,
+                fixed_path_version,
+            } => {
                 let solution = DelegatedPuzzleFeederSolution::<
                     NodePtr,
                     NodePtr,
@@ -270,12 +273,11 @@ pub fn parse_inner_spend(
                     clawback: None,
                     custody: Some(CustodyInfo::P2ConditionsOrSingleton(
                         P2ConditionsOrSingletonInfo {
-                            launcher_id: info.launcher_id,
-                            nonce: info.nonce,
+                            launcher_id: p2.launcher_id,
+                            nonce: p2.nonce,
                             conditions,
                             p2_puzzle_hash,
-                            fixed_path_version: reveals
-                                .p2_conditions_or_singleton_version(puzzle.curried_puzzle_hash()),
+                            fixed_path_version: *fixed_path_version,
                         },
                     )),
                 })
