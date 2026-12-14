@@ -1,0 +1,24 @@
+# Cargo picks this file up when it runs from `wasm/`, which is where `wasm-pack build` runs it.
+# It changes the release profile for the WASM package only, not the napi, pyo3, uniffi or Rust
+# crate builds, which run from the repository root.
+
+# Optimize for size: on fat LTO builds this takes the gzipped `.wasm` from 3.04 MB to 2.09 MB.
+[profile.release]
+opt-level = "z"
+
+# Hot paths that slow down noticeably at "z" (tree hashing and secp signatures) stay at full speed.
+# Together these add about 25 KB to the raw `.wasm`.
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.chia-sha2]
+opt-level = 3
+
+[profile.release.package.clvm-utils]
+opt-level = 3
+
+[profile.release.package.k256]
+opt-level = 3
+
+[profile.release.package.p256]
+opt-level = 3
