@@ -14,9 +14,13 @@ use crate::{Capability, ClientError, Peer, PeerOptions};
 /// handshake identifies this side as a wallet, and fails with an error unless the first
 /// message from the peer is a [`Handshake`] from a full node on the same network.
 ///
-/// The handshake advertises [`Capability::Base`], [`Capability::BlockHeaders`] and
-/// [`Capability::RateLimitsV2`], and also [`Capability::MempoolUpdates`] if
-/// [`PeerOptions::mempool_updates`] is enabled.
+/// The handshake advertises [`Capability::Base`], [`Capability::BlockHeaders`],
+/// [`Capability::RateLimitsV2`] and [`Capability::HardFork2`], and also
+/// [`Capability::MempoolUpdates`] if [`PeerOptions::mempool_updates`] is enabled.
+///
+/// A full node that has upgraded for the second hard fork closes the connection of a peer
+/// that doesn't advertise [`Capability::HardFork2`], so a wallet without it can only reach
+/// nodes that haven't upgraded. Older full nodes ignore the capability.
 ///
 /// Returns the [`Peer`] and the receiver for messages that aren't responses to requests.
 /// See [`Peer`] for an example.
@@ -41,6 +45,7 @@ async fn handshake(
         Capability::Base,
         Capability::BlockHeaders,
         Capability::RateLimitsV2,
+        Capability::HardFork2,
     ];
 
     if options.mempool_updates {
@@ -148,6 +153,7 @@ mod tests {
             (1, "1".to_string()),
             (2, "1".to_string()),
             (3, "1".to_string()),
+            (6, "1".to_string()),
         ]
     }
 
