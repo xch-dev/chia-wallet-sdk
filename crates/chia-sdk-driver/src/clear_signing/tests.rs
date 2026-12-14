@@ -148,14 +148,14 @@ pub(super) fn asset_flow(flows: &[AssetFlow], asset: ClearSigningAsset) -> Optio
     flows.iter().find(|flow| flow.asset == asset)
 }
 
-fn xch_asset_flow(flows: &[AssetFlow]) -> &AssetFlow {
+pub(super) fn xch_asset_flow(flows: &[AssetFlow]) -> &AssetFlow {
     flows
         .iter()
         .find(|flow| matches!(flow.asset, ClearSigningAsset::Xch))
         .unwrap()
 }
 
-fn cat_asset_flow(flows: &[AssetFlow]) -> &AssetFlow {
+pub(super) fn cat_asset_flow(flows: &[AssetFlow]) -> &AssetFlow {
     flows
         .iter()
         .find(|flow| matches!(flow.asset, ClearSigningAsset::Cat { .. }))
@@ -3205,7 +3205,7 @@ fn test_clear_signing_transfer_type(
 }
 
 /// Issues a revocable CAT with the hidden puzzle hash to the vault.
-fn issue_revocable_cat(
+pub(super) fn issue_revocable_cat(
     sim: &mut Simulator,
     ctx: &mut SpendContext,
     alice: &TestVault,
@@ -3349,14 +3349,23 @@ fn test_clear_signing_revocable_cat_conditions_arent_trusted(#[case] revoke: boo
 }
 
 /// The time bounds that decide whether a clawback can be trusted can't come from a revocable CAT's spend, since the
-/// issuer could revoke the coin instead, which consumes the vault's message without asserting them.
-#[test]
-fn test_clear_signing_revocable_cat_cant_assert_expiry() -> Result<()> {
+/// issuer could revoke the coin instead, which consumes the vault's message without asserting them. Unless the vault is
+/// the issuer as well as the holder, since then both of the coin's paths only output what the vault's message commits
+/// to.
+#[rstest]
+#[case::other_issuer(false)]
+#[case::vault_issuer(true)]
+fn test_clear_signing_revocable_cat_asserts_expiry(#[case] vault_issuer: bool) -> Result<()> {
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
 
     let (alice, clawback, clawback_coin) = push_through_setup(&mut sim, &mut ctx)?;
-    let cat = issue_revocable_cat(&mut sim, &mut ctx, &alice, Bytes32::default(), 1)?;
+    let hidden_puzzle_hash = if vault_issuer {
+        alice.p2_puzzle_hash
+    } else {
+        Bytes32::default()
+    };
+    let cat = issue_revocable_cat(&mut sim, &mut ctx, &alice, hidden_puzzle_hash, 1)?;
 
     let id = Id::Existing(cat.info.asset_id);
     let actions = [Action::send(id, alice.p2_puzzle_hash, 1, Memos::None)];
@@ -3388,10 +3397,11 @@ fn test_clear_signing_revocable_cat_cant_assert_expiry() -> Result<()> {
     )?;
 
     assert!(tx.spends.iter().any(|spend| spend.asset.coin() == cat.coin));
-    assert!(
+    assert_eq!(
         tx.spends
             .iter()
-            .all(|spend| spend.asset.coin() != clawback_coin)
+            .any(|spend| spend.asset.coin() == clawback_coin),
+        vault_issuer
     );
 
     Ok(())

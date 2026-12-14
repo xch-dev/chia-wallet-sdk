@@ -15,11 +15,11 @@ use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 use rstest::rstest;
 
+use super::tests::{cat_asset_flow, issue_revocable_cat, xch_asset_flow};
 use crate::{
-    Action, AssetFlow, Cat, CatInfo, CatSpend, ClearSigningAsset, Delta, Id, Issuance, P2Singleton,
-    ParsedAsset, Puzzle, Reveals, Spend, SpendContext, SpendKind, Spends, TestVault,
-    TransactionData, VaultTransaction, VerifiedSpend, parse_delegated_spend, parse_vault_message,
-    parse_vault_transaction,
+    Action, Cat, CatInfo, CatSpend, Delta, Id, Issuance, P2Singleton, ParsedAsset, Puzzle, Reveals,
+    Spend, SpendContext, SpendKind, Spends, TestVault, TransactionData, VaultTransaction,
+    VerifiedSpend, parse_delegated_spend, parse_vault_message, parse_vault_transaction,
 };
 
 const AMOUNT: u64 = 10;
@@ -73,13 +73,18 @@ impl Setup {
 
     /// Issues the revocable CAT to the vault, with the hidden puzzle hash.
     fn issue(&mut self, hidden_puzzle_hash: Bytes32) -> Result<Cat> {
-        let action = self.issue_action(hidden_puzzle_hash);
-        let result = self.alice.spend(&mut self.sim, &mut self.ctx, &[action])?;
-        Ok(result.outputs.cats[0][0])
+        issue_revocable_cat(
+            &mut self.sim,
+            &mut self.ctx,
+            &self.alice,
+            hidden_puzzle_hash,
+            AMOUNT,
+        )
     }
 
-    /// Issues the revocable CAT, with the vault as the issuer, and sends it to the other puzzle.
-    fn issue_to_holder(&mut self) -> Result<Cat> {
+    /// Issues the revocable CAT, with the vault as the issuer, and sends it to the other puzzle. Also returns the
+    /// spend of the coin's parent.
+    fn issue_to_holder(&mut self) -> Result<(Cat, CoinSpend)> {
         let cat = self.issue(self.alice.p2_puzzle_hash)?;
 
         let mut spends = Spends::new(self.alice.p2_puzzle_hash);
@@ -98,7 +103,15 @@ impl Setup {
             Conditions::new(),
         )?;
 
-        Ok(result.outputs.cats[0][0])
+        let held = result.outputs.cats[0][0];
+        let parent_spend = result
+            .spend_bundle
+            .coin_spends
+            .into_iter()
+            .find(|coin_spend| coin_spend.coin.coin_id() == held.coin.parent_coin_info)
+            .expect("the parent is spent");
+
+        Ok((held, parent_spend))
     }
 
     fn xch_coin(&self) -> Coin {
@@ -125,9 +138,21 @@ impl Setup {
         )
     }
 
-    fn parse(&mut self, result: &TransactionData, nonces: &[usize]) -> Result<VaultTransaction> {
-        let mut reveals =
-            Reveals::from_coin_spends(&mut self.ctx, &result.spend_bundle.coin_spends)?;
+    /// Parses the transaction, revealing the nonces and the spends of coins from earlier transactions.
+    fn parse(
+        &mut self,
+        result: &TransactionData,
+        nonces: &[usize],
+        earlier_spends: &[CoinSpend],
+    ) -> Result<VaultTransaction> {
+        let coin_spends: Vec<CoinSpend> = result
+            .spend_bundle
+            .coin_spends
+            .iter()
+            .chain(earlier_spends)
+            .cloned()
+            .collect();
+        let mut reveals = Reveals::from_coin_spends(&mut self.ctx, &coin_spends)?;
 
         for &nonce in nonces {
             reveals.reveal_vault_nonce(nonce);
@@ -180,20 +205,6 @@ fn only_issuance(tx: &VaultTransaction) -> &Issuance {
     &tx.issuances[0]
 }
 
-fn cat_flow(flows: &[AssetFlow]) -> &AssetFlow {
-    flows
-        .iter()
-        .find(|flow| matches!(flow.asset, ClearSigningAsset::Cat { .. }))
-        .expect("the CAT has an asset flow")
-}
-
-fn xch_flow(flows: &[AssetFlow]) -> &AssetFlow {
-    flows
-        .iter()
-        .find(|flow| matches!(flow.asset, ClearSigningAsset::Xch))
-        .expect("XCH has an asset flow")
-}
-
 fn cat_info(spend: &VerifiedSpend) -> CatInfo {
     let ParsedAsset::Cat(cat) = &spend.asset else {
         panic!("the spend is of a CAT");
@@ -213,10 +224,10 @@ fn is_validation_error(error: &anyhow::Error, code: ErrorCode) -> bool {
 #[test]
 fn test_clear_signing_revoke_and_melt_is_verified() -> Result<()> {
     let mut s = Setup::new()?;
-    let cat = s.issue_to_holder()?;
+    let (cat, _) = s.issue_to_holder()?;
 
     let result = s.revoke_and_melt(cat)?;
-    let tx = s.parse(&result, &[])?;
+    let tx = s.parse(&result, &[], &[])?;
 
     let issuance = only_issuance(&tx);
     assert!(issuance.verified);
@@ -247,8 +258,14 @@ fn test_clear_signing_revoke_and_melt_is_verified() -> Result<()> {
             .iter()
             .all(|flow| flow.unaccounted_amount == 0)
     );
-    assert_eq!(cat_flow(&tx.asset_flows).melted_amount, u128::from(AMOUNT));
-    assert_eq!(xch_flow(&tx.asset_flows).issued_amount, u128::from(AMOUNT));
+    assert_eq!(
+        cat_asset_flow(&tx.asset_flows).melted_amount,
+        u128::from(AMOUNT)
+    );
+    assert_eq!(
+        xch_asset_flow(&tx.asset_flows).issued_amount,
+        u128::from(AMOUNT)
+    );
 
     s.sim.new_transaction(result.spend_bundle)?;
 
@@ -275,10 +292,10 @@ fn test_clear_signing_revoke_and_melt_is_verified() -> Result<()> {
 #[case::keeps_the_tokens(false)]
 fn test_clear_signing_revoke_and_melt_holder_race(#[case] recreates_child: bool) -> Result<()> {
     let mut s = Setup::new()?;
-    let cat = s.issue_to_holder()?;
+    let (cat, _) = s.issue_to_holder()?;
 
     let result = s.revoke_and_melt(cat)?;
-    let tx = s.parse(&result, &[])?;
+    let tx = s.parse(&result, &[], &[])?;
     let child_id = only_issuance(&tx).coin_id;
 
     let child_spend = result
@@ -383,11 +400,16 @@ fn test_clear_signing_revoke_and_melt_holder_race(#[case] recreates_child: bool)
 
 /// Before the action system ran the TAIL on a child of the revoked coin, it ran it on the revoked coin itself. The
 /// holder could then spend the coin with its p2 puzzle instead, consuming the TAIL's message without running the
-/// TAIL. So the melt isn't verified, and the melted amount is left unaccounted for.
-#[test]
-fn test_clear_signing_revoke_and_melt_directly_isnt_verified() -> Result<()> {
+/// TAIL. So the melt isn't verified, and the melted amount is left unaccounted for. Revealing the coin's parent doesn't
+/// change that, since it's a CAT, so the coin can be spent without running the TAIL.
+#[rstest]
+#[case::parent_unrevealed(false)]
+#[case::parent_revealed(true)]
+fn test_clear_signing_revoke_and_melt_directly_isnt_verified(
+    #[case] reveal_parent: bool,
+) -> Result<()> {
     let mut s = Setup::new()?;
-    let cat = s.issue_to_holder()?;
+    let (cat, parent_spend) = s.issue_to_holder()?;
 
     let mut spends = Spends::new(s.alice.p2_puzzle_hash);
     spends.add_for_revocation(cat)?;
@@ -409,14 +431,19 @@ fn test_clear_signing_revoke_and_melt_directly_isnt_verified() -> Result<()> {
         &deltas,
         Conditions::new(),
     )?;
-    let tx = s.parse(&result, &[])?;
+    let earlier_spends = if reveal_parent {
+        vec![parent_spend]
+    } else {
+        vec![]
+    };
+    let tx = s.parse(&result, &[], &earlier_spends)?;
 
     let issuance = only_issuance(&tx);
     assert_eq!(issuance.coin_id, cat.coin.coin_id());
     assert_eq!(issuance.extra_delta, -i64::try_from(AMOUNT)?);
     assert!(!issuance.verified);
 
-    let cat_flow = cat_flow(&tx.asset_flows);
+    let cat_flow = cat_asset_flow(&tx.asset_flows);
     assert_eq!(cat_flow.melted_amount, 0);
     assert_eq!(cat_flow.unaccounted_amount, u128::from(AMOUNT));
 
@@ -496,7 +523,7 @@ fn test_clear_signing_melt_vault_held_revocable_cat(
         &deltas,
         Conditions::new(),
     )?;
-    let tx = s.parse(&result, nonces)?;
+    let tx = s.parse(&result, nonces, &[])?;
 
     let issuance = only_issuance(&tx);
     assert_eq!(issuance.coin_id, cat.coin.coin_id());
@@ -504,7 +531,10 @@ fn test_clear_signing_melt_vault_held_revocable_cat(
     assert_eq!(tx.reserved_fee, u64::from(bound));
 
     let unaccounted = if bound { 0 } else { u128::from(AMOUNT) };
-    assert_eq!(cat_flow(&tx.asset_flows).unaccounted_amount, unaccounted);
+    assert_eq!(
+        cat_asset_flow(&tx.asset_flows).unaccounted_amount,
+        unaccounted
+    );
 
     Ok(())
 }
@@ -517,7 +547,7 @@ fn test_clear_signing_revocable_eve_issuance_is_verified() -> Result<()> {
 
     let action = s.issue_action(s.other_puzzle_hash);
     let result = s.alice.partial_spend(&mut s.sim, &mut s.ctx, &[action])?;
-    let tx = s.parse(&result, &[])?;
+    let tx = s.parse(&result, &[], &[])?;
 
     let issuance = only_issuance(&tx);
     assert!(issuance.verified);
