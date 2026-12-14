@@ -32,6 +32,7 @@ import {
   Outputs,
   payableTradePrices,
   Payment,
+  PendingSpend,
   recommendedFee,
   Relation,
   RequestedPayments,
@@ -1216,19 +1217,46 @@ test("revoke a cat and melt it", (t) => {
 
   issuer.addXch(sim, 0n);
 
+  const melt = [Action.runTail(id, tailSpend, new Delta(0n, 10n))];
+
+  // The TAIL isn't run by the revocation spend, since Bob could spend his coin instead and consume the TAIL's
+  // message without running it. It's run by a child of the revoked coin, which the issuer controls with both paths.
+  const preview = new Spends(clvm, issuer.puzzleHash);
+  preview.addCatForRevocation(cat);
+  for (const coin of issuer.fetchXch(sim)) {
+    preview.addXch(coin);
+  }
+
+  const runsTail = (spend: PendingSpend) =>
+    spend.conditions().some((condition) => condition.parseRunCatTail());
+
+  const pendingCats = preview
+    .prepare(preview.apply(melt))
+    .pendingSpends()
+    .filter((spend) => spend.asCat());
+  t.is(pendingCats.length, 2);
+
+  const revocation = pendingCats.find((spend) => spend.isRevocation())!;
+  t.true(revocation.coin().coinId().equals(cat.coin.coinId()));
+  t.false(runsTail(revocation));
+
+  const child = pendingCats.find((spend) => !spend.isRevocation())!;
+  t.true(runsTail(child));
+  t.true(child.coin().parentCoinInfo.equals(cat.coin.coinId()));
+  t.true(child.p2PuzzleHash().equals(issuer.puzzleHash));
+  t.true(
+    Buffer.from(child.asCat()!.info.hiddenPuzzleHash!).equals(
+      issuer.puzzleHash,
+    ),
+  );
+
   const spends = new Spends(clvm, issuer.puzzleHash);
   spends.addCatForRevocation(cat);
   for (const coin of issuer.fetchXch(sim)) {
     spends.addXch(coin);
   }
 
-  issuer.finish(
-    sim,
-    clvm,
-    spends,
-    [Action.runTail(id, tailSpend, new Delta(0n, 10n))],
-    Relation.AssertConcurrent,
-  );
+  issuer.finish(sim, clvm, spends, melt, Relation.AssertConcurrent);
 
   t.is(issuer.balance(sim, Id.xch()), 10n);
   t.is(bob.hintedCats(sim).length, 0);
