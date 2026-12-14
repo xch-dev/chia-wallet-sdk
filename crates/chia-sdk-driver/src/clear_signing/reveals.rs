@@ -5,7 +5,7 @@ use std::{
 
 use chia_protocol::{Bytes32, Coin, CoinSpend};
 use chia_puzzle_types::singleton::SingletonArgs;
-use clvm_traits::{ToClvm, clvm_quote};
+use clvm_traits::ToClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 use indexmap::{IndexMap, IndexSet};
@@ -272,12 +272,8 @@ impl Reveals {
         p2: P2ConditionsOrSingleton,
         conditions_hash: Bytes32,
     ) -> Result<(), DriverError> {
-        let quoted_conditions_hash = clvm_quote!(TreeHash::from(conditions_hash))
-            .tree_hash()
-            .into();
-
         let version = p2
-            .match_quoted_conditions_hash(quoted_conditions_hash)
+            .match_conditions_hash(conditions_hash.into())
             .ok_or(DriverError::WrongP2ConditionsOrSingletonFixedPath)?;
 
         self.reveal_p2_conditions_or_singleton(p2);

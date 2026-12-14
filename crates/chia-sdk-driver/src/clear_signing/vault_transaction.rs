@@ -226,7 +226,8 @@ pub struct AssetFlow {
 /// [`is_message_bound`](CustodyInfo::is_message_bound), which is only verified if
 /// [`ClearSigningOptions::allow_unbound_p2_conditions_or_singleton_spends`] is set. Its fixed path could receive the
 /// vault's message instead, so its conditions and children aren't guaranteed. Nothing its conditions assert or reserve
-/// is recorded, and its children aren't counted as outputs in the [`AssetFlow`]s or as part of a [`LinkedOffer`].
+/// is recorded, its children aren't counted as outputs in the [`AssetFlow`]s or as part of a [`LinkedOffer`], and its
+/// CAT issuance isn't [`verified`](Issuance::verified).
 #[derive(Debug, Clone)]
 pub struct VerifiedSpend {
     /// The coin being spent, and the asset it holds.
@@ -326,8 +327,9 @@ pub fn parse_vault_transaction(
 /// [`FixedPuzzleMember`](crate::P2ConditionsOrSingletonVersion::FixedPuzzleMember) version (see
 /// [`P2ConditionsOrSingletonInfo::is_message_bound`]). Otherwise, its fixed path could receive the message instead, so
 /// it's only allowed if [`ClearSigningOptions::allow_unbound_p2_conditions_or_singleton_spends`] is set, and its
-/// conditions aren't trusted: nothing they assert or reserve is recorded, and its children aren't counted as outputs or
-/// as part of a linked offer, since they may not be created. A CAT spend
+/// conditions aren't trusted: nothing they assert or reserve is recorded, its children aren't counted as outputs or
+/// as part of a linked offer, since they may not be created, and its CAT issuance isn't verified, since the fixed path
+/// could receive that message too. A CAT spend
 /// that runs an everything with singleton TAIL of this vault (whose singleton struct is the vault's) may also receive a
 /// message that commits to its extra delta (which is the only message that a quoted list of conditions can receive),
 /// and that marks the [`Issuance`] as [`verified`](Issuance::verified). For a controlled vault, that's the controlled
@@ -840,8 +842,10 @@ fn parse_vault(
 
         // The fixed path could consume the message instead, unless it's the fixed puzzle member version.
         if !options.allow_unbound_p2_conditions_or_singleton_spends
-            && let Some(CustodyInfo::P2ConditionsOrSingleton(info)) = &parsed_spend.custody
-            && !info.is_message_bound()
+            && parsed_spend
+                .custody
+                .as_ref()
+                .is_some_and(CustodyInfo::is_unbound)
         {
             return Err(DriverError::UnboundP2ConditionsOrSingletonSpend);
         }
@@ -1307,9 +1311,13 @@ fn verify_spend(
     // 1. Invalid, in which case the transaction will atomically fail because this spend is verified
     // 2. Valid, in which case the information is correct
     //
-    // This holds even for a spend that isn't bound to its message, since the TAIL receives its own message, which
-    // commits to the extra delta. So the issuance is still reported, as it may happen whichever path is spent.
-    if let Some(issuance) = issuance {
+    // A spend that isn't bound to its message could be replaced, so the TAIL might not run. The TAIL message is sent
+    // to the coin rather than the TAIL, so the replacement can receive it too, and the extra delta isn't verified.
+    if let Some(mut issuance) = issuance {
+        if custody.is_unbound() {
+            issuance.verified = false;
+        }
+
         issuances.push(issuance);
     }
 
