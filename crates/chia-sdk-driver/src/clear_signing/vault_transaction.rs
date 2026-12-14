@@ -11,6 +11,7 @@ use clvm_utils::{ToTreeHash, tree_hash};
 use clvmr::NodePtr;
 use indexmap::{IndexMap, IndexSet};
 
+use super::revocable::{is_replaceable_revocable, must_run_tail};
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
@@ -247,7 +248,8 @@ pub struct VerifiedSpend {
     ///
     /// Either way, a revocable CAT's other path can be spent instead, and still consume the vault's message or satisfy
     /// an `ASSERT_CONCURRENT_SPEND`. So its children are only created if the path that was revealed is the one that's
-    /// spent, and nothing its conditions assert or reserve is trusted.
+    /// spent, and nothing its conditions assert or reserve is trusted, unless both of its paths are the vault's (see
+    /// [`parse_vault_transaction`]).
     pub revoked: bool,
     /// The revealed partial offer that the coin is locked in, if it's spent with the maker path, which cancels the
     /// offer (or claws back what's left of it). The maker's custody is in [`custody`](Self::custody), and the coin's
@@ -351,8 +353,20 @@ pub fn parse_vault_transaction(
 /// *Revocable CATs.* The vault's message is received by the coin rather than by one of its paths, so a revocable CAT
 /// spent with its p2 puzzle could instead be revoked by the issuer, whose hidden puzzle can receive the same message
 /// while outputting other conditions, and a revoked one could instead be spent by its owner. Its spend is still
-/// verified, but its conditions (its assertions, time bounds, and reserved fees) are never trusted, so they can't
-/// vouch for the rest of the transaction.
+/// verified, but its conditions (its assertions, time bounds, and reserved fees) aren't trusted, so they can't vouch
+/// for the rest of the transaction. The other path could also consume the TAIL's message without running the TAIL, so
+/// its [`Issuance`] isn't [`verified`](Issuance::verified), unless the coin's parent is revealed and isn't a CAT (as
+/// for the eve coin of an issuance), since then the coin has no CAT lineage and every spend of it must run the TAIL.
+///
+/// The exception is a revocable CAT whose p2 puzzle and hidden puzzle are both a [`P2Singleton`](crate::P2Singleton)
+/// of this vault (the revealed path, or one of the [revealed nonces](Reveals::reveal_vault_nonce)), and which isn't in
+/// a clawback. Either path then only runs a delegated puzzle that the vault sends the coin the tree hash of, so it
+/// outputs exactly the conditions that the vault's message commits to, and the spend is trusted like any other spend
+/// of the vault. This is how [`Spends::add_for_revocation`](crate::Spends::add_for_revocation) melts a revoked coin: it
+/// creates a child that the issuer controls with both paths, and the child runs the TAIL. The vault's messages to the
+/// child commit to its coin id, so the transaction is only valid if the revoked coin creates the child, whichever path
+/// it's spent with. Only the wrapping of the outputs differs between the paths (the revocation layer wraps the p2
+/// puzzle's `CREATE_COIN` conditions, but not the hidden puzzle's), so such a spend's children can still differ.
 ///
 /// *Spends that are asserted.* The spend of a child of a verified spend is also verified if the vault or a verified
 /// spend whose conditions are trusted asserts it with `ASSERT_CONCURRENT_SPEND`, and its p2 puzzle is a quoted list
@@ -760,6 +774,8 @@ fn parse_vault(
         return Err(DriverError::InvalidVaultAmount);
     }
 
+    let p2_puzzle_hashes = calculate_p2_puzzle_hashes(&reveals, launcher_id);
+
     let mut parsed_spends = HashMap::new();
     let mut parse_errors = HashMap::new();
 
@@ -823,7 +839,9 @@ fn parse_vault(
             continue;
         };
 
-        if !custody.is_message_bound() || is_revocable(asset) {
+        if !custody.is_message_bound()
+            || is_replaceable_revocable(asset, None, custody, &p2_puzzle_hashes)
+        {
             continue;
         }
 
@@ -891,6 +909,7 @@ fn parse_vault(
             VaultMessages {
                 messages: &messages,
                 singleton_struct_hash: vault_singleton_struct_hash,
+                p2_puzzle_hashes: &p2_puzzle_hashes,
             },
             &mut issuances,
         )?
@@ -988,7 +1007,13 @@ fn parse_vault(
 
         for &index in &trusted_senders {
             let spend = &verified_spends[index];
-            record_facts(&mut facts, &spend.asset, &spend.custody, spend.clawback);
+            record_facts(
+                &mut facts,
+                &spend.asset,
+                &spend.custody,
+                spend.clawback,
+                &p2_puzzle_hashes,
+            );
         }
 
         // A spend can be asserted after the traversal has already visited its coin, so the coins that weren't
@@ -1090,7 +1115,6 @@ fn parse_vault(
 
     let delegated_puzzle_hash = tree_hash(ctx, delegated_spend.puzzle).into();
 
-    let p2_puzzle_hashes = calculate_p2_puzzle_hashes(&reveals, launcher_id);
     let p2_puzzle_hash_set = p2_puzzle_hashes.iter().copied().collect();
     let reserved_fee = facts.reserved_fees().try_into()?;
     let asserted_payments = parse_asserted_requested_payments(&reveals, &facts, ctx)?;
@@ -1168,13 +1192,6 @@ fn parse_vault(
     })
 }
 
-/// Whether the coin is a revocable CAT, which can be spent with either its p2 puzzle or the issuer's hidden puzzle.
-/// Both paths can receive the vault's message (which is sent to the coin, not a path) and satisfy an
-/// `ASSERT_CONCURRENT_SPEND`, so whichever path is revealed, the other could be spent instead with other conditions.
-fn is_revocable(asset: &ParsedAsset) -> bool {
-    matches!(asset, ParsedAsset::Cat(cat) if cat.info.hidden_puzzle_hash.is_some())
-}
-
 /// Whether the transaction can only be valid once the clawback has expired, which rules out its sender path.
 fn is_expired(facts: &Facts, clawback: &ClawbackV2) -> bool {
     facts
@@ -1221,7 +1238,8 @@ fn is_untrusted_sender(facts: &Facts, spend: &VerifiedSpend) -> bool {
     )
 }
 
-/// The messages that a vault sends to a coin, along with the tree hash of the vault's singleton struct.
+/// The messages that a vault sends to a coin, along with the tree hash of the vault's singleton struct and the vault's
+/// known p2 puzzle hashes.
 ///
 /// The messages are sent by the vault whose transaction it is (the controlled vault at the end of the authorization
 /// path, if there is one), so they can only authorize the extra delta of a TAIL that requires a message from it.
@@ -1231,6 +1249,7 @@ fn is_untrusted_sender(facts: &Facts, spend: &VerifiedSpend) -> bool {
 struct VaultMessages<'a> {
     messages: &'a [VaultMessage],
     singleton_struct_hash: Bytes32,
+    p2_puzzle_hashes: &'a [Bytes32],
 }
 
 fn verify_spend(
@@ -1328,7 +1347,13 @@ fn verify_spend(
         facts.update_required_expiration_time(time);
     }
 
-    record_facts(facts, &parsed_spend.asset, &custody, parsed_spend.clawback);
+    record_facts(
+        facts,
+        &parsed_spend.asset,
+        &custody,
+        parsed_spend.clawback,
+        vault_messages.p2_puzzle_hashes,
+    );
 
     let children = parse_children(reveals, allocator, &parsed_spend.asset, spend, conditions)?;
 
@@ -1337,9 +1362,18 @@ fn verify_spend(
     // 2. Valid, in which case the information is correct
     //
     // A spend that isn't bound to its message could be replaced, so the TAIL might not run. The TAIL message is sent
-    // to the coin rather than the TAIL, so the replacement can receive it too, and the extra delta isn't verified.
+    // to the coin rather than the TAIL, so the replacement can receive it too, and the extra delta isn't verified. The
+    // same goes for a revocable CAT whose other path could be spent instead, unless the coin has no CAT lineage to
+    // prove, in which case every spend of it must run the TAIL.
     if let Some(mut issuance) = issuance {
-        if custody.is_unbound() {
+        let is_replaceable = is_replaceable_revocable(
+            &parsed_spend.asset,
+            parsed_spend.clawback,
+            &custody,
+            vault_messages.p2_puzzle_hashes,
+        );
+
+        if custody.is_unbound() || (is_replaceable && !must_run_tail(reveals, spend.coin)) {
             issuance.verified = false;
         }
 
@@ -1365,16 +1399,19 @@ fn verify_spend(
 ///
 /// For the same reason, a spend that receives a message but isn't bound to it (a
 /// [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) whose fixed path could receive it instead) is never
-/// trusted, and neither is a revocable CAT, whose other path could be spent instead.
+/// trusted, and neither is a revocable CAT whose other path could be spent instead, unless both of its paths are the
+/// vault's.
 fn record_facts(
     facts: &mut Facts,
     asset: &ParsedAsset,
     custody: &CustodyInfo,
     clawback: Option<ClawbackInfo>,
+    p2_puzzle_hashes: &[Bytes32],
 ) {
     let is_message_bound = custody.is_message_bound();
 
-    if custody.is_unbound() || is_revocable(asset) {
+    if custody.is_unbound() || is_replaceable_revocable(asset, clawback, custody, p2_puzzle_hashes)
+    {
         return;
     }
 
