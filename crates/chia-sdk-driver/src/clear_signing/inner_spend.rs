@@ -135,8 +135,8 @@ pub struct P2ConditionsOrSingletonInfo {
 impl P2ConditionsOrSingletonInfo {
     /// Whether the vault's message can only be received by this spend path, which is the case if the fixed path was
     /// revealed as the [`FixedPuzzleMember`](P2ConditionsOrSingletonVersion::FixedPuzzleMember) version, with the
-    /// conditions it quotes. That fixed path can only output those conditions, which can't receive the message, since the message commits to the coin id
-    /// (with `ASSERT_MY_COIN_ID`) and therefore to the fixed path.
+    /// conditions it quotes. That fixed path can only output those conditions, which can't receive the message, since
+    /// the message commits to the coin id (with `ASSERT_MY_COIN_ID`) and therefore to the fixed path.
     ///
     /// Otherwise, the fixed path could receive the message while outputting other conditions. A
     /// [`Legacy`](P2ConditionsOrSingletonVersion::Legacy) fixed path runs a delegated puzzle that anyone can choose, and

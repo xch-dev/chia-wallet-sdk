@@ -3844,6 +3844,12 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_vault(
     assert_eq!(flow.output_amount, output_amount);
     assert_eq!(flow.unaccounted_amount, unaccounted_amount);
 
+    // Nor is the child one of the coins that remain at the end of the transaction.
+    assert_eq!(
+        iter_final_children(&tx.spends).count(),
+        usize::from(is_message_bound)
+    );
+
     Ok(())
 }
 

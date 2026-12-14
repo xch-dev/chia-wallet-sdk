@@ -62,7 +62,9 @@ pub struct VaultTransaction {
     pub drop_coins: Vec<DropCoin>,
     /// The spends whose output is guaranteed by the vault (see [`VerifiedSpend`]), and their children. This includes
     /// clawback push-throughs that the vault asserts, which don't need its authorization, and whose coins aren't
-    /// necessarily owned by the vault.
+    /// necessarily owned by the vault. It also includes [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton)
+    /// spends that aren't [`is_message_bound`](CustodyInfo::is_message_bound), if they're allowed, whose children aren't
+    /// guaranteed.
     pub spends: Vec<VerifiedSpend>,
     /// The CAT TAILs run by verified spends, which issue or melt CATs. Each issuance records the coin id of the
     /// spend that output the `RUN_CAT_TAIL` condition, so callers can match it back to the corresponding
@@ -303,9 +305,8 @@ pub fn parse_vault_transaction(
 /// - `launcher_id` is the launcher id of the vault being signed for.
 /// - `reveals` holds the coin spends of the transaction, and anything that can't be derived from them: the clawbacks,
 ///   [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) puzzles (and their fixed paths), and bags of the
-///   coins involved, the vault
-///   nonces of the vault whose transaction it is, the spends of controlled vaults, and the current custody hash (and
-///   coin) of the vault being signed for. Everything in it comes from an untrusted source, and is only used if it's
+///   coins involved, the vault nonces of the vault whose transaction it is, the spends of controlled vaults, and the
+///   current custody hash (and coin) of the vault being signed for. Everything in it comes from an untrusted source, and is only used if it's
 ///   consistent with the coins and the signed conditions. See [`Reveals`].
 ///
 /// # What is verified
@@ -1606,7 +1607,8 @@ fn calculate_p2_puzzle_hashes(reveals: &Reveals, launcher_id: Bytes32) -> Vec<By
 }
 
 /// The children of the spends that aren't spent again by another spend in the list, which are the coins that remain
-/// at the end of the transaction (as far as the verified spends are concerned).
+/// at the end of the transaction (as far as the verified spends are concerned). The children of a spend that isn't
+/// bound to the vault's message (see [`CustodyInfo::is_unbound`]) are left out, since they may not be created.
 pub fn iter_final_children(spends: &[VerifiedSpend]) -> impl Iterator<Item = &ParsedChild> {
     let spent_coin_ids: HashSet<Bytes32> = spends
         .iter()
@@ -1615,6 +1617,7 @@ pub fn iter_final_children(spends: &[VerifiedSpend]) -> impl Iterator<Item = &Pa
 
     spends
         .iter()
+        .filter(|spend| !spend.custody.is_unbound())
         .flat_map(|spend| spend.children.iter())
         .filter(move |child| !spent_coin_ids.contains(&child.asset.coin().coin_id()))
 }
