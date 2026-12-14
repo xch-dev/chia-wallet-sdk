@@ -599,9 +599,9 @@ pub enum DriverError {
     )]
     MissingP2ConditionsOrSingletonAssertion,
 
-    /// The quoted conditions hash revealed for a p2 conditions or singleton puzzle doesn't match its fixed path in
-    /// any version.
-    #[error("quoted conditions hash does not match the p2 conditions or singleton fixed path")]
+    /// The conditions hash (of the list, not quoted) revealed for a p2 conditions or singleton puzzle doesn't match its
+    /// fixed path in any version.
+    #[error("conditions hash does not match the p2 conditions or singleton fixed path")]
     WrongP2ConditionsOrSingletonFixedPath,
 
     /// A p2 conditions or singleton spend isn't bound to the vault's message, because its fixed path wasn't revealed
