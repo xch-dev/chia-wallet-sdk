@@ -171,7 +171,7 @@ pub(super) fn canonical_program(
 
 #[cfg(test)]
 mod tests {
-    use super::{ExpectedAuthorization, execute};
+    use super::{ExpectedAuthorization, execute, run_budgeted};
     use crate::{DriverError, InternalCustodyError, SpendContext};
     use chia_protocol::{Coin, CoinSpend};
     use chia_sdk_signer::AggSigConstants;
@@ -201,6 +201,27 @@ mod tests {
                 InternalCustodyError::UnexpectedConditions
             ))
         ));
+        Ok(())
+    }
+
+    /// Programs run with the consensus rules, so operators that soft fork 8 disabled fail.
+    #[test]
+    fn run_budgeted_uses_consensus_flags() -> anyhow::Result<()> {
+        let ctx = &mut SpendContext::new();
+
+        // (modpow (q . 2) (q . 10) (q . 1000))
+        let modpow = ctx.alloc(&clvm_list!(
+            60u8,
+            clvm_quote!(2),
+            clvm_quote!(10),
+            clvm_quote!(1000)
+        ))?;
+        let mut remaining = 500_000_000;
+        assert!(run_budgeted(ctx, modpow, NodePtr::NIL, &mut remaining).is_err());
+
+        let quoted = ctx.alloc(&clvm_quote!(24))?;
+        let output = run_budgeted(ctx, quoted, NodePtr::NIL, &mut remaining)?;
+        assert_eq!(ctx.small_number(output), Some(24));
         Ok(())
     }
 }

@@ -18,19 +18,19 @@ use crate::MAINNET_CONSTANTS;
 /// [`to_clvm_flags`](ConsensusFlags::to_clvm_flags) for the flags that affect running CLVM, such
 /// as with [`run_puzzle_with_flags`]. Neither includes [`MEMPOOL_MODE`].
 ///
-/// `None` means the rules in effect just before hard fork 2 (at `hard_fork2_height - 1`), which
-/// are the latest rules on mainnet until hard fork 2 activates. On a network whose
-/// `hard_fork2_height` is `0`, such as a simulator with hard fork 2 turned on, those are the hard
-/// fork 2 rules. Pass the height when it's known.
+/// `None` means the latest rules short of hard fork 2: the height at which soft forks 8 and 9
+/// are active, but hard fork 2 only if it activates no later than they do. On mainnet that's
+/// `hard_fork2_height - 1`, the latest rules until hard fork 2 activates. On a network whose
+/// `hard_fork2_height` is `0`, such as a simulator with hard fork 2 turned on, it's the hard fork 2
+/// rules, along with the soft fork 9 rules that stay in force after it. Pass the height when it's
+/// known.
 ///
-/// Before hard fork 2, the CLVM flags on mainnet are `DISABLE_OP` (from soft fork 8), which
-/// disables `modpow` and limits the size of `/`, `divmod` and `%` operands, and
-/// `CANONICAL_INTS` and `LIMITS` (from soft fork 9). The former rejects the `softfork`
-/// operator's cost and extension arguments if they have redundant leading zeros, and the latter
-/// limits the size of operands to `*`, `/`, `divmod`, `g1_multiply` and `g2_multiply`. The
-/// `keccak256` operator is only available inside the softfork guard. Hard fork 2 replaces those limits with a new cost model,
-/// and enables `keccak256` outside the guard and single-byte opcodes for the `secp256k1_verify`
-/// and `secp256r1_verify` operators.
+/// Before hard fork 2, the CLVM flags on mainnet are `DISABLE_OP` (soft fork 8) and
+/// `CANONICAL_INTS` and `LIMITS` (soft fork 9), which disable `modpow`, limit the size of some
+/// operands, and require the `softfork` operator's arguments to be canonical. `keccak256` is only
+/// available inside the softfork guard. Hard fork 2 replaces the operand limits with a new cost
+/// model, and enables `keccak256` outside the guard and single-byte opcodes for the
+/// `secp256k1_verify` and `secp256r1_verify` operators.
 ///
 /// ## Hard fork 2
 ///
@@ -60,7 +60,12 @@ use crate::MAINNET_CONSTANTS;
 /// assert!(flags.contains(ClvmFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD));
 /// ```
 pub fn consensus_flags(constants: &ConsensusConstants, height: Option<u32>) -> ConsensusFlags {
-    let height = height.unwrap_or_else(|| constants.hard_fork2_height.saturating_sub(1));
+    let height = height.unwrap_or_else(|| {
+        constants
+            .soft_fork8_height
+            .max(constants.soft_fork9_height)
+            .max(constants.hard_fork2_height.saturating_sub(1))
+    });
     get_flags_for_height_and_constants(height, constants)
 }
 
@@ -244,7 +249,6 @@ pub fn is_debug_dialect_enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use chialisp::classic::clvm_tools::binutils::assemble;
-    use clvmr::{Allocator, NodePtr};
 
     use crate::TESTNET11_CONSTANTS;
 
@@ -311,14 +315,6 @@ mod tests {
             default_clvm_flags(),
             ClvmFlags::DISABLE_OP | ClvmFlags::CANONICAL_INTS | ClvmFlags::LIMITS
         );
-        assert_eq!(
-            consensus_flags(&MAINNET_CONSTANTS, None),
-            get_flags_for_height_and_constants(
-                MAINNET_CONSTANTS.hard_fork2_height - 1,
-                &MAINNET_CONSTANTS
-            )
-        );
-
         // Before soft fork 8, none of these rules applied.
         assert_eq!(
             consensus_flags(&MAINNET_CONSTANTS, Some(8_654_999)).to_clvm_flags(),
@@ -331,9 +327,17 @@ mod tests {
         let mut constants = TESTNET11_CONSTANTS.clone();
         constants.hard_fork2_height = 0;
 
+        // These match mainnet's rules once hard fork 2 has activated, including the soft fork 9
+        // rules that stay in force.
+        let height = MAINNET_CONSTANTS.hard_fork2_height;
+        assert_eq!(
+            consensus_flags(&constants, None),
+            consensus_flags(&MAINNET_CONSTANTS, Some(height))
+        );
+
         let flags = consensus_flags(&constants, None);
         assert!(flags.contains(ConsensusFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD));
-        assert!(flags.contains(ConsensusFlags::COST_CONDITIONS));
+        assert!(flags.contains(ConsensusFlags::CANONICAL_INTS));
         assert!(!flags.contains(ConsensusFlags::DISABLE_OP));
     }
 

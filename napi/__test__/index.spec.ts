@@ -221,9 +221,8 @@ test("curry add function", (t) => {
 test("run with consensus rules", (t) => {
   const clvm = new Clvm();
 
-  // (a (i (= (keccak256 (q . "foobar")) (q . hash)) (q . 1) (q x)) ()), which returns nil if the
-  // hash matches and raises otherwise. It uses keccak256
-  // outside of the softfork guard.
+  // (a (i (= (keccak256 (q . "foobar")) (q . hash)) (q . 1) (q x)) ()) uses keccak256 outside
+  // of the softfork guard. It returns nil if the hash matches and raises otherwise.
   const program = clvm.deserialize(
     fromHex(
       "ff02ffff03ffff09ffff3effff0186666f6f62617280ffff01a038d18acb67d25c8bb9942764b62f18e17054f66a817bd4295423adf9ed98873e80ffff0101ffff01ff088080ff8080",
@@ -253,6 +252,21 @@ test("run with consensus rules", (t) => {
   const genesisFork = mainnet.withHardFork2Height(0);
   const result = program.runWithConstants(clvm.nil(), 0n, true, genesisFork);
   t.true(result.value.isNull());
+
+  // (0x7f00 (q . 1)) uses an unknown operator, which returns nil outside of mempool mode, and
+  // fails in mempool mode.
+  const unknown = clvm.deserialize(fromHex("ff827f00ffff010180"));
+  const lenient = unknown.runWithConstants(
+    clvm.nil(),
+    0n,
+    false,
+    mainnet,
+    hardFork2,
+  );
+  t.true(lenient.value.isNull());
+  t.throws(() =>
+    unknown.runWithConstants(clvm.nil(), 0n, true, mainnet, hardFork2),
+  );
 
   // modpow is disabled before hard fork 2.
   const modpow = clvm.deserialize(

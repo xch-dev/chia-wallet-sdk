@@ -181,9 +181,48 @@ mod tests {
         AssertBeforeHeightAbsolute, AssertBeforeHeightRelative, AssertBeforeSecondsAbsolute,
         AssertBeforeSecondsRelative, Condition, Conditions, CreateCoin, Memos,
     };
+    use clvm_utils::tree_hash_from_bytes;
     use clvmr::NodePtr;
+    use hex_literal::hex;
 
     use crate::{FullNodeSimulator, SimulatorError, to_program, to_puzzle};
+
+    /// The full node simulator runs puzzles with mainnet's rules from before hard fork 2, so
+    /// `keccak256` can only be used inside the softfork guard.
+    #[test]
+    fn keccak_is_only_available_inside_the_softfork_guard() -> anyhow::Result<()> {
+        // (a (i (= (keccak256 (q . "foobar")) (q . hash)) (q . ()) (q x)) ())
+        let unguarded = hex!(
+            "ff02ffff03ffff09ffff3effff0186666f6f62617280ffff01a038d18acb67d25c8bb9942764b62f18e17054f66a817bd4295423adf9ed98873e80ffff0180ffff01ff088080ff8080"
+        );
+        // (softfork (q . 1158) (q . 1) (q . <unguarded>) (q . ())), which costs exactly 1158.
+        let guarded = [
+            &hex!("ff24ffff01820486ffff0101ffff01")[..],
+            &unguarded,
+            &hex!("ffff018080")[..],
+        ]
+        .concat();
+
+        for (puzzle, valid) in [(unguarded.to_vec(), false), (guarded, true)] {
+            let mut sim = FullNodeSimulator::new();
+            let puzzle_reveal = chia_protocol::Program::from(puzzle);
+            let puzzle_hash = tree_hash_from_bytes(puzzle_reveal.as_ref())?.into();
+            let coin = sim.new_coin(puzzle_hash, 1);
+            let spend_bundle = SpendBundle::new(
+                vec![CoinSpend::new(coin, puzzle_reveal, to_program(())?)],
+                Signature::default(),
+            );
+
+            let result = sim.validate_bundle(spend_bundle);
+            if valid {
+                result?;
+            } else {
+                assert!(matches!(result, Err(SimulatorError::Validation(_))));
+            }
+        }
+
+        Ok(())
+    }
 
     fn spend_with_condition(
         coin: Coin,
