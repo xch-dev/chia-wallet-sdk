@@ -602,9 +602,9 @@ pub enum DriverError {
     #[error("multiple vault messages matched the same custody slot")]
     DuplicateVaultMessage,
 
-    /// The conditions of a spend authorized by a vault message receive another message. The vault's
-    /// message to the coin is the same in every transaction that approves the spend, so the extra
-    /// one could receive it from a second vault transaction, letting one spend satisfy both.
+    /// The conditions of a spend authorized by a vault message receive another message. The extra
+    /// one could receive the vault's message to the same coin from a second vault transaction (one
+    /// that approves other conditions), letting one spend satisfy both.
     #[error("conditions of a spend authorized by a vault message receive another message")]
     UnexpectedReceiveMessage,
 

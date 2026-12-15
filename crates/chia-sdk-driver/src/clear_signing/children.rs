@@ -65,8 +65,8 @@ pub struct OfferPreSplitInfo {
     /// The conditions that anyone can spend the coin with, such as the offer's payment assertions and fee.
     pub fixed_conditions: Vec<Condition>,
     /// The total amount of the settlement coins created by the fixed conditions, which is what the offer can be
-    /// settled with. The fixed conditions can only create settlement coins (anything else is an error), but they
-    /// don't have to use the whole coin. The rest, after any fee they reserve, goes to whoever builds the bundle the
+    /// settled with. The fixed conditions can only create settlement coins, of at most the coin's amount (anything
+    /// else is an error), but they don't have to use the whole coin. The rest, after any fee they reserve, goes to whoever builds the bundle the
     /// coin is spent in, for example to pay a royalty that the fixed conditions assert.
     pub settlement_amount: u64,
 }
@@ -298,7 +298,11 @@ fn calculate_transfer_type(
         TransferType::OfferPreSplit(OfferPreSplitInfo {
             launcher_id: reveal.launcher_id,
             nonce: reveal.nonce,
-            settlement_amount: offer_pre_split_settlement_amount(fixed_conditions, is_nft)?,
+            settlement_amount: offer_pre_split_settlement_amount(
+                fixed_conditions,
+                is_nft,
+                input_amount,
+            )?,
             fixed_conditions: fixed_conditions.clone(),
         })
     } else if let Some(partial_offer) = partial_offer_transfer(reveals, memos) {
@@ -333,7 +337,8 @@ fn partial_offer_transfer(_reveals: &Reveals, _memos: &ParsedMemos) -> Option<Tr
 /// settlement payments puzzle. The fixed conditions of an NFT (`is_nft`) may only recreate the NFT, since its even
 /// outputs are XCH that the NFT doesn't hold. Melting the coin or running a TAIL (both are outputs with the amount
 /// `-113`) isn't allowed either. Other conditions, such as assertions, `RESERVE_FEE`, `AGG_SIG_ME` and the NFT transfer
-/// condition, don't create outputs and are allowed.
+/// condition, don't create outputs and are allowed. The settlement coins can't add up to more than the coin's `amount`,
+/// since the offer would then show more than the coin can settle, with the rest left for the bundle to add.
 ///
 /// Whatever is left of the coin's amount after the settlement coins and the reserved fee goes to whoever builds the
 /// bundle it's spent in, the same as the settlement coins themselves. Cloud Wallet uses this to fund the royalty
@@ -345,6 +350,7 @@ fn partial_offer_transfer(_reveals: &Reveals, _memos: &ParsedMemos) -> Option<Tr
 fn offer_pre_split_settlement_amount(
     fixed_conditions: &[Condition],
     is_nft: bool,
+    amount: u64,
 ) -> Result<u64, DriverError> {
     let mut settlement_amount = 0_u128;
 
@@ -366,6 +372,9 @@ fn offer_pre_split_settlement_amount(
         }
     }
 
-    // The outputs of a spend bundle can't add up to more than a u64, so neither can the settlement coins.
+    if settlement_amount > u128::from(amount) {
+        return Err(DriverError::InvalidOfferPreSplitConditions);
+    }
+
     Ok(settlement_amount.try_into()?)
 }

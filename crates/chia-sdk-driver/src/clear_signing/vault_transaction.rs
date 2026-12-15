@@ -1125,11 +1125,7 @@ fn parse_vault(
     // created, so they aren't offered.
     let mut offer_trade = trade.clone();
 
-    for child in verified_spends
-        .iter()
-        .filter(|spend| !spend.custody.is_unbound())
-        .flat_map(|spend| &spend.children)
-    {
+    for child in bound_spends(&verified_spends).flat_map(|spend| &spend.children) {
         if child.transfer_type == TransferType::Offered {
             offer_trade
                 .add_settlement_amount(asset_from_parsed(&child.asset), child.asset.coin().amount);
@@ -1298,9 +1294,9 @@ fn verify_spend(
         return Err(DriverError::MissingVaultMessage);
     }
 
-    // The vault's message is identical in any transaction that approves this spend, so a second
-    // RECEIVE_MESSAGE in the conditions could take the same message from another vault transaction,
-    // and both would be confirmed with this one spend.
+    // A second RECEIVE_MESSAGE in the conditions could take the vault's message to this coin from
+    // another vault transaction (one that approves other conditions), and both would be confirmed
+    // with this one spend.
     if custody.receives_message()
         && conditions
             .iter()
@@ -1500,10 +1496,8 @@ fn build_asset_flows(
         .iter()
         .map(|spend| (spend.asset.coin().coin_id(), spend))
         .collect();
-    let xch_child_coin_ids: HashSet<Bytes32> = spends
-        .iter()
+    let xch_child_coin_ids: HashSet<Bytes32> = bound_spends(spends)
         .filter(|spend| matches!(spend.asset, ParsedAsset::Xch(_) | ParsedAsset::Bulletin(_)))
-        .filter(|spend| !spend.custody.is_unbound())
         .flat_map(|spend| spend.children.iter())
         .map(|child| child.asset.coin().coin_id())
         .collect();
@@ -1692,13 +1686,18 @@ fn calculate_p2_puzzle_hashes(reveals: &Reveals, launcher_id: Bytes32) -> Vec<By
     p2_puzzle_hashes
 }
 
-/// The coin ids of the children of the spends. A spend whose coin isn't one of them is an input of the transaction,
-/// since its coin existed before it. The children of a spend that isn't bound to the vault's message (see
-/// [`CustodyInfo::is_unbound`]) are left out, since they may not be created, so a spend of one is an input.
+/// The spends whose children are created if the transaction is confirmed. A spend that isn't bound to the vault's
+/// message (see [`CustodyInfo::is_unbound`]) is left out, since its fixed path could receive the message instead, and
+/// its children may not be created. They aren't counted as outputs, offered value, part of a linked offer, or the
+/// coins that remain at the end of the transaction, and a verified spend of one of them is an input.
+pub(super) fn bound_spends(spends: &[VerifiedSpend]) -> impl Iterator<Item = &VerifiedSpend> {
+    spends.iter().filter(|spend| !spend.custody.is_unbound())
+}
+
+/// The coin ids of the children of the [`bound_spends`]. A spend whose coin isn't one of them is an input of the
+/// transaction.
 pub(super) fn child_coin_ids(spends: &[VerifiedSpend]) -> HashSet<Bytes32> {
-    spends
-        .iter()
-        .filter(|spend| !spend.custody.is_unbound())
+    bound_spends(spends)
         .flat_map(|spend| &spend.children)
         .map(|child| child.asset.coin().coin_id())
         .collect()
@@ -1713,9 +1712,7 @@ pub fn iter_final_children(spends: &[VerifiedSpend]) -> impl Iterator<Item = &Pa
         .map(|spend| spend.asset.coin().coin_id())
         .collect();
 
-    spends
-        .iter()
-        .filter(|spend| !spend.custody.is_unbound())
+    bound_spends(spends)
         .flat_map(|spend| spend.children.iter())
         .filter(move |child| !spent_coin_ids.contains(&child.asset.coin().coin_id()))
 }

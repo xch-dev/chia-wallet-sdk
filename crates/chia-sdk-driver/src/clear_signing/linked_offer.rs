@@ -4,7 +4,7 @@ use chia_protocol::Bytes32;
 use chia_sdk_types::Condition;
 use clvmr::Allocator;
 
-use super::vault_transaction::asset_from_parsed;
+use super::vault_transaction::{asset_from_parsed, bound_spends};
 use crate::{
     AssertedNotarizedPayment, AssertedPayment, DriverError, Facts, Reveals, TradeContext,
     TransferType, VerifiedSpend, parse_asserted_requested_payments, split_asserted_payments,
@@ -55,7 +55,7 @@ pub fn build_linked_offer(
     let mut found_puzzle_assertions: Option<HashSet<Bytes32>> = None;
 
     // The children of a spend that isn't bound to its message may not be created, so they can't make up the offer.
-    for spend in spends.iter().filter(|spend| !spend.custody.is_unbound()) {
+    for spend in bound_spends(spends) {
         for child in &spend.children {
             let TransferType::OfferPreSplit(info) = &child.transfer_type else {
                 continue;

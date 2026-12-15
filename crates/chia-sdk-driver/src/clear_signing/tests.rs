@@ -6299,7 +6299,7 @@ fn test_clear_signing_pre_split_settlement_amount_overflow() -> Result<()> {
 
     assert!(matches!(
         parse_pre_split(Some(AssetKind::Xch), 1000, &fixed_conditions)?,
-        Err(DriverError::TryFromInt(_))
+        Err(DriverError::InvalidOfferPreSplitConditions)
     ));
 
     Ok(())
@@ -6316,6 +6316,9 @@ enum InvalidFixedConditions {
     Melt,
     /// A TAIL is run with a `-113` output.
     RunTail,
+    /// The settlement coins add up to more than the coin, so the offer can't be settled with them unless the bundle
+    /// adds the rest.
+    MoreThanCoin,
 }
 
 #[rstest]
@@ -6325,7 +6328,8 @@ fn test_clear_signing_pre_split_invalid_fixed_conditions(
         InvalidFixedConditions::OtherDestination,
         InvalidFixedConditions::OnlyOtherDestination,
         InvalidFixedConditions::Melt,
-        InvalidFixedConditions::RunTail
+        InvalidFixedConditions::RunTail,
+        InvalidFixedConditions::MoreThanCoin
     )]
     invalid: InvalidFixedConditions,
 ) -> Result<()> {
@@ -6342,6 +6346,9 @@ fn test_clear_signing_pre_split_invalid_fixed_conditions(
         InvalidFixedConditions::RunTail => Conditions::new()
             .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None)
             .with(RunCatTail::new(None, NodePtr::NIL, NodePtr::NIL)),
+        InvalidFixedConditions::MoreThanCoin => Conditions::new()
+            .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 600, Memos::None)
+            .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 401, Memos::None),
     };
 
     assert!(matches!(

@@ -57,7 +57,8 @@ pub struct AssertedPayment {
     ///
     /// See [`TradeContext::new`] for which nonces are bound. A payment of a [`LinkedOffer`](crate::LinkedOffer) that
     /// the transaction also asserts isn't bound, since one payment can satisfy both if the pre-split coins are spent
-    /// in the same bundle. A royalty payment's nonce is the NFT's launcher id, so it's never bound.
+    /// in the same bundle. A royalty payment's nonce is the NFT's launcher id, so it's only bound if the transaction
+    /// spends the launcher, by minting the NFT.
     pub nonce_bound: bool,
 }
 
@@ -111,8 +112,8 @@ impl TradeContext {
     /// that receive a message from the vault, and of the spends of their descendants that can only be spent one way.
     /// Another transaction can't send the same coin a message without making the bundle invalid, and a descendant
     /// can't exist without it. The conditions the vault commits to can't receive another message
-    /// ([`DriverError::UnexpectedReceiveMessage`]), which would let the coin's one spend take the same message from a
-    /// second transaction too.
+    /// ([`DriverError::UnexpectedReceiveMessage`]), which would let the coin's one spend also take another vault
+    /// transaction's message to the coin.
     ///
     /// A coin that can be spent another way isn't included. That's a revocable CAT (by its hidden puzzle, or by its p2
     /// puzzle if it's revoked), a [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) spend that isn't bound
