@@ -5063,6 +5063,91 @@ fn test_clear_signing_asserted_nft_payment_with_owner(
     Ok(())
 }
 
+/// An NFT that the vault spends is only part of the trade if the spend offers it (to the settlement puzzle or a
+/// pre-split coin). An NFT that's only sent elsewhere in the same transaction isn't traded, so a payment to its royalty
+/// puzzle hash isn't labelled as its royalty, even though the transaction offers enough to cover it.
+#[rstest]
+fn test_clear_signing_royalty_of_nft_not_offered(
+    #[values(false, true)] offered: bool,
+) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1001)?;
+
+    let royalty_puzzle_hash = Bytes32::new([5; 32]);
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::mint_nft(
+            HashedPtr::NIL,
+            NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+            royalty_puzzle_hash,
+            5000,
+            1,
+        )],
+    )?;
+    let nft = result.outputs.nfts[0];
+
+    let nft_destination = if offered {
+        SETTLEMENT_PAYMENT_HASH.into()
+    } else {
+        Bytes32::new([6; 32])
+    };
+    let actions = [
+        Action::send(
+            Id::Existing(nft.info.launcher_id),
+            nft_destination,
+            1,
+            Memos::None,
+        ),
+        Action::send(Id::Xch, SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None),
+    ];
+
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+
+    let royalty_payment = NotarizedPayment::new(
+        nft.info.launcher_id,
+        vec![Payment::new(royalty_puzzle_hash, 500, Memos::None)],
+    );
+    let vault_conditions = Conditions::new().assert_puzzle_announcement(announcement_id(
+        SETTLEMENT_PAYMENT_HASH.into(),
+        tree_hash_notarized_payment(&ctx, &royalty_payment),
+    ));
+
+    let result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
+    let coin_spends = [
+        result.spend_bundle.coin_spends,
+        vec![requested_payment_spend(
+            &mut ctx,
+            Bytes32::default(),
+            &royalty_payment,
+        )?],
+    ]
+    .concat();
+    let reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    let tx = parse_vault_transaction(
+        reveals,
+        &mut ctx,
+        alice.info.launcher_id,
+        result.delegated_spend,
+    )?;
+
+    assert!(tx.spends.iter().any(|spend| matches!(
+        &spend.asset,
+        ParsedAsset::Nft(spent) if spent.info.launcher_id == nft.info.launcher_id
+    )));
+    assert_eq!(tx.external_payments.len(), 1);
+    assert_eq!(
+        tx.external_payments[0].royalty_basis_points,
+        offered.then_some(5000)
+    );
+
+    Ok(())
+}
+
 /// How an NFT's royalty payment relates to the trade it's asserted with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RoyaltyCase {
