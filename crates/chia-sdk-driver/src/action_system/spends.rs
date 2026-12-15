@@ -163,6 +163,11 @@ impl Spends<Unfinished> {
     /// wrapped in the same revocation layer and hinted with its p2 puzzle hash, so the outputs
     /// remain revocable. Any value that isn't sent elsewhere is returned to the change puzzle hash.
     ///
+    /// The TAIL is never run by the revocation spend, since the owner could consume the TAIL's
+    /// message without running it. An [`Action::run_tail`] (to melt the revoked CAT, for example)
+    /// is run by an intermediate child instead, whose p2 puzzle hash is the hidden puzzle hash. See
+    /// [`FungibleSpends::run_tail_source`].
+    ///
     /// Returns [`DriverError::NotRevocable`] if the CAT doesn't have a hidden puzzle.
     pub fn add_for_revocation(&mut self, cat: Cat) -> Result<(), DriverError> {
         let spend = FungibleSpend::revocation(cat)?;

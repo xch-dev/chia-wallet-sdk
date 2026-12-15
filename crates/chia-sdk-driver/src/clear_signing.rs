@@ -30,6 +30,7 @@ mod parsed_spend;
 mod partial_offer;
 mod requested_payments;
 mod reveals;
+mod revocable;
 mod signing;
 mod vault_message;
 mod vault_spend;
@@ -56,6 +57,8 @@ mod action_tests;
 mod controlled_vault_tests;
 #[cfg(all(test, feature = "chip-0052"))]
 mod partial_offer_tests;
+#[cfg(test)]
+mod revocable_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

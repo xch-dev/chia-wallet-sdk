@@ -240,10 +240,22 @@ impl TestVault {
         ctx: &mut SpendContext,
         actions: &[Action],
         mut spends: Spends,
-        mut vault_conditions: Conditions,
+        vault_conditions: Conditions,
     ) -> Result<TransactionData> {
         let deltas = spends.apply(ctx, actions)?;
-        let spends = spends.prepare(ctx, &deltas, Relation::None)?;
+        self.partial_applied_spend(sim, ctx, spends, &deltas, vault_conditions)
+    }
+
+    /// Like [`Self::partial_custom_spend`], but for spends that the actions have already been applied to.
+    pub fn partial_applied_spend(
+        &self,
+        sim: &mut Simulator,
+        ctx: &mut SpendContext,
+        spends: Spends,
+        deltas: &Deltas,
+        mut vault_conditions: Conditions,
+    ) -> Result<TransactionData> {
+        let spends = spends.prepare(ctx, deltas, Relation::None)?;
 
         // Conditions that no coin spend could emit are emitted by the vault itself.
         vault_conditions = vault_conditions.extend(spends.unplaced_conditions.clone());

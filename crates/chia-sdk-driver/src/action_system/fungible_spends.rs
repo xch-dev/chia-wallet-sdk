@@ -90,11 +90,19 @@ where
 
     /// Finds a spend that can run a TAIL, or creates an intermediate coin to run it from if every
     /// conditions spend already runs one.
+    ///
+    /// The TAIL is never run by a revocation spend. The vault's message that authorizes the TAIL is
+    /// sent to the coin rather than to its hidden puzzle, so the coin's owner could spend it with its
+    /// p2 puzzle instead and consume the message without running the TAIL. The TAIL is run by an
+    /// intermediate child instead, which the revocation spend creates with the hidden puzzle hash as
+    /// its p2 puzzle hash (and the same revocation layer), so the issuer controls both of its paths.
+    /// The child's id commits to it, so the transaction is only valid if the revoked coin creates it,
+    /// whichever path the coin is spent with.
     pub fn run_tail_source(&mut self, ctx: &mut SpendContext) -> Result<usize, DriverError> {
         if let Some(index) = self
             .items
             .iter()
-            .position(|item| item.kind.can_run_cat_tail())
+            .position(|item| !item.revoke && item.kind.can_run_cat_tail())
         {
             return Ok(index);
         }
