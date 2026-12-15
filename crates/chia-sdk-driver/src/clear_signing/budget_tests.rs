@@ -24,6 +24,7 @@ use clvm_traits::clvm_quote;
 use clvm_utils::ToTreeHash;
 use clvmr::{NodePtr, reduction::Reduction};
 
+use super::children::CHILD_COST;
 use crate::{
     Action, BagAsset, BagFormat, BagPayment, BulletinLayer, CLEAR_SIGNING_DEFAULT_MAX_COST,
     CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES, CLEAR_SIGNING_DEFAULT_MAX_REVEALS, ClawbackV2,
@@ -775,32 +776,21 @@ fn test_revisiting_unasserted_coins_is_charged() -> Result<()> {
     let tx = parse_with_conditions(
         &mut ctx,
         &alice,
-        conditions(0),
-        &coin_spends,
-        limits_with_cost(1_000_000),
-    )??;
-    assert_eq!(tx.spends.len(), usize::from(LINKS) + 1);
-
-    // With many coins that are never asserted, each round costs more, so the same budget runs out.
-    assert!(matches!(
-        parse_with_conditions(
-            &mut ctx,
-            &alice,
-            conditions(200),
-            &coin_spends,
-            limits_with_cost(1_000_000)
-        )?,
-        Err(DriverError::CostBudgetExceeded)
-    ));
-
-    let tx = parse_with_conditions(
-        &mut ctx,
-        &alice,
         conditions(200),
         &coin_spends,
         ClearSigningLimits::default(),
     )??;
     assert_eq!(tx.spends.len(), usize::from(LINKS) + 1);
+
+    // With many coins that are never asserted, each round costs more. Beyond parsing each of those coins once (as a
+    // child, which also walks the condition that creates it), every round that revisits them is charged.
+    let none = cost_to_parse(|limits| {
+        parse_with_conditions(&mut ctx, &alice, conditions(0), &coin_spends, limits)
+    })?;
+    let many = cost_to_parse(|limits| {
+        parse_with_conditions(&mut ctx, &alice, conditions(200), &coin_spends, limits)
+    })?;
+    assert!(many - none >= 200 * CHILD_COST + u64::from(LINKS / 2) * 200 * STEP_COST);
 
     Ok(())
 }
@@ -1001,6 +991,81 @@ fn test_push_through_scans_are_charged() -> Result<()> {
     let short = cost(&mut ctx, 1, &unrelated)? - cost(&mut ctx, 1, &[])?;
     let long = cost(&mut ctx, 10, &unrelated)? - cost(&mut ctx, 10, &[])?;
     assert!(long - short >= 9 * u64::from(UNRELATED) * STEP_COST);
+
+    Ok(())
+}
+
+#[test]
+fn test_deeply_nested_clawbacks_dont_overflow_the_stack() -> Result<()> {
+    const LEVELS: usize = 2_000;
+
+    // A small stack, so that recursing once per level would overflow it.
+    let handle = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| -> Result<()> {
+            let mut ctx = SpendContext::new();
+
+            // Each clawback's sender is the next clawback, and the spend goes down the sender path at every level.
+            let mut spend = ctx.delegated_spend(Conditions::new())?;
+            let mut sender_puzzle_hash = ctx.tree_hash(spend.puzzle).into();
+            let mut clawbacks = Vec::new();
+
+            for _ in 0..LEVELS {
+                let clawback =
+                    ClawbackV2::new(sender_puzzle_hash, Bytes32::new([1; 32]), 1000, 1, false);
+                spend = clawback.sender_spend(&mut ctx, spend)?;
+                sender_puzzle_hash = clawback.tree_hash().into();
+                clawbacks.push(clawback);
+            }
+
+            let coin = Coin::new(Bytes32::new([1; 32]), sender_puzzle_hash, 1);
+            let coin_spend = CoinSpend::new(
+                coin,
+                ctx.serialize(&spend.puzzle)?,
+                ctx.serialize(&spend.solution)?,
+            );
+
+            let mut reveals = Reveals::from_coin_spends(&mut ctx, &[coin_spend])?;
+            for clawback in clawbacks {
+                reveals.reveal_clawback(clawback);
+            }
+
+            let revealed = *reveals
+                .coin_spend(coin.coin_id())
+                .expect("the spend is revealed");
+            assert!(matches!(
+                parse_spend(&mut reveals, &mut ctx, &revealed),
+                Err(DriverError::NestedClawback)
+            ));
+
+            Ok(())
+        })?;
+
+    handle.join().expect("parsing doesn't overflow the stack")
+}
+
+#[test]
+fn test_children_are_charged() -> Result<()> {
+    const OUTPUTS: u64 = 100;
+
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+
+    let conditions = |outputs: u64| {
+        (0..outputs).fold(Conditions::new(), |conditions, index| {
+            conditions.create_coin(Bytes32::new([7; 32]), index + 1, Memos::None)
+        })
+    };
+
+    let none = cost_to_parse(|limits| {
+        parse_with_conditions(&mut ctx, &alice, conditions(0), &[], limits)
+    })?;
+    let many = cost_to_parse(|limits| {
+        parse_with_conditions(&mut ctx, &alice, conditions(OUTPUTS), &[], limits)
+    })?;
+    assert!(many - none >= OUTPUTS * CHILD_COST);
 
     Ok(())
 }

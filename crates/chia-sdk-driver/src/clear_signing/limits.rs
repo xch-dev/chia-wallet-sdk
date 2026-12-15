@@ -39,8 +39,9 @@ pub struct ClearSigningLimits {
     /// much larger trees (the delegated spends, and the output of every puzzle). A puzzle that fails uses up whatever
     /// is left, since its cost isn't known.
     ///
-    /// Steps that aren't CLVM but that the revealed spends can multiply are charged too, such as revisiting coins that
-    /// aren't asserted yet, scanning for push-throughs again, copying a revealed bag's payments for each child that
+    /// Steps that aren't CLVM but that the revealed spends can multiply are charged too, such as parsing each child
+    /// coin (which hashes its puzzle, and a clawback's if its memos describe one), revisiting coins that aren't
+    /// asserted yet, scanning for push-throughs again, copying a revealed bag's payments for each child that
     /// pays it, and matching requested NFT payments against each revealed owner of the NFT.
     ///
     /// The default is [`CLEAR_SIGNING_DEFAULT_MAX_COST`]. The puzzles that clear signing runs cost no more than they do

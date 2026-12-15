@@ -117,6 +117,16 @@ pub fn parse_children(
     // Now, we should be able to assume that the conditions will be output if the transaction is valid.
     let mut children = Vec::new();
 
+    // Each child's puzzle hash is calculated, and its memos may be checked against a clawback's puzzle hash, which
+    // takes far longer than walking the condition that creates it.
+    let outputs = conditions
+        .iter()
+        .filter(|condition| matches!(condition, Condition::CreateCoin(_)))
+        .count();
+    reveals
+        .budget_mut()
+        .charge(CHILD_COST.saturating_mul(outputs as u64))?;
+
     // We should parse CAT children up front, so that we can hydrate their details when adding children later.
     let mut cats = if matches!(asset, ParsedAsset::Cat(_)) {
         if let Some(cats) = Cat::parse_children_with_budget(
@@ -262,6 +272,10 @@ pub fn parse_children(
 
     Ok(children)
 }
+
+/// The cost of parsing a child, which can hash its puzzle and a clawback's puzzle (about 20 µs together, where the
+/// default [`max_cost`](crate::ClearSigningLimits::max_cost) is meant to take about 400 ms).
+pub(crate) const CHILD_COST: u64 = 100 * STEP_COST;
 
 /// The bag asset is the asset of the child coin, or [`None`] if the child is an NFT, which can't be a bag.
 fn calculate_transfer_type(

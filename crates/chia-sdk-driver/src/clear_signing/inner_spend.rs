@@ -220,6 +220,16 @@ pub fn parse_inner_spend(
                             solution.solution,
                         )?;
 
+                    // This is checked before parsing the inner spend, rather than after, so that clawbacks nested
+                    // many times over can't recurse once per level and overflow the stack.
+                    if let Some(RevealedP2Puzzle::Clawback(_)) = reveals.p2_puzzle(
+                        augmented_condition_puzzle
+                            .inner_puzzle
+                            .curried_puzzle_hash(),
+                    ) {
+                        return Err(DriverError::NestedClawback);
+                    }
+
                     let inner_spend = parse_inner_spend(
                         reveals,
                         allocator,
