@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::Result;
 use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend, Program};
 use chia_puzzle_types::{
@@ -23,11 +25,12 @@ use clvm_utils::ToTreeHash;
 use clvmr::{NodePtr, reduction::Reduction};
 
 use crate::{
-    Action, BulletinLayer, CLEAR_SIGNING_DEFAULT_MAX_COST, CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES,
-    CLEAR_SIGNING_DEFAULT_MAX_REVEALS, ClearSigningLimits, DriverError, HashedPtr, Id, Layer,
-    MetadataUpdate, NftInfo, ParsedAsset, Puzzle, RevealedControlledVault, Reveals, STEP_COST,
-    Spend, SpendContext, TestP2Puzzle, TestVault, UriKind, VAULT_AMOUNT, VaultTransaction,
-    parse_children, parse_spend, parse_vault_transaction,
+    Action, BagAsset, BagFormat, BagPayment, BulletinLayer, CLEAR_SIGNING_DEFAULT_MAX_COST,
+    CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES, CLEAR_SIGNING_DEFAULT_MAX_REVEALS, ClawbackV2,
+    ClearSigningLimits, DriverError, HashedPtr, Id, Layer, NftInfo, ParsedAsset, Puzzle,
+    RevealedControlledVault, Reveals, STEP_COST, SecureTheBag, Spend, SpendContext, TestP2Puzzle,
+    TestVault, TransferType, VAULT_AMOUNT, VaultTransaction, parse_children, parse_spend,
+    parse_vault_transaction,
 };
 
 /// A program that loops `iterations` times before returning nil, or raising an error if `raise` is set, so that it
@@ -102,6 +105,18 @@ fn parse_with_conditions(
     extra_coin_spends: &[CoinSpend],
     limits: ClearSigningLimits,
 ) -> Result<Result<VaultTransaction, DriverError>> {
+    parse_with_reveals(ctx, vault, conditions, extra_coin_spends, limits, |_| {})
+}
+
+/// Like [`parse_with_conditions`], and calls `reveal` to reveal anything else before parsing.
+fn parse_with_reveals(
+    ctx: &mut SpendContext,
+    vault: &TestVault,
+    conditions: Conditions,
+    extra_coin_spends: &[CoinSpend],
+    limits: ClearSigningLimits,
+    reveal: impl FnOnce(&mut Reveals),
+) -> Result<Result<VaultTransaction, DriverError>> {
     let coin = linked_coin(vault);
 
     let delegated_spend = ctx.delegated_spend(conditions)?;
@@ -126,7 +141,8 @@ fn parse_with_conditions(
             .create_coin(vault.info.custody_hash.into(), 1, Memos::None),
     )?;
 
-    let reveals = Reveals::from_coin_spends_with_limits(ctx, &coin_spends, limits)?;
+    let mut reveals = Reveals::from_coin_spends_with_limits(ctx, &coin_spends, limits)?;
+    reveal(&mut reveals);
 
     Ok(parse_vault_transaction(
         reveals,
@@ -141,6 +157,25 @@ fn limits_with_cost(max_cost: u64) -> ClearSigningLimits {
         max_cost,
         ..Default::default()
     }
+}
+
+/// The smallest `max_cost` that the transaction parses with, which is how much of the budget parsing it uses.
+fn cost_to_parse(
+    mut parse: impl FnMut(ClearSigningLimits) -> Result<Result<VaultTransaction, DriverError>>,
+) -> Result<u64> {
+    let (mut low, mut high) = (1, CLEAR_SIGNING_DEFAULT_MAX_COST);
+    parse(limits_with_cost(high))??;
+
+    while low < high {
+        let mid = low + (high - low) / 2;
+        match parse(limits_with_cost(mid))? {
+            Ok(_) => high = mid,
+            Err(DriverError::CostBudgetExceeded) => low = mid + 1,
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    Ok(low)
 }
 
 #[test]
@@ -596,6 +631,14 @@ fn test_nft_child_draws_from_budget() -> Result<()> {
 
     let alice = TestVault::mint(&mut sim, &mut ctx, 2)?;
 
+    // A metadata updater that burns a known cost, then keeps the metadata and itself as the updater.
+    let burn = burner(2_000, false);
+    let updater = assemble(
+        &mut ctx,
+        &format!("(a (i {burn} (q . (x)) (q . (c (c 2 (c 5 ())) (q . (()))))) 1)"),
+    )?;
+    let updater_hash = ctx.tree_hash(updater);
+
     // Mints an NFT and spends its eve coin in the same transaction, and returns the coin spends and the eve coin.
     let mut mint =
         |ctx: &mut SpendContext, updates: Vec<Spend>| -> Result<(Vec<CoinSpend>, Bytes32)> {
@@ -604,13 +647,7 @@ fn test_nft_child_draws_from_budget() -> Result<()> {
                 &mut sim,
                 ctx,
                 &[
-                    Action::mint_nft(
-                        metadata,
-                        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
-                        alice.p2_puzzle_hash,
-                        300,
-                        1,
-                    ),
+                    Action::mint_nft(metadata, updater_hash.into(), alice.p2_puzzle_hash, 300, 1),
                     Action::update_nft(Id::New(0), updates, None),
                 ],
             )?;
@@ -628,21 +665,18 @@ fn test_nft_child_draws_from_budget() -> Result<()> {
             Ok((coin_spends, eve))
         };
 
-    // Spending the NFT without updating its metadata only runs its p2 spend.
+    // Spending the NFT without updating its metadata only runs its p2 spend, which is charged.
     let (coin_spends, eve) = mint(&mut ctx, vec![])?;
     let mut reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
     let plain_cost = children_cost(&mut ctx, &mut reveals, eve)?;
     assert!(plain_cost > STEP_COST);
 
-    // Updating its metadata also runs the metadata updater, which is charged too.
-    let update = MetadataUpdate {
-        kind: UriKind::Data,
-        uri: "https://example.com".to_string(),
-    }
-    .spend(&mut ctx)?;
+    // Updating its metadata also runs the metadata updater, which is charged on top of that.
+    let update = Spend::new(updater, NodePtr::NIL);
     let (coin_spends, eve) = mint(&mut ctx, vec![update])?;
     let mut reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
-    assert!(children_cost(&mut ctx, &mut reveals, eve)? > plain_cost);
+    let update_cost = children_cost(&mut ctx, &mut reveals, eve)?;
+    assert!(update_cost - plain_cost > junk_cost(&burn)?);
 
     let mut reveals =
         Reveals::from_coin_spends_with_limits(&mut ctx, &coin_spends, limits_with_cost(1))?;
@@ -837,6 +871,149 @@ fn test_requested_nft_payment_matching_is_charged() -> Result<()> {
         limits_with_cost(matching * 2),
     )??;
     assert_eq!(tx.spends.len(), 1);
+
+    Ok(())
+}
+
+#[test]
+fn test_bag_children_are_charged() -> Result<()> {
+    const PAYMENTS: u8 = 50;
+    const CHILDREN: u64 = 20;
+
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+
+    let bag = Arc::new(SecureTheBag::build(
+        BagFormat::legacy(),
+        BagAsset::Xch,
+        (0..PAYMENTS).map(|index| BagPayment::new(Bytes32::new([index; 32]), 1)),
+    )?);
+
+    // Every child with the bag's root hash gets its own copy of the bag's payments.
+    let mut conditions = Conditions::new();
+    for _ in 0..CHILDREN {
+        conditions = conditions.create_coin(bag.root_hash(), bag.total_amount(), Memos::None);
+    }
+
+    let parse = |ctx: &mut SpendContext, limits, revealed: bool| {
+        let bag = bag.clone();
+        parse_with_reveals(ctx, &alice, conditions.clone(), &[], limits, |reveals| {
+            if revealed {
+                reveals.reveal_bag(bag);
+            }
+        })
+    };
+
+    let tx = parse(&mut ctx, ClearSigningLimits::default(), true)??;
+    assert_eq!(tx.spends[0].children.len(), usize::try_from(CHILDREN)?);
+    assert!(matches!(
+        tx.spends[0].children[0].transfer_type,
+        TransferType::SecureTheBag(_)
+    ));
+
+    let unrevealed = cost_to_parse(|limits| parse(&mut ctx, limits, false))?;
+    let revealed = cost_to_parse(|limits| parse(&mut ctx, limits, true))?;
+    assert!(revealed - unrevealed >= CHILDREN * u64::from(PAYMENTS) * STEP_COST);
+
+    Ok(())
+}
+
+#[test]
+fn test_push_through_scans_are_charged() -> Result<()> {
+    const UNRELATED: u8 = 200;
+
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+
+    // A chain of push-throughs, each of which creates a coin that asserts the next push-through. The vault asserts the
+    // first push-through and every coin they create, so the traversal finds one push-through per round.
+    let chain = |ctx: &mut SpendContext,
+                 links: u8|
+     -> Result<(Conditions, Vec<CoinSpend>, Vec<ClawbackV2>)> {
+        let mut conditions = Conditions::new().assert_seconds_absolute(1000);
+        let mut coin_spends = Vec::new();
+        let mut clawbacks = Vec::new();
+        let mut next: Option<Bytes32> = None;
+
+        for index in (0..links).rev() {
+            let child_conditions = match next {
+                Some(next) => Conditions::new().assert_concurrent_spend(next),
+                None => Conditions::new(),
+            };
+            let child_puzzle = ctx.alloc(&clvm_quote!(child_conditions))?;
+            let child_puzzle_hash: Bytes32 = ctx.tree_hash(child_puzzle).into();
+
+            let clawback = ClawbackV2::new(Bytes32::new([1; 32]), child_puzzle_hash, 1, 1, false);
+            let coin = Coin::new(
+                Bytes32::new([255 - index; 32]),
+                clawback.tree_hash().into(),
+                1,
+            );
+            clawback.push_through_coin_spend(ctx, coin)?;
+
+            let child = Coin::new(coin.coin_id(), child_puzzle_hash, 1);
+            coin_spends.extend(ctx.take());
+            coin_spends.push(CoinSpend::new(
+                child,
+                ctx.serialize(&child_puzzle)?,
+                Program::default(),
+            ));
+
+            conditions = conditions.assert_concurrent_spend(child.coin_id());
+            clawbacks.push(clawback);
+            next = Some(coin.coin_id());
+        }
+
+        conditions = conditions.assert_concurrent_spend(next.expect("the chain isn't empty"));
+        Ok((conditions, coin_spends, clawbacks))
+    };
+
+    let unrelated = (1..=UNRELATED)
+        .map(|index| valid_coin_spend(&mut ctx, index))
+        .collect::<Result<Vec<_>>>()?;
+
+    let cost = |ctx: &mut SpendContext, links: u8, unrelated: &[CoinSpend]| -> Result<u64> {
+        let (conditions, mut coin_spends, clawbacks) = chain(ctx, links)?;
+        coin_spends.extend_from_slice(unrelated);
+
+        let tx = parse_with_reveals(
+            ctx,
+            &alice,
+            conditions.clone(),
+            &coin_spends,
+            ClearSigningLimits::default(),
+            |reveals| {
+                for clawback in clawbacks.clone() {
+                    reveals.reveal_clawback(clawback);
+                }
+            },
+        )??;
+        assert_eq!(tx.spends.len(), 1 + 2 * usize::from(links));
+
+        cost_to_parse(|limits| {
+            parse_with_reveals(
+                ctx,
+                &alice,
+                conditions.clone(),
+                &coin_spends,
+                limits,
+                |reveals| {
+                    for clawback in clawbacks.clone() {
+                        reveals.reveal_clawback(clawback);
+                    }
+                },
+            )
+        })
+    };
+
+    // Each round scans every revealed coin spend, so the cost of the unrelated reveals grows with the chain.
+    let short = cost(&mut ctx, 1, &unrelated)? - cost(&mut ctx, 1, &[])?;
+    let long = cost(&mut ctx, 10, &unrelated)? - cost(&mut ctx, 10, &[])?;
+    assert!(long - short >= 9 * u64::from(UNRELATED) * STEP_COST);
 
     Ok(())
 }

@@ -29,7 +29,7 @@ pub(crate) const TREE_ATOM_BYTE_COST: u64 = 2;
 /// A puzzle that fails uses up the rest of the budget, since its cost isn't known. Errors after that are
 /// [`DriverError::FailedPuzzleUsedUpCostBudget`] rather than [`DriverError::CostBudgetExceeded`], so that raising the
 /// budget isn't suggested as the fix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct CostBudget {
     remaining: Option<u64>,
     used_up_by_failure: bool,

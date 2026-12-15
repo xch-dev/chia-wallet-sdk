@@ -8,7 +8,8 @@ use chia_sdk_types::{Condition, conditions::CreateCoin};
 use crate::PartialOfferInfo;
 use crate::{
     BURN_PUZZLE_HASH, BagAsset, BagFormat, BagPayment, Cat, DriverError, Nft, ParsedAsset,
-    ParsedMemos, RevealedCoinSpend, RevealedP2Puzzle, Reveals, SpendContext, parse_memos,
+    ParsedMemos, RevealedCoinSpend, RevealedP2Puzzle, Reveals, STEP_COST, SpendContext,
+    parse_memos,
 };
 
 /// A coin created by a verified spend.
@@ -264,7 +265,7 @@ pub fn parse_children(
 
 /// The bag asset is the asset of the child coin, or [`None`] if the child is an NFT, which can't be a bag.
 fn calculate_transfer_type(
-    reveals: &Reveals,
+    reveals: &mut Reveals,
     memos: &ParsedMemos,
     bag_asset: Option<BagAsset>,
     input_amount: u64,
@@ -281,6 +282,18 @@ fn calculate_transfer_type(
     // and that amount to the payments. As with any revocable CAT, the issuer can still revoke the root or its nodes
     // before then. If the amount is less, the root can't be spent. If it's more, the rest is lost to fees, which isn't
     // something we want to show as a bag.
+    let bag_payments = bag_asset
+        .and_then(|bag_asset| reveals.bag(memos.p2_puzzle_hash, bag_asset))
+        .filter(|bag| bag.total_amount() == input_amount)
+        .map(|bag| bag.payments().len());
+
+    // Every child with the root hash gets its own copy of the bag's payments, so the copies are charged.
+    if let Some(bag_payments) = bag_payments {
+        reveals
+            .budget_mut()
+            .charge(STEP_COST.saturating_mul(bag_payments as u64))?;
+    }
+
     if let Some(bag_asset) = bag_asset
         && let Some(bag) = reveals.bag(memos.p2_puzzle_hash, bag_asset)
         && bag.total_amount() == input_amount
