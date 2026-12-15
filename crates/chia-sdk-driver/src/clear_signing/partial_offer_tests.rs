@@ -4,17 +4,17 @@ use anyhow::Result;
 use chia_protocol::{Bytes32, Coin, CoinSpend, SpendBundle};
 use chia_puzzle_types::Memos;
 use chia_sdk_test::Simulator;
-use chia_sdk_types::{Conditions, puzzles::P2OneOfManySolution};
+use chia_sdk_types::Conditions;
 use clvm_traits::clvm_quote;
 use clvm_utils::ToTreeHash;
 use rstest::rstest;
 
 use super::tests::{AssetKind, IssuedAsset, asset_flow, issue_asset};
 use crate::{
-    ClawbackV2, ClearSigningAsset, CustodyInfo, Deltas, DriverError, Id, Layer, P2OneOfManyLayer,
-    PartialOffer, PartialOfferAsset, PartialOfferBundle, PartialOfferInfo, RevealedCoinSpend,
-    Reveals, Spend, SpendContext, Spends, TestP2Puzzle, TestVault, TransferType, VaultTransaction,
-    parse_spend, parse_vault_transaction,
+    ClawbackV2, ClearSigningAsset, CustodyInfo, Deltas, DriverError, Id, Layer,
+    P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, PartialOffer, PartialOfferAsset,
+    PartialOfferBundle, PartialOfferInfo, RevealedCoinSpend, Reveals, Spend, SpendContext, Spends,
+    TestP2Puzzle, TestVault, TransferType, VaultTransaction, parse_spend, parse_vault_transaction,
 };
 
 fn nz(value: u64) -> NonZeroU64 {
@@ -492,6 +492,52 @@ fn test_clear_signing_cancel_partial_offer(#[case] offered: AssetKind) -> Result
     Ok(())
 }
 
+/// After a partial fill, the remainder is a partial offer coin with the same terms, which the maker cancels the same
+/// way.
+#[rstest]
+#[case::xch(AssetKind::Xch)]
+#[case::cat(AssetKind::Cat)]
+#[case::revocable_cat(AssetKind::RevocableCat)]
+fn test_clear_signing_cancel_partial_offer_remainder(#[case] offered: AssetKind) -> Result<()> {
+    let requested = if offered == AssetKind::Xch {
+        AssetKind::Cat
+    } else {
+        AssetKind::Xch
+    };
+    let (mut setup, ..) = setup(offered, requested)?;
+    let info = setup.info;
+
+    let (_, spend_bundle, offered_amount, _) = take(&mut setup, 100, false, |cs| cs)?;
+    setup.sim.new_transaction(spend_bundle)?;
+    let remainder = setup.partial_offer.child(100).unwrap();
+    assert_eq!(remainder.coin.amount, OFFERED - offered_amount);
+    setup.partial_offer = remainder;
+
+    let (tx, spend_bundle, _) = claw_back(&mut setup, |coin_spends| coin_spends, true)?;
+    let tx = tx?;
+    setup.sim.new_transaction(spend_bundle)?;
+
+    let spend = tx
+        .spends
+        .iter()
+        .find(|spend| spend.asset.coin() == remainder.coin)
+        .unwrap();
+    assert_eq!(spend.partial_offer, Some(info));
+    assert_eq!(spend.children.len(), 1);
+    assert_eq!(spend.children[0].transfer_type, TransferType::Sent);
+    assert_eq!(
+        spend.children[0].memos.p2_puzzle_hash,
+        setup.alice.p2_puzzle_hash
+    );
+
+    let flow = asset_flow(&tx.asset_flows, clear_signing_asset(info.offered_asset)).unwrap();
+    assert_eq!(flow.input_amount, u128::from(remainder.coin.amount));
+    assert_eq!(flow.output_amount, u128::from(remainder.coin.amount));
+    assert_eq!(flow.unaccounted_amount, 0);
+
+    Ok(())
+}
+
 /// The vault's message to a partial offer coin can't be received by its fill path, so revealing a fill instead of the
 /// clawback is rejected rather than shown as the vault's spend.
 #[test]
@@ -635,6 +681,55 @@ fn test_clear_signing_partial_offer_maker_path_without_message() -> Result<()> {
     Ok(())
 }
 
+/// A maker path that is a revealed `P2ConditionsOrSingleton`, spent with its singleton path, receives the vault's
+/// message, so the cancel is parsed with its custody.
+#[test]
+fn test_clear_signing_partial_offer_p2_conditions_or_singleton_maker() -> Result<()> {
+    let mut ctx = SpendContext::new();
+
+    let launcher_id = Bytes32::new([1; 32]);
+    let p2 = P2ConditionsOrSingleton::from_quoted_conditions_hash(
+        launcher_id,
+        0,
+        Bytes32::new([2; 32]),
+        P2ConditionsOrSingletonVersion::FixedPuzzleMember,
+    );
+    let info = terms(
+        PartialOfferAsset::Xch,
+        PartialOfferAsset::Xch,
+        p2.tree_hash().into(),
+    );
+    let coin = Coin::new(Bytes32::new([3; 32]), info.puzzle_hash(), OFFERED);
+
+    let mut reveals = Reveals::default();
+    reveals.reveal_partial_offer(info);
+    reveals.reveal_p2_conditions_or_singleton(p2);
+
+    let conditions = Conditions::new().create_coin(Bytes32::new([4; 32]), OFFERED, Memos::None);
+    let delegated_spend = ctx.delegated_spend(conditions)?;
+    let maker_spend = p2.p2_singleton_spend(&mut ctx, Bytes32::new([5; 32]), 1, delegated_spend)?;
+    let spend = PartialOffer::new(coin, None, info).claw_back_spend(&mut ctx, maker_spend)?;
+
+    let puzzle = crate::Puzzle::parse(&ctx, spend.puzzle);
+    let parsed = parse_spend(
+        &mut reveals,
+        &mut ctx,
+        &RevealedCoinSpend {
+            coin,
+            puzzle,
+            solution: spend.solution,
+        },
+    )?;
+    let Some(CustodyInfo::P2ConditionsOrSingleton(custody)) = parsed.custody else {
+        panic!("expected the maker's custody, got {:?}", parsed.custody);
+    };
+    assert_eq!(custody.launcher_id, launcher_id);
+    assert_eq!(custody.p2_puzzle_hash, p2.tree_hash().into());
+    assert_eq!(parsed.partial_offer, Some(info));
+
+    Ok(())
+}
+
 /// A clawback inside a partial offer's maker path isn't supported.
 #[test]
 fn test_clear_signing_nested_partial_offer() -> Result<()> {
@@ -652,17 +747,10 @@ fn test_clear_signing_nested_partial_offer() -> Result<()> {
     reveals.reveal_partial_offer(info);
     reveals.reveal_clawback(clawback);
 
-    // The proof is for the maker path, but the puzzle doesn't matter, since nesting is checked first.
-    let merkle_tree = info.merkle_tree();
+    // The inner solution doesn't matter, since nesting is checked before the maker's puzzle is parsed.
     let clawback_puzzle = clawback.into_1_of_n().construct_puzzle(&mut ctx)?;
-    let spend = P2OneOfManyLayer::new(merkle_tree.root()).construct_spend(
-        &mut ctx,
-        P2OneOfManySolution::new(
-            merkle_tree.proof(info.maker_puzzle_hash).unwrap(),
-            clawback_puzzle,
-            clvmr::NodePtr::NIL,
-        ),
-    )?;
+    let spend = PartialOffer::new(coin, None, info)
+        .claw_back_spend(&mut ctx, Spend::new(clawback_puzzle, clvmr::NodePtr::NIL))?;
 
     let puzzle = crate::Puzzle::parse(&ctx, spend.puzzle);
     let parsed = parse_spend(

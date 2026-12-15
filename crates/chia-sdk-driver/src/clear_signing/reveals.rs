@@ -301,14 +301,15 @@ impl Reveals {
 
     /// Reveals the terms of a partial offer, so that a coin with its p2 puzzle hash can be recognized as one.
     ///
-    /// The p2 puzzle hash commits to every term, so the terms are only used for coins whose p2 puzzle hash they produce.
-    /// A coin with the p2 puzzle hash must also have the full puzzle hash that the terms produce for the offered asset
-    /// (including its CAT and revocation layers), or parsing the transaction returns
+    /// The p2 puzzle hash commits to every term, so the terms are only used for coins whose p2 puzzle hash they
+    /// produce. A coin with the p2 puzzle hash must also have the full puzzle hash that the terms produce for the
+    /// offered asset (including its CAT and revocation layers), or parsing the transaction returns
     /// [`DriverError::WrongPartialOfferPuzzleHash`] when the coin is linked to the vault.
     ///
     /// Once revealed, a coin that a verified spend creates with the p2 puzzle hash is reported as
     /// [`TransferType::PartialOffer`](crate::TransferType::PartialOffer), and a spend of a partial offer coin with its
-    /// maker path is parsed as the maker's custody (see [`VerifiedSpend::partial_offer`](crate::VerifiedSpend::partial_offer)).
+    /// maker path is parsed as the maker's custody (see
+    /// [`VerifiedSpend::partial_offer`](crate::VerifiedSpend::partial_offer)).
     #[cfg(feature = "chip-0052")]
     pub fn reveal_partial_offer(&mut self, info: PartialOfferInfo) {
         self.p2_puzzles.insert(

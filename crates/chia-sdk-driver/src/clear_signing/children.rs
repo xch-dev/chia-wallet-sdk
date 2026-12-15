@@ -287,8 +287,6 @@ fn calculate_transfer_type(
         TransferType::Burned
     } else if memos.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into() {
         TransferType::Offered
-    } else if let Some(partial_offer) = partial_offer_transfer(reveals, memos) {
-        partial_offer
     } else if let Some(RevealedP2Puzzle::P2ConditionsOrSingleton { p2: reveal, .. }) =
         reveals.p2_puzzle(memos.p2_puzzle_hash.into())
         && let Some(fixed_conditions) = &memos.fixed_conditions
@@ -310,6 +308,8 @@ fn calculate_transfer_type(
             // The fee can be paid by other coins in the bundle, so it may exceed the input amount.
             settlement_amount: input_amount.saturating_sub(reserved_fee),
         })
+    } else if let Some(partial_offer) = partial_offer_transfer(reveals, memos) {
+        partial_offer
     } else {
         TransferType::Sent
     })
@@ -319,10 +319,12 @@ fn calculate_transfer_type(
 /// transaction's verified spends are known.
 #[cfg(feature = "chip-0052")]
 fn partial_offer_transfer(reveals: &Reveals, memos: &ParsedMemos) -> Option<TransferType> {
-    match reveals.p2_puzzle(memos.p2_puzzle_hash.into()) {
-        Some(RevealedP2Puzzle::PartialOffer(info)) => Some(TransferType::PartialOffer(*info)),
-        _ => None,
-    }
+    let Some(RevealedP2Puzzle::PartialOffer(info)) = reveals.p2_puzzle(memos.p2_puzzle_hash.into())
+    else {
+        return None;
+    };
+
+    Some(TransferType::PartialOffer(*info))
 }
 
 #[cfg(not(feature = "chip-0052"))]

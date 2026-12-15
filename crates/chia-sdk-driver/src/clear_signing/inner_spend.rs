@@ -158,9 +158,10 @@ type P2SingletonLayers = IndexWrapperLayer<usize, DelegatedPuzzleFeederLayer<Sin
 /// [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) puzzles (and partial offers, with the `chip-0052`
 /// feature) are only recognized if they've been revealed in the [`Reveals`], and the custody inside a clawback is
 /// parsed as well (returning [`DriverError::NestedClawback`] for a clawback inside another). So is the custody of a
-/// partial offer's maker path, if it receives a message from the vault, while its fill path has no custody. Any other puzzle that is a quoted list of
-/// conditions is [`CustodyInfo::DelegatedConditions`] (or [`DriverError::InvalidDelegatedSpendFormat`] if its
-/// conditions can't be clear signed), and anything else has no custody.
+/// partial offer's maker path, if it receives a message from the vault, while its fill path has no custody. Any other
+/// puzzle that is a quoted list of conditions is [`CustodyInfo::DelegatedConditions`] (or
+/// [`DriverError::InvalidDelegatedSpendFormat`] if its conditions can't be clear signed), and anything else has no
+/// custody.
 pub fn parse_inner_spend(
     reveals: &Reveals,
     allocator: &Allocator,

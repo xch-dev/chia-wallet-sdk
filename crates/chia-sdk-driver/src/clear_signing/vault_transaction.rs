@@ -372,11 +372,11 @@ pub fn parse_vault_transaction(
 /// never.
 ///
 /// *Partial offers* (with the `chip-0052` feature). A coin sent to the p2 puzzle hash of a partial offer revealed with
-/// [`Reveals::reveal_partial_offer`] is shown as [`TransferType::PartialOffer`], with the terms that its puzzle hash
-/// commits to. Its full puzzle hash must be the one the terms produce for the offered asset, and its maker must be one of
-/// the vault's known [`p2_puzzle_hashes`](VaultTransaction::p2_puzzle_hashes). A spend of a revealed partial offer coin
-/// with the maker path (cancelling it) is parsed as the maker's custody, and reported with
-/// [`VerifiedSpend::partial_offer`]. Its fill path outputs fixed conditions that never receive a message, so the vault's
+/// `Reveals::reveal_partial_offer` is shown as `TransferType::PartialOffer`, with the terms that its puzzle hash
+/// commits to. Its full puzzle hash must be the one the terms produce for the offered asset, and its maker must be one
+/// of the vault's known [`p2_puzzle_hashes`](VaultTransaction::p2_puzzle_hashes). A spend of a revealed partial offer
+/// coin with the maker path (cancelling it) is parsed as the maker's custody, and reported with
+/// `VerifiedSpend::partial_offer`. Its fill path outputs fixed conditions that never receive a message, so the vault's
 /// message can only be received by the maker path, and the spend is trusted like the maker's custody on its own. The
 /// fill path is never verified, since anyone can spend it, so a vault that takes a partial offer only relies on the
 /// payments it asserts, like with any other offer.

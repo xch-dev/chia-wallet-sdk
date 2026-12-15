@@ -8,7 +8,7 @@
 //! - The vault's own output ([`VaultOutput`]) and [`DropCoin`]s.
 //! - The [`VerifiedSpend`]s that the vault authorizes with messages, and the coins they create ([`ParsedChild`]),
 //!   including the payments of revealed Secure the Bag roots ([`SecureTheBagInfo`]) and, with the `chip-0052` feature,
-//!   revealed partial offers ([`TransferType::PartialOffer`]).
+//!   revealed partial offers (`TransferType::PartialOffer`).
 //! - CAT [`Issuance`]s, asserted settlement payments ([`AssertedPayment`]), and future offers ([`LinkedOffer`]).
 //! - The reserved fee, and an [`AssetFlow`] per asset that shows how much value is unaccounted for.
 //! - The arbitrary messages that the vault signs, if its delegated spend is a vault message envelope.
