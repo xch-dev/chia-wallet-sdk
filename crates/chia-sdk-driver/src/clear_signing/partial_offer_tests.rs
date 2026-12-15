@@ -682,16 +682,23 @@ fn test_clear_signing_partial_offer_maker_path_without_message() -> Result<()> {
 }
 
 /// A maker path that is a revealed `P2ConditionsOrSingleton`, spent with its singleton path, receives the vault's
-/// message, so the cancel is parsed with its custody.
-#[test]
-fn test_clear_signing_partial_offer_p2_conditions_or_singleton_maker() -> Result<()> {
+/// message, so the cancel is parsed with its custody. Whether that custody is bound to the message is decided by the
+/// `P2ConditionsOrSingleton`'s own reveal, as for any other coin, since the partial offer's fill path can't receive it.
+#[rstest]
+fn test_clear_signing_partial_offer_p2_conditions_or_singleton_maker(
+    #[values(false, true)] reveal_fixed_path: bool,
+) -> Result<()> {
     let mut ctx = SpendContext::new();
 
     let launcher_id = Bytes32::new([1; 32]);
+    let conditions_hash = Bytes32::new([2; 32]);
+    let quoted_conditions_hash = clvm_quote!(clvm_utils::TreeHash::from(conditions_hash))
+        .tree_hash()
+        .into();
     let p2 = P2ConditionsOrSingleton::from_quoted_conditions_hash(
         launcher_id,
         0,
-        Bytes32::new([2; 32]),
+        quoted_conditions_hash,
         P2ConditionsOrSingletonVersion::FixedPuzzleMember,
     );
     let info = terms(
@@ -703,7 +710,11 @@ fn test_clear_signing_partial_offer_p2_conditions_or_singleton_maker() -> Result
 
     let mut reveals = Reveals::default();
     reveals.reveal_partial_offer(info);
-    reveals.reveal_p2_conditions_or_singleton(p2);
+    if reveal_fixed_path {
+        reveals.reveal_p2_conditions_or_singleton_fixed_path(p2, conditions_hash)?;
+    } else {
+        reveals.reveal_p2_conditions_or_singleton(p2);
+    }
 
     let conditions = Conditions::new().create_coin(Bytes32::new([4; 32]), OFFERED, Memos::None);
     let delegated_spend = ctx.delegated_spend(conditions)?;
@@ -725,6 +736,7 @@ fn test_clear_signing_partial_offer_p2_conditions_or_singleton_maker() -> Result
     };
     assert_eq!(custody.launcher_id, launcher_id);
     assert_eq!(custody.p2_puzzle_hash, p2.tree_hash().into());
+    assert_eq!(custody.is_message_bound(), reveal_fixed_path);
     assert_eq!(parsed.partial_offer, Some(info));
 
     Ok(())

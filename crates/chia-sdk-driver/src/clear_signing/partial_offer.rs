@@ -72,6 +72,10 @@ pub(super) fn parse_partial_offer_spend(
         solution.solution,
     )?;
 
+    // The fill path can't receive the vault's message, so a maker custody that receives it keeps it. Whether that
+    // custody is bound to the message (see `CustodyInfo::is_message_bound`) is checked later, as for any other coin.
+    // A maker that doesn't receive a message (such as quoted conditions) has no custody, since the fill path could be
+    // spent in its place.
     Ok(InnerSpend {
         clawback: None,
         custody: inner_spend
