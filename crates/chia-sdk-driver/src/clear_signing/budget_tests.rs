@@ -854,23 +854,19 @@ fn test_requested_nft_payment_matching_is_charged() -> Result<()> {
     // 20 owners and 200 payments, matched both for the transaction and for a linked offer, at 500 each.
     let matching = 2 * 20 * 200 * STEP_COST;
 
-    assert!(matches!(
-        parse_with_limits(
-            &mut ctx,
-            &alice,
-            &coin_spends,
-            limits_with_cost(matching / 2)
-        )?,
-        Err(DriverError::CostBudgetExceeded)
-    ));
-
     let tx = parse_with_limits(
         &mut ctx,
         &alice,
         &coin_spends,
-        limits_with_cost(matching * 2),
+        ClearSigningLimits::default(),
     )??;
     assert_eq!(tx.spends.len(), 1);
+
+    // Both passes are charged, so the budget for them alone isn't enough.
+    assert!(matches!(
+        parse_with_limits(&mut ctx, &alice, &coin_spends, limits_with_cost(matching))?,
+        Err(DriverError::CostBudgetExceeded)
+    ));
 
     Ok(())
 }
