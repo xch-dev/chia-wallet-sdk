@@ -161,18 +161,18 @@ impl TradeContext {
         let mut nft_royalties = HashMap::new();
 
         // An NFT is only traded if a spend of it offers it, to the settlement puzzle or a pre-split coin. An NFT child
-        // is created by a spend of the same NFT, so the spends are enough. The children of a spend that isn't bound to
-        // the vault's message may not be created, so they don't offer it.
+        // is created by a spend of the same NFT, so the spends are enough. The NFT child itself must be offered, not
+        // an even (XCH) output of the spend. The children of a spend that isn't bound to the vault's message may not be
+        // created, so they don't offer it.
         for spend in bound_spends(spends) {
-            let offers_it = spend.children.iter().any(|child| {
-                matches!(
-                    child.transfer_type,
-                    TransferType::Offered | TransferType::OfferPreSplit(_)
-                )
-            });
-
             if let ParsedAsset::Nft(nft) = &spend.asset
-                && offers_it
+                && spend.children.iter().any(|child| {
+                    matches!(child.asset, ParsedAsset::Nft(_))
+                        && matches!(
+                            child.transfer_type,
+                            TransferType::Offered | TransferType::OfferPreSplit(_)
+                        )
+                })
             {
                 nft_royalties.insert(
                     nft.info.launcher_id,

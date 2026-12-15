@@ -5063,12 +5063,30 @@ fn test_clear_signing_asserted_nft_payment_with_owner(
     Ok(())
 }
 
+/// Where the vault sends an NFT it spends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NftDestination {
+    /// Somewhere other than an offer, so the NFT isn't traded.
+    Elsewhere,
+    /// The settlement puzzle, so the transaction offers it.
+    Settlement,
+    /// A pre-split coin whose fixed conditions offer it and assert the payments, so the linked offer trades it.
+    PreSplit,
+}
+
 /// An NFT that the vault spends is only part of the trade if the spend offers it (to the settlement puzzle or a
 /// pre-split coin). An NFT that's only sent elsewhere in the same transaction isn't traded, so a payment to its royalty
-/// puzzle hash isn't labelled as its royalty, even though the transaction offers enough to cover it.
+/// puzzle hash isn't labelled as its royalty, even though the transaction offers enough to cover it. Nor is it if the
+/// NFT's spend offers an XCH child (an even output) rather than the NFT.
 #[rstest]
-fn test_clear_signing_royalty_of_nft_not_offered(
-    #[values(false, true)] offered: bool,
+fn test_clear_signing_royalty_of_spent_nft(
+    #[values(
+        NftDestination::Elsewhere,
+        NftDestination::Settlement,
+        NftDestination::PreSplit
+    )]
+    destination: NftDestination,
+    #[values(false, true)] offers_xch_child: bool,
 ) -> Result<()> {
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
@@ -5089,45 +5107,90 @@ fn test_clear_signing_royalty_of_nft_not_offered(
     )?;
     let nft = result.outputs.nfts[0];
 
-    let nft_destination = if offered {
-        SETTLEMENT_PAYMENT_HASH.into()
-    } else {
-        Bytes32::new([6; 32])
+    // A 50% royalty of the 1000 mojo price
+    let royalty_payment = NotarizedPayment::new(
+        nft.info.launcher_id,
+        vec![Payment::new(royalty_puzzle_hash, 500, Memos::None)],
+    );
+    let price_payment = NotarizedPayment::new(
+        Bytes32::new([9; 32]),
+        vec![Payment::new(alice.p2_puzzle_hash, 1000, Memos::None)],
+    );
+    let assertions = Conditions::new()
+        .assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &royalty_payment),
+        ))
+        .assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &price_payment),
+        ));
+
+    let mut p2 = None;
+
+    let (nft_destination, nft_memos, vault_conditions) = match destination {
+        NftDestination::Elsewhere => (Bytes32::new([6; 32]), Memos::None, assertions),
+        NftDestination::Settlement => (SETTLEMENT_PAYMENT_HASH.into(), Memos::None, assertions),
+        NftDestination::PreSplit => {
+            let fixed_conditions =
+                assertions.create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1, Memos::None);
+            let fixed_spend = ctx.delegated_spend(fixed_conditions.clone())?;
+            let pre_split = P2ConditionsOrSingleton::from_quoted_conditions_hash(
+                alice.info.launcher_id,
+                0,
+                ctx.tree_hash(fixed_spend.puzzle).into(),
+                P2ConditionsOrSingletonVersion::FixedPuzzleMember,
+            );
+            p2 = Some(pre_split);
+            let memos = ctx.memos(&clvm_list!(alice.p2_puzzle_hash, &fixed_conditions))?;
+            (pre_split.tree_hash().into(), memos, Conditions::new())
+        }
     };
+
     let actions = [
         Action::send(
             Id::Existing(nft.info.launcher_id),
             nft_destination,
             1,
-            Memos::None,
+            nft_memos,
         ),
         Action::send(Id::Xch, SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None),
     ];
 
     let mut spends = Spends::new(alice.p2_puzzle_hash);
     alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+    let deltas = spends.apply(&mut ctx, &actions)?;
 
-    let royalty_payment = NotarizedPayment::new(
-        nft.info.launcher_id,
-        vec![Payment::new(royalty_puzzle_hash, 500, Memos::None)],
-    );
-    let vault_conditions = Conditions::new().assert_puzzle_announcement(announcement_id(
-        SETTLEMENT_PAYMENT_HASH.into(),
-        tree_hash_notarized_payment(&ctx, &royalty_payment),
-    ));
+    if offers_xch_child {
+        let SpendKind::Conditions(spend) = &mut spends.nfts[&Id::Existing(nft.info.launcher_id)]
+            .lineage
+            .last_mut()
+            .expect("the NFT is spent")
+            .kind
+        else {
+            unreachable!("the NFT is spent with conditions");
+        };
+        spend.add_conditions(Conditions::new().create_coin(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            0,
+            Memos::None,
+        ));
+    }
 
     let result =
-        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
+        alice.partial_applied_spend(&mut sim, &mut ctx, spends, &deltas, vault_conditions)?;
     let coin_spends = [
         result.spend_bundle.coin_spends,
-        vec![requested_payment_spend(
-            &mut ctx,
-            Bytes32::default(),
-            &royalty_payment,
-        )?],
+        vec![
+            requested_payment_spend(&mut ctx, Bytes32::default(), &royalty_payment)?,
+            requested_payment_spend(&mut ctx, Bytes32::default(), &price_payment)?,
+        ],
     ]
     .concat();
-    let reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    if let Some(p2) = p2 {
+        reveals.reveal_p2_conditions_or_singleton(p2);
+    }
     let tx = parse_vault_transaction(
         reveals,
         &mut ctx,
@@ -5139,10 +5202,17 @@ fn test_clear_signing_royalty_of_nft_not_offered(
         &spend.asset,
         ParsedAsset::Nft(spent) if spent.info.launcher_id == nft.info.launcher_id
     )));
-    assert_eq!(tx.external_payments.len(), 1);
+
+    let external_payments = if destination == NftDestination::PreSplit {
+        assert!(tx.external_payments.is_empty());
+        tx.linked_offer.expect("linked offer").external_payments
+    } else {
+        tx.external_payments
+    };
+    assert_eq!(external_payments.len(), 1);
     assert_eq!(
-        tx.external_payments[0].royalty_basis_points,
-        offered.then_some(5000)
+        external_payments[0].royalty_basis_points,
+        (destination != NftDestination::Elsewhere).then_some(5000)
     );
 
     Ok(())
