@@ -4,6 +4,8 @@ use chia_protocol::{Bytes32, Coin};
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use chia_sdk_types::{Condition, conditions::CreateCoin};
 
+#[cfg(feature = "chip-0052")]
+use crate::PartialOfferInfo;
 use crate::{
     BURN_PUZZLE_HASH, BagAsset, BagFormat, BagPayment, Cat, DriverError, Nft, ParsedAsset,
     ParsedMemos, RevealedCoinSpend, RevealedP2Puzzle, Reveals, SpendContext, parse_memos,
@@ -41,6 +43,16 @@ pub enum TransferType {
     /// Since the payments are delayed until someone unrolls the bag, the root is treated as a single output that
     /// leaves the vault, even if some of the payments go back to it.
     SecureTheBag(SecureTheBagInfo),
+    /// Sent to a revealed partial offer (see [`Reveals::reveal_partial_offer`]), which offers the coin's amount of the
+    /// offered asset for the requested asset at the price, in any number of fills. These are the terms that the coin's
+    /// puzzle hash commits to, and the maker is checked to be one of the vault's known p2 puzzle hashes
+    /// ([`VaultTransaction::p2_puzzle_hashes`](crate::VaultTransaction::p2_puzzle_hashes)). The maker receives the
+    /// requested asset, and can claw back whatever hasn't been filled at any time.
+    ///
+    /// The coin's value leaves the vault, since anyone can fill the offer. Filling all of it would pay the maker
+    /// [`PartialOfferInfo::requested_amount`] of the coin's amount, if each fill meets the minimum requested amount.
+    #[cfg(feature = "chip-0052")]
+    PartialOffer(PartialOfferInfo),
 }
 
 /// A coin set aside for a future offer, which can be spent by anyone with its fixed conditions, or by the vault.
@@ -275,6 +287,8 @@ fn calculate_transfer_type(
         TransferType::Burned
     } else if memos.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into() {
         TransferType::Offered
+    } else if let Some(partial_offer) = partial_offer_transfer(reveals, memos) {
+        partial_offer
     } else if let Some(RevealedP2Puzzle::P2ConditionsOrSingleton { p2: reveal, .. }) =
         reveals.p2_puzzle(memos.p2_puzzle_hash.into())
         && let Some(fixed_conditions) = &memos.fixed_conditions
@@ -299,4 +313,19 @@ fn calculate_transfer_type(
     } else {
         TransferType::Sent
     })
+}
+
+/// The transfer type of a coin sent to a revealed partial offer. Its full puzzle hash and maker are checked once the
+/// transaction's verified spends are known.
+#[cfg(feature = "chip-0052")]
+fn partial_offer_transfer(reveals: &Reveals, memos: &ParsedMemos) -> Option<TransferType> {
+    match reveals.p2_puzzle(memos.p2_puzzle_hash.into()) {
+        Some(RevealedP2Puzzle::PartialOffer(info)) => Some(TransferType::PartialOffer(*info)),
+        _ => None,
+    }
+}
+
+#[cfg(not(feature = "chip-0052"))]
+fn partial_offer_transfer(_reveals: &Reveals, _memos: &ParsedMemos) -> Option<TransferType> {
+    None
 }

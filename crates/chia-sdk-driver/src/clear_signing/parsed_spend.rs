@@ -2,6 +2,8 @@ use chia_protocol::Coin;
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use clvmr::Allocator;
 
+#[cfg(feature = "chip-0052")]
+use crate::PartialOfferInfo;
 use crate::{
     Bulletin, Cat, ClawbackInfo, ClawbackPath, CustodyInfo, DriverError, Nft, RevealedCoinSpend,
     Reveals, parse_inner_spend,
@@ -22,6 +24,10 @@ pub struct ParsedSpend {
     pub required_expiration_time: Option<u64>,
     /// Whether the coin is a revocable CAT being spent with its hidden puzzle.
     pub revoked: bool,
+    /// The revealed partial offer that the coin is locked in, if it's spent with the maker path and the maker's
+    /// custody is recognized. See [`Reveals::reveal_partial_offer`].
+    #[cfg(feature = "chip-0052")]
+    pub partial_offer: Option<PartialOfferInfo>,
 }
 
 /// The asset held by a coin, as identified by its outer puzzles.
@@ -89,6 +95,14 @@ pub fn parse_spend(
 
     let inner_spend = parse_inner_spend(reveals, allocator, inner_puzzle, inner_solution)?;
 
+    #[cfg(feature = "chip-0052")]
+    let partial_offer = super::partial_offer::parsed_partial_offer(
+        reveals,
+        spend.coin,
+        inner_puzzle,
+        &inner_spend,
+    )?;
+
     // If we're clawing a coin back, we need to keep track of its expiration time.
     // This will be used to ensure that the clawback won't expire before the rest of
     // the transaction. If it might, the facts of this spend will be disregarded.
@@ -106,5 +120,7 @@ pub fn parse_spend(
         custody: inner_spend.custody,
         required_expiration_time,
         revoked,
+        #[cfg(feature = "chip-0052")]
+        partial_offer,
     })
 }

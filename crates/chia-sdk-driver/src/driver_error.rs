@@ -541,6 +541,21 @@ pub enum DriverError {
     #[error("nested clawbacks are not allowed")]
     NestedClawback,
 
+    /// When clear signing, the maker path of a revealed partial offer is itself a revealed clawback or partial offer,
+    /// which isn't supported.
+    #[error("a partial offer's maker path can't be a clawback or another partial offer")]
+    NestedPartialOffer,
+
+    /// When clear signing, a coin with the p2 puzzle hash of a revealed partial offer doesn't have the full puzzle hash
+    /// that its terms produce for the offered asset, so the terms don't describe the coin.
+    #[error("partial offer terms don't match the coin's puzzle hash")]
+    WrongPartialOfferPuzzleHash,
+
+    /// When clear signing, the vault creates a revealed partial offer whose maker isn't one of the vault's known p2
+    /// puzzle hashes, so the requested asset would be paid to someone else.
+    #[error("partial offer maker isn't one of the vault's p2 puzzle hashes")]
+    WrongPartialOfferMaker,
+
     /// A coin spend has a custody puzzle that clear signing doesn't recognize, but the vault sent
     /// it a message.
     #[error("linked spend has unknown custody puzzle but was sent a message")]

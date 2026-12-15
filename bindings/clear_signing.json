@@ -41,6 +41,11 @@
           "bag": "SecureTheBag"
         }
       },
+      "reveal_partial_offer": {
+        "args": {
+          "info": "PartialOfferInfo"
+        }
+      },
       "reveal_vault_nonce": {
         "args": {
           "nonce": "usize"
@@ -341,7 +346,8 @@
       "clawback": "Option<ClawbackInfo>",
       "custody": "CustodyInfo",
       "children": "Vec<ParsedChild>",
-      "revoked": "bool"
+      "revoked": "bool",
+      "partial_offer": "Option<PartialOfferInfo>"
     }
   },
   "ParsedAsset": {
@@ -455,6 +461,9 @@
       },
       "as_secure_the_bag": {
         "return": "Option<SecureTheBagInfo>"
+      },
+      "as_partial_offer": {
+        "return": "Option<PartialOfferInfo>"
       }
     }
   },

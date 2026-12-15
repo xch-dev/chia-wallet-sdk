@@ -10,6 +10,8 @@ use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 use indexmap::{IndexMap, IndexSet};
 
+#[cfg(feature = "chip-0052")]
+use crate::PartialOfferInfo;
 use crate::{
     AssetInfo, BagAsset, ClawbackV2, DriverError, P2ConditionsOrSingleton,
     P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, SecureTheBag, Spend, VAULT_AMOUNT,
@@ -43,6 +45,9 @@ pub enum RevealedP2Puzzle {
         /// [`Reveals::reveal_p2_conditions_or_singleton_fixed_path`]. Otherwise, only the fixed path's hash is known.
         fixed_path_version: Option<P2ConditionsOrSingletonVersion>,
     },
+    /// The p2 puzzle of a partial offer coin, revealed with [`Reveals::reveal_partial_offer`].
+    #[cfg(feature = "chip-0052")]
+    PartialOffer(PartialOfferInfo),
 }
 
 /// A revealed coin spend, whose puzzle has been checked to match the coin's puzzle hash.
@@ -292,6 +297,24 @@ impl Reveals {
         );
 
         Ok(())
+    }
+
+    /// Reveals the terms of a partial offer, so that a coin with its p2 puzzle hash can be recognized as one.
+    ///
+    /// The p2 puzzle hash commits to every term, so the terms are only used for coins whose p2 puzzle hash they produce.
+    /// A coin with the p2 puzzle hash must also have the full puzzle hash that the terms produce for the offered asset
+    /// (including its CAT and revocation layers), or parsing the transaction returns
+    /// [`DriverError::WrongPartialOfferPuzzleHash`] when the coin is linked to the vault.
+    ///
+    /// Once revealed, a coin that a verified spend creates with the p2 puzzle hash is reported as
+    /// [`TransferType::PartialOffer`](crate::TransferType::PartialOffer), and a spend of a partial offer coin with its
+    /// maker path is parsed as the maker's custody (see [`VerifiedSpend::partial_offer`](crate::VerifiedSpend::partial_offer)).
+    #[cfg(feature = "chip-0052")]
+    pub fn reveal_partial_offer(&mut self, info: PartialOfferInfo) {
+        self.p2_puzzles.insert(
+            info.p2_puzzle_hash().into(),
+            RevealedP2Puzzle::PartialOffer(info),
+        );
     }
 
     /// Reveals a Secure the Bag, so that a coin created with its root hash and total amount is shown as the bag's

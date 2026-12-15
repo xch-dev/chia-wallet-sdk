@@ -11,6 +11,8 @@ use clvm_utils::{ToTreeHash, tree_hash};
 use clvmr::NodePtr;
 use indexmap::{IndexMap, IndexSet};
 
+#[cfg(feature = "chip-0052")]
+use crate::PartialOfferInfo;
 use crate::{
     AssertedNotarizedPayment, AssertedPayment, ClawbackInfo, ClawbackPath, ClawbackV2,
     ClearSigningAsset, ControlledVaultReceiver, ControlledVaultRecovery, CustodyInfo, DriverError,
@@ -247,6 +249,12 @@ pub struct VerifiedSpend {
     /// an `ASSERT_CONCURRENT_SPEND`. So its children are only created if the path that was revealed is the one that's
     /// spent, and nothing its conditions assert or reserve is trusted.
     pub revoked: bool,
+    /// The revealed partial offer that the coin is locked in, if it's spent with the maker path, which cancels the
+    /// offer (or claws back what's left of it). The maker's custody is in [`custody`](Self::custody), and the coin's
+    /// value is returned to wherever its [`children`](Self::children) go. A partial offer's fill path is never
+    /// verified, since anyone can spend it.
+    #[cfg(feature = "chip-0052")]
+    pub partial_offer: Option<PartialOfferInfo>,
 }
 
 /// Options for [`parse_vault_transaction_with_options`].
@@ -363,6 +371,16 @@ pub fn parse_vault_transaction(
 /// receiver path once the clawback has expired and only if the vault sends it a message, and the push-through path
 /// never.
 ///
+/// *Partial offers* (with the `chip-0052` feature). A coin sent to the p2 puzzle hash of a partial offer revealed with
+/// [`Reveals::reveal_partial_offer`] is shown as [`TransferType::PartialOffer`], with the terms that its puzzle hash
+/// commits to. Its full puzzle hash must be the one the terms produce for the offered asset, and its maker must be one of
+/// the vault's known [`p2_puzzle_hashes`](VaultTransaction::p2_puzzle_hashes). A spend of a revealed partial offer coin
+/// with the maker path (cancelling it) is parsed as the maker's custody, and reported with
+/// [`VerifiedSpend::partial_offer`]. Its fill path outputs fixed conditions that never receive a message, so the vault's
+/// message can only be received by the maker path, and the spend is trusted like the maker's custody on its own. The
+/// fill path is never verified, since anyone can spend it, so a vault that takes a partial offer only relies on the
+/// payments it asserts, like with any other offer.
+///
 /// *Settlement payments and offers.* Settlement payments are only reported if their puzzle announcement is asserted
 /// by the vault or a verified spend whose conditions are trusted. Coins set aside for a future offer are rolled up
 /// into a [`LinkedOffer`], and must belong to this vault. An asserted payment of an option contract is an error, since
@@ -422,6 +440,9 @@ pub fn parse_vault_transaction(
 ///   be replaced with another path.
 /// - [`DriverError::RevocableChild`] for a CAT child whose revocation layer differs from its parent's.
 /// - [`DriverError::WrongLinkedOfferLauncherId`] for pre-split offer coins of another vault.
+/// - [`DriverError::WrongPartialOfferPuzzleHash`] or [`DriverError::WrongPartialOfferMaker`] for a revealed partial
+///   offer whose terms don't match the coin, or whose maker isn't the vault, and [`DriverError::NestedPartialOffer`]
+///   for a partial offer whose maker path is a revealed clawback or partial offer.
 /// - [`DriverError::UnsupportedAssertedOptionPayment`] for an asserted payment of an option contract.
 /// - [`DriverError::InvalidVaultAmount`] if a vault isn't recreated with [`VAULT_AMOUNT`].
 /// - [`DriverError::MixedVaultMessageEnvelope`] or [`DriverError::VaultMessageEnvelopeChangesVault`] for a vault
@@ -1078,6 +1099,9 @@ fn parse_vault(
         &p2_puzzle_hash_set,
         reveals.asset_info(),
     );
+    #[cfg(feature = "chip-0052")]
+    super::partial_offer::check_created_partial_offers(&verified_spends, &p2_puzzle_hash_set)?;
+
     let linked_offer = build_linked_offer(
         &reveals,
         ctx,
@@ -1328,6 +1352,8 @@ fn verify_spend(
         custody,
         children,
         revoked: parsed_spend.revoked,
+        #[cfg(feature = "chip-0052")]
+        partial_offer: parsed_spend.partial_offer,
     }))
 }
 

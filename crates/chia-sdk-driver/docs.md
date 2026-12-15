@@ -173,7 +173,8 @@ that can't be verified from the revealed spends is left out.
   coins be controlled by another coin, or by an Ethereum wallet that signs EIP-712 messages.
 - `chip-0052`: Partial offers (CHIP-0052), with `PartialOfferInfo`, `PartialOffer`, and
   `PartialOfferBundle`. With `offer-compression`, they can also be encoded as `partial1...`
-  strings with `encode_partial_offer` and `decode_partial_offer`.
+  strings with `encode_partial_offer` and `decode_partial_offer`. Clear signing recognizes partial
+  offers revealed with `Reveals::reveal_partial_offer`.
 - `pooling`: Plot NFTs for pooling, with the `PlotNft` primitive, `Launcher::mint_plot_nft`, and
   the `SingletonV1Layer`, `PoolMemberLayer`, `PoolWaitingRoomLayer`, and
   `P2SingletonOrDelayedLayer`.

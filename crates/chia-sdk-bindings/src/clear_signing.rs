@@ -10,8 +10,8 @@ use chia_sdk_driver::{
 };
 
 use crate::{
-    AsProgram, Clvm, Nft, NotarizedPayment, Payment, Program, SecureTheBag, Spend, Vault,
-    conditions_to_programs,
+    AsProgram, Clvm, Nft, NotarizedPayment, PartialOfferInfo, Payment, Program, SecureTheBag,
+    Spend, Vault, conditions_to_programs,
 };
 
 type SharedContext = Arc<Mutex<SpendContext>>;
@@ -76,6 +76,14 @@ impl Reveals {
 
     pub fn reveal_bag(&self, bag: SecureTheBag) -> Result<()> {
         self.inner.lock().unwrap().reveal_bag(bag.0);
+        Ok(())
+    }
+
+    pub fn reveal_partial_offer(&self, info: PartialOfferInfo) -> Result<()> {
+        self.inner
+            .lock()
+            .unwrap()
+            .reveal_partial_offer(info.try_into()?);
         Ok(())
     }
 
@@ -390,6 +398,7 @@ pub struct VerifiedSpend {
     pub custody: CustodyInfo,
     pub children: Vec<ParsedChild>,
     pub revoked: bool,
+    pub partial_offer: Option<PartialOfferInfo>,
 }
 
 impl VerifiedSpend {
@@ -408,6 +417,7 @@ impl VerifiedSpend {
                 .map(|child| ParsedChild::from_sdk(ctx, clvm, child))
                 .collect::<Result<_>>()?,
             revoked: value.revoked,
+            partial_offer: value.partial_offer.map(Into::into),
         })
     }
 }
@@ -625,6 +635,7 @@ pub enum TransferType {
     Offered,
     OfferPreSplit(OfferPreSplitInfo),
     SecureTheBag(SecureTheBagInfo),
+    PartialOffer(PartialOfferInfo),
 }
 
 impl TransferType {
@@ -656,6 +667,7 @@ impl TransferType {
                     })
                     .collect::<Result<_>>()?,
             }),
+            sdk::TransferType::PartialOffer(info) => Self::PartialOffer(info.into()),
         })
     }
 
@@ -681,6 +693,13 @@ impl TransferType {
     pub fn as_secure_the_bag(&self) -> Result<Option<SecureTheBagInfo>> {
         Ok(match self {
             Self::SecureTheBag(info) => Some(info.clone()),
+            _ => None,
+        })
+    }
+
+    pub fn as_partial_offer(&self) -> Result<Option<PartialOfferInfo>> {
+        Ok(match self {
+            Self::PartialOffer(info) => Some(*info),
             _ => None,
         })
     }

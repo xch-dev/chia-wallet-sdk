@@ -3963,6 +3963,7 @@ export declare class Reveals {
   revealP2ConditionsOrSingleton(p2: P2ConditionsOrSingleton): void
   revealP2ConditionsOrSingletonFixedPath(p2: P2ConditionsOrSingleton, conditionsHash: Uint8Array): void
   revealBag(bag: SecureTheBag): void
+  revealPartialOffer(info: PartialOfferInfo): void
   revealVaultNonce(nonce: bigint): void
   revealSigningVault(custodyHash: Uint8Array, coin?: Coin | undefined | null): void
   revealControlledVault(coin: Coin, launcherId: Uint8Array, custodyHash: Uint8Array, delegatedSpend: Spend, recovery?: ControlledVaultRecovery | undefined | null): void
@@ -4984,6 +4985,7 @@ export declare class TransferType {
   isOffered(): boolean
   asOfferPreSplit(): OfferPreSplitInfo | null
   asSecureTheBag(): SecureTheBagInfo | null
+  asPartialOffer(): PartialOfferInfo | null
 }
 
 export declare class UpdateDatastoreMerkleRoot {
@@ -5148,7 +5150,7 @@ export type VDFProof = VdfProof
 
 export declare class VerifiedSpend {
   clone(): VerifiedSpend
-  constructor(asset: ParsedAsset, clawback: ClawbackInfo | undefined | null, custody: CustodyInfo, children: Array<ParsedChild>, revoked: boolean)
+  constructor(asset: ParsedAsset, clawback: ClawbackInfo | undefined | null, custody: CustodyInfo, children: Array<ParsedChild>, revoked: boolean, partialOffer?: PartialOfferInfo | undefined | null)
   get asset(): ParsedAsset
   set asset(value: ParsedAsset)
   get clawback(): ClawbackInfo | null
@@ -5159,6 +5161,8 @@ export declare class VerifiedSpend {
   set children(value: Array<ParsedChild>)
   get revoked(): boolean
   set revoked(value: boolean)
+  get partialOffer(): PartialOfferInfo | null
+  set partialOffer(value: PartialOfferInfo | undefined | null)
 }
 
 export declare class WrapperMemo {

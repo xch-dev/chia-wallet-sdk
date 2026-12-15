@@ -38,19 +38,19 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AssetKind {
+pub(super) enum AssetKind {
     Xch,
     Cat,
     RevocableCat,
 }
 
-struct IssuedAsset {
-    id: Id,
-    asset_id: Option<Bytes32>,
-    hidden_puzzle_hash: Option<Bytes32>,
+pub(super) struct IssuedAsset {
+    pub(super) id: Id,
+    pub(super) asset_id: Option<Bytes32>,
+    pub(super) hidden_puzzle_hash: Option<Bytes32>,
 }
 
-fn issue_asset(
+pub(super) fn issue_asset(
     sim: &mut Simulator,
     ctx: &mut SpendContext,
     alice: &TestVault,
@@ -144,7 +144,7 @@ fn unwrap_nft(asset: &ParsedAsset) -> &Nft {
     nft
 }
 
-fn asset_flow(flows: &[AssetFlow], asset: ClearSigningAsset) -> Option<&AssetFlow> {
+pub(super) fn asset_flow(flows: &[AssetFlow], asset: ClearSigningAsset) -> Option<&AssetFlow> {
     flows.iter().find(|flow| flow.asset == asset)
 }
 
