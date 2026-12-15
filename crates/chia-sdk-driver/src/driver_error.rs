@@ -362,8 +362,9 @@ pub enum DriverError {
     #[error("error when decoding address: {0}")]
     Decode(#[from] chia_sdk_utils::Bech32Error),
 
-    /// A requested payment in an offer isn't XCH, a CAT, an NFT, or an option contract with the
-    /// settlement payments puzzle as its p2 puzzle.
+    /// A requested payment in an offer isn't XCH, a CAT, an NFT, an option contract, or a
+    /// [`MetadataSingleton`](crate::MetadataSingleton) with the settlement payments puzzle as its p2
+    /// puzzle.
     #[error("requested payment is for an unsupported asset")]
     UnsupportedRequestedAsset,
 
@@ -372,13 +373,13 @@ pub enum DriverError {
     #[error("incompatible asset info")]
     IncompatibleAssetInfo,
 
-    /// A requested CAT, NFT, or option contract has no entry in the
+    /// A requested CAT or singleton has no entry in the
     /// [`AssetInfo`](crate::AssetInfo), so its settlement puzzle hash or royalty can't be
     /// calculated.
     #[error("missing required singleton asset info")]
     MissingAssetInfo,
 
-    /// Offers being combined both offer the same coin, NFT, or option contract.
+    /// Offers being combined both offer the same coin or singleton.
     #[error("conflicting inputs in offers")]
     ConflictingOfferInputs,
 

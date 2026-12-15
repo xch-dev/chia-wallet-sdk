@@ -9,8 +9,9 @@ use chia_sdk_types::{
 use clvmr::NodePtr;
 
 use crate::{
-    Asset, Did, DidInfo, DriverError, FungibleSpend, HashedPtr, Launcher, Nft, NftInfo,
-    OptionContract, OutputSet, SingletonInfo, Spend, SpendContext, SpendKind, run_metadata_updater,
+    Asset, Did, DidInfo, DriverError, FungibleSpend, HashedPtr, Launcher, MetadataSingleton, Nft,
+    NftInfo, OptionContract, OutputSet, SingletonInfo, Spend, SpendContext, SpendKind,
+    run_metadata_updater,
 };
 
 /// The spends of a singleton in the transaction.
@@ -596,6 +597,53 @@ impl SingletonAsset for OptionContract {
     }
 }
 
+impl SingletonAsset for MetadataSingleton {
+    type ChildInfo = ChildMetadataSingletonInfo;
+
+    fn default_child_info(_asset: &Self, spend_kind: &SpendKind) -> Self::ChildInfo {
+        ChildMetadataSingletonInfo {
+            destination: None,
+            new_spend_kind: spend_kind.empty_copy(),
+        }
+    }
+
+    fn needs_additional_spend(_child_info: &Self::ChildInfo) -> bool {
+        false
+    }
+
+    fn finalize(
+        ctx: &mut SpendContext,
+        singleton: &mut SingletonSpend<Self>,
+        _conditions_puzzle_hash: Bytes32,
+        change_puzzle_hash: Bytes32,
+    ) -> Result<Option<SingletonSpend<Self>>, DriverError> {
+        let destination = match singleton.child_info.destination {
+            Some(destination) => destination,
+            None => CreateCoin::new(
+                change_puzzle_hash,
+                singleton.asset.coin.amount,
+                ctx.hint(change_puzzle_hash)?,
+            ),
+        };
+
+        let parent_coin = singleton.asset.coin;
+        singleton.kind.create_coin_with_assertion(
+            ctx,
+            parent_coin,
+            &mut singleton.payment_assertions,
+            destination,
+        );
+
+        let child = singleton.asset.child(
+            destination.puzzle_hash,
+            singleton.asset.info.metadata,
+            singleton.asset.coin.amount,
+        );
+
+        Ok(Some(SingletonSpend::new(child)))
+    }
+}
+
 /// Where a singleton goes when it's spent.
 #[derive(Debug, Clone, Copy)]
 pub enum SingletonDestination {
@@ -643,6 +691,15 @@ pub struct ChildOptionInfo {
     /// Where the option is sent (or [`SingletonDestination::Melt`] to exercise it), or `None` to
     /// send it to the change puzzle hash.
     pub destination: Option<SingletonDestination>,
+    /// Not read by the action system. The child's spend kind is determined by its p2 puzzle hash.
+    pub new_spend_kind: SpendKind,
+}
+
+/// The changes that actions have made to a metadata singleton's child.
+#[derive(Debug, Clone)]
+pub struct ChildMetadataSingletonInfo {
+    /// Where the singleton is sent, or `None` to send it to the change puzzle hash.
+    pub destination: Option<CreateCoin<NodePtr>>,
     /// Not read by the action system. The child's spend kind is determined by its p2 puzzle hash.
     pub new_spend_kind: SpendKind,
 }

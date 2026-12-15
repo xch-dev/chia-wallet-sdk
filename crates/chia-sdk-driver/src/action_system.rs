@@ -17,7 +17,8 @@
 //! - [`Deltas`] is the total [`Delta`] (input and output amount) of each asset across the actions,
 //!   used for coin selection before anything is spent.
 //! - [`Spends`] holds every coin being spent. Fungible assets (XCH and each CAT) are tracked as
-//!   [`FungibleSpends`], and each singleton (DID, NFT, or option contract) as [`SingletonSpends`].
+//!   [`FungibleSpends`], and each singleton (DID, NFT, option contract, or metadata singleton) as
+//!   [`SingletonSpends`].
 //!   Each individual spend has a [`SpendKind`], which is either a [`ConditionsSpend`] (the p2
 //!   puzzle outputs arbitrary conditions) or a [`SettlementSpend`] (the coin is locked in the
 //!   settlement payments puzzle and can only make notarized payments).

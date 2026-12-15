@@ -11,9 +11,9 @@ use hex_literal::hex;
 use indexmap::IndexSet;
 
 use crate::{
-    Arbitrage, AssetInfo, CatInfo, DriverError, Layer, NftInfo, OfferAmounts, OfferCoins,
-    OptionInfo, Puzzle, RequestedPayments, RoyaltyInfo, SingletonInfo, SpendContext,
-    calculate_min_trade_price, calculate_nft_royalty, coin_amount,
+    Arbitrage, AssetInfo, CatInfo, DriverError, Layer, MetadataSingletonInfo, NftInfo,
+    OfferAmounts, OfferCoins, OptionInfo, Puzzle, RequestedPayments, RoyaltyInfo, SingletonInfo,
+    SpendContext, calculate_min_trade_price, calculate_nft_royalty, coin_amount,
 };
 
 /// The tree hash of the retired `settlement_payments_old.clsp` puzzle. Offers that use it are
@@ -531,6 +531,29 @@ impl Offer {
             }
         }
 
+        for &launcher_id in self
+            .offered_coins
+            .metadata_singletons
+            .keys()
+            .chain(self.requested_payments.metadata_singletons.keys())
+            .collect::<IndexSet<_>>()
+        {
+            let is_offered = self
+                .offered_coins
+                .metadata_singletons
+                .contains_key(&launcher_id);
+            let is_requested = self
+                .requested_payments
+                .metadata_singletons
+                .contains_key(&launcher_id);
+
+            if is_offered && !is_requested {
+                arbitrage.requested.metadata_singletons.push(launcher_id);
+            } else if !is_offered && is_requested {
+                arbitrage.offered.metadata_singletons.push(launcher_id);
+            }
+        }
+
         arbitrage
     }
 
@@ -725,6 +748,31 @@ impl Offer {
             ));
         }
 
+        for (launcher_id, notarized_payments) in self.requested_payments.metadata_singletons {
+            let info = self
+                .asset_info
+                .metadata_singleton(launcher_id)
+                .ok_or(DriverError::MissingAssetInfo)?;
+
+            let singleton_info = MetadataSingletonInfo::new(
+                launcher_id,
+                info.metadata,
+                info.metadata_updater_puzzle_hash,
+                SETTLEMENT_PAYMENT_HASH.into(),
+            );
+
+            let puzzle = singleton_info
+                .into_layers(settlement)
+                .construct_puzzle(ctx)?;
+            let solution = SettlementPaymentsSolution::new(notarized_payments);
+
+            coin_spends.push(CoinSpend::new(
+                Coin::new(Bytes32::default(), singleton_info.puzzle_hash().into(), 0),
+                ctx.serialize(&puzzle)?,
+                ctx.serialize(&solution)?,
+            ));
+        }
+
         coin_spends.extend(self.spend_bundle.coin_spends);
 
         Ok(SpendBundle::new(
@@ -804,6 +852,8 @@ fn check_not_old_settlement_payment(
         nft.p2_puzzle_hash
     } else if let Some((option, _)) = OptionInfo::parse(allocator, puzzle)? {
         option.p2_puzzle_hash
+    } else if let Some((singleton, _)) = MetadataSingletonInfo::parse(allocator, puzzle)? {
+        singleton.p2_puzzle_hash
     } else {
         puzzle.curried_puzzle_hash().into()
     };
@@ -845,6 +895,26 @@ mod tests {
         const NFT_FOR_XCH: &str = include_str!("./test_data/nft_for_xch.offer");
         const REVOCABLE_CAT_FOR_XCH: &str = include_str!("./test_data/revocable_cat_for_xch.offer");
 
+        // Made by the reference wallet's NFT0 and DataLayer offer tests
+        const NFT0_FOR_XCH: &str = include_str!("./test_data/nft0_for_xch.offer");
+        const XCH_FOR_NFT0: &str = include_str!("./test_data/xch_for_nft0.offer");
+        const NFT0_FOR_NFT0: &str = include_str!("./test_data/nft0_for_nft0.offer");
+        const NFT0_AND_XCH_FOR_CAT: &str = include_str!("./test_data/nft0_and_xch_for_cat.offer");
+        const TWO_CATS_FOR_NFT0: &str = include_str!("./test_data/two_cats_for_nft0.offer");
+        const DL_FOR_DL: &str = include_str!("./test_data/dl_for_dl.offer");
+        const DL2_FOR_DL2: &str = include_str!("./test_data/dl2_for_dl2.offer");
+        const DL_FOR_DL_TAKEN: &str = include_str!("./test_data/dl_for_dl_taken.offer");
+
+        const METADATA_SINGLETON_OFFERS: [&str; 7] = [
+            NFT0_FOR_XCH,
+            XCH_FOR_NFT0,
+            NFT0_FOR_NFT0,
+            NFT0_AND_XCH_FOR_CAT,
+            TWO_CATS_FOR_NFT0,
+            DL_FOR_DL,
+            DL2_FOR_DL2,
+        ];
+
         const SBX: Bytes32 = Bytes32::new(hex!(
             "a628c1c2c6fcb74d53746157e438e108eab5c0bb3e5c80ff9b1910b3e4832913"
         ));
@@ -853,6 +923,27 @@ mod tests {
         ));
         const NFT: Bytes32 = Bytes32::new(hex!(
             "10abc84fc9fdc5bd917d84b26efb412daa6139a3cb119c192871aba2fa92b714"
+        ));
+        const NFT0: Bytes32 = Bytes32::new(hex!(
+            "7f4ebb4bc798bad38da9fe663447920a5695e9718b1cc80ad41340d3478a583f"
+        ));
+        const OTHER_NFT0: Bytes32 = Bytes32::new(hex!(
+            "5299578bfacbf001a92d847ddb5e2125b4b312e0b7286d3de73deaefcf757435"
+        ));
+        const CAT: Bytes32 = Bytes32::new(hex!(
+            "2d3f476bad54e19fa762b8578d7a41e8b4914371a3b4ce11ed4ff442aa38e194"
+        ));
+        const OTHER_CAT: Bytes32 = Bytes32::new(hex!(
+            "fa28e789baf1a0cbb46e4e84e4fcda42c2df607b783fba162841fbd139f7e96e"
+        ));
+        const STORE: Bytes32 = Bytes32::new(hex!(
+            "7df7c527a4ef48a3fb1cb9913caf7dbabce75a9109cc2ae0dcb7a78f55699f60"
+        ));
+        const OTHER_STORE: Bytes32 = Bytes32::new(hex!(
+            "ac57f419fbcf81016a4057bb12ccb44abe4b4480a7c8a0a02610ad72d6be5639"
+        ));
+        const ACS_MU_HASH: Bytes32 = Bytes32::new(hex!(
+            "57bfd1cb0adda3d94315053fda723f2028320faa8338225d99f629e3d46d43a9"
         ));
 
         fn parse(offer: &str) -> anyhow::Result<Offer> {
@@ -922,14 +1013,18 @@ mod tests {
 
         #[test]
         fn test_round_trip() -> anyhow::Result<()> {
-            for offer in [XCH_FOR_CAT, CAT_FOR_XCH, NFT_FOR_XCH, REVOCABLE_CAT_FOR_XCH] {
+            for offer in [XCH_FOR_CAT, CAT_FOR_XCH, NFT_FOR_XCH, REVOCABLE_CAT_FOR_XCH]
+                .into_iter()
+                .chain(METADATA_SINGLETON_OFFERS)
+            {
                 let mut ctx = SpendContext::new();
                 let spend_bundle = decode_offer(offer.trim())?;
                 let offer = Offer::from_spend_bundle(&mut ctx, &spend_bundle)?;
                 assert_eq!(offer.to_spend_bundle(&mut ctx)?, spend_bundle);
             }
 
-            // The revocable CAT offer was compressed with an older dictionary
+            // The revocable CAT offer was compressed with an older dictionary, and the reference
+            // wallet's zlib compresses the metadata singleton offers differently
             for offer in [XCH_FOR_CAT, CAT_FOR_XCH, NFT_FOR_XCH] {
                 let mut ctx = SpendContext::new();
                 let spend_bundle = decode_offer(offer.trim())?;
@@ -986,9 +1081,90 @@ mod tests {
             Ok(())
         }
 
+        /// The offers made by the reference wallet for NFT0s and DataLayer stores are parsed the
+        /// same way it parses them.
+        #[test]
+        fn test_metadata_singleton_arbitrage() -> anyhow::Result<()> {
+            let offer = parse(NFT0_FOR_XCH)?;
+            let arbitrage = offer.arbitrage();
+            assert_eq!(arbitrage.offered.xch, 100);
+            assert_eq!(arbitrage.requested.metadata_singletons, vec![NFT0]);
+            assert_eq!(offer.fee()?, 10);
+            assert_eq!(offer.offered_coins().fee, 10);
+            assert!(offer.offered_coins().nfts.is_empty());
+
+            let arbitrage = parse(XCH_FOR_NFT0)?.arbitrage();
+            assert_eq!(arbitrage.requested.xch, 1000);
+            assert_eq!(arbitrage.offered.metadata_singletons, vec![NFT0]);
+            assert!(arbitrage.offered.nfts.is_empty());
+
+            let arbitrage = parse(NFT0_FOR_NFT0)?.arbitrage();
+            assert_eq!(arbitrage.requested.metadata_singletons, vec![NFT0]);
+            assert_eq!(arbitrage.offered.metadata_singletons, vec![OTHER_NFT0]);
+
+            let arbitrage = parse(NFT0_AND_XCH_FOR_CAT)?.arbitrage();
+            assert_eq!(arbitrage.requested.xch, 1000);
+            assert_eq!(arbitrage.requested.metadata_singletons, vec![NFT0]);
+            assert_eq!(arbitrage.offered.cats[&CAT], 2500);
+
+            let arbitrage = parse(TWO_CATS_FOR_NFT0)?.arbitrage();
+            assert_eq!(arbitrage.requested.cats[&CAT], 500);
+            assert_eq!(arbitrage.requested.cats[&OTHER_CAT], 400);
+            assert_eq!(arbitrage.offered.metadata_singletons, vec![NFT0]);
+
+            Ok(())
+        }
+
+        /// The reference wallet's DataLayer offers update the maker's stores rather than offering
+        /// them, and request the taker's stores with a placeholder payment.
+        #[test]
+        fn test_datalayer_offers() -> anyhow::Result<()> {
+            for (offer, stores) in [
+                (DL_FOR_DL, vec![STORE]),
+                (DL2_FOR_DL2, vec![STORE, OTHER_STORE]),
+            ] {
+                let offer = parse(offer)?;
+
+                let arbitrage = offer.arbitrage();
+                assert_eq!(arbitrage.offered.metadata_singletons, stores);
+                assert!(arbitrage.requested.metadata_singletons.is_empty());
+                assert_eq!(arbitrage.requested.xch, 0);
+                assert_eq!(offer.fee()?, 2_000_000_000_000);
+
+                assert!(offer.offered_coins().metadata_singletons.is_empty());
+
+                for launcher_id in stores {
+                    let payments = &offer.requested_payments().metadata_singletons[&launcher_id];
+                    assert_eq!(payments.len(), 1);
+                    assert_eq!(payments[0].nonce, Bytes32::default());
+                    assert_eq!(payments[0].payments.len(), 1);
+                    assert_eq!(payments[0].payments[0].puzzle_hash, Bytes32::default());
+                    assert_eq!(payments[0].payments[0].amount, 1);
+
+                    let info = offer
+                        .asset_info()
+                        .metadata_singleton(launcher_id)
+                        .expect("missing asset info");
+                    assert_eq!(info.metadata_updater_puzzle_hash, ACS_MU_HASH);
+                }
+            }
+
+            // Once taken, the stores have been updated and there's nothing left to request
+            let offer = parse(DL_FOR_DL_TAKEN)?;
+            let arbitrage = offer.arbitrage();
+            assert!(arbitrage.offered.metadata_singletons.is_empty());
+            assert!(arbitrage.requested.metadata_singletons.is_empty());
+            assert_eq!(offer.fee()?, 4_000_000_000_000);
+
+            Ok(())
+        }
+
         #[test]
         fn test_old_settlement_payment() -> anyhow::Result<()> {
-            for offer in [XCH_FOR_CAT, CAT_FOR_XCH, NFT_FOR_XCH, REVOCABLE_CAT_FOR_XCH] {
+            for offer in [XCH_FOR_CAT, CAT_FOR_XCH, NFT_FOR_XCH, REVOCABLE_CAT_FOR_XCH]
+                .into_iter()
+                .chain([NFT0_FOR_XCH, XCH_FOR_NFT0, NFT0_FOR_NFT0])
+            {
                 for requested in [true, false] {
                     let mut allocator = Allocator::new();
                     let spend_bundle = with_old_settlement(offer, requested)?;

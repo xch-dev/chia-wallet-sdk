@@ -143,6 +143,42 @@ impl SpendAction for SettleAction {
                 let option = source.asset.child(payment.puzzle_hash, payment.amount);
                 spends.outputs.options.insert(self.id, option);
             }
+        } else if let Some(singleton) = spends.metadata_singletons.get_mut(&self.id) {
+            let index = singleton.last_or_create_settlement(ctx)?;
+            let source = &mut singleton.lineage[index];
+
+            if let SpendKind::Settlement(spend) = &mut source.kind {
+                source.payment_assertions.push(payment_assertion(
+                    source.asset.coin.puzzle_hash,
+                    tree_hash_notarized_payment(ctx, &self.notarized_payment),
+                ));
+
+                spend.add_notarized_payment(self.notarized_payment.clone());
+            } else {
+                return Err(DriverError::CannotSettleFromSpend);
+            }
+
+            for payment in &self.notarized_payment.payments {
+                if payment.amount % 2 == 0 {
+                    let coin = Coin::new(
+                        source.asset.coin.coin_id(),
+                        payment.puzzle_hash,
+                        payment.amount,
+                    );
+                    spends.outputs.xch.push(coin);
+                    continue;
+                }
+
+                let singleton = source.asset.child(
+                    payment.puzzle_hash,
+                    source.asset.info.metadata,
+                    payment.amount,
+                );
+                spends
+                    .outputs
+                    .metadata_singletons
+                    .insert(self.id, singleton);
+            }
         } else {
             return Err(DriverError::InvalidAssetId);
         }

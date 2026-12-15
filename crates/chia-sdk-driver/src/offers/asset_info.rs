@@ -10,12 +10,13 @@ use crate::{CatInfo, DriverError, HashedPtr};
 /// Requested payments only contain the asset id (or launcher id) of each asset, which isn't enough
 /// to calculate the puzzle hash of its settlement coin. For example, a requested NFT's puzzle
 /// depends on its metadata and royalty. This stores the rest of the information for CATs, NFTs,
-/// and option contracts, keyed by asset id or launcher id.
+/// option contracts, and metadata singletons, keyed by asset id or launcher id.
 #[derive(Debug, Default, Clone)]
 pub struct AssetInfo {
     cats: HashMap<Bytes32, CatAssetInfo>,
     nfts: HashMap<Bytes32, NftAssetInfo>,
     options: HashMap<Bytes32, OptionAssetInfo>,
+    metadata_singletons: HashMap<Bytes32, MetadataSingletonAssetInfo>,
 }
 
 impl AssetInfo {
@@ -39,6 +40,11 @@ impl AssetInfo {
         self.options.keys()
     }
 
+    /// Iterates over the launcher ids of the metadata singletons.
+    pub fn metadata_singletons(&self) -> impl Iterator<Item = &Bytes32> {
+        self.metadata_singletons.keys()
+    }
+
     /// Returns the info of the CAT with the asset id, if there is any.
     pub fn cat(&self, asset_id: Bytes32) -> Option<&CatAssetInfo> {
         self.cats.get(&asset_id)
@@ -52,6 +58,11 @@ impl AssetInfo {
     /// Returns the info of the option contract with the launcher id, if there is any.
     pub fn option(&self, launcher_id: Bytes32) -> Option<&OptionAssetInfo> {
         self.options.get(&launcher_id)
+    }
+
+    /// Returns the info of the metadata singleton with the launcher id, if there is any.
+    pub fn metadata_singleton(&self, launcher_id: Bytes32) -> Option<&MetadataSingletonAssetInfo> {
+        self.metadata_singletons.get(&launcher_id)
     }
 
     /// The puzzle hash of settlement coins for a CAT, or XCH if `asset_id` is `None`. Fails with
@@ -150,6 +161,26 @@ impl AssetInfo {
         Ok(())
     }
 
+    /// Adds the info of a metadata singleton.
+    ///
+    /// Returns [`DriverError::IncompatibleAssetInfo`] if the singleton already has different info.
+    /// The new info replaces the existing info either way.
+    pub fn insert_metadata_singleton(
+        &mut self,
+        launcher_id: Bytes32,
+        info: MetadataSingletonAssetInfo,
+    ) -> Result<(), DriverError> {
+        if self
+            .metadata_singletons
+            .insert(launcher_id, info)
+            .is_some_and(|existing| existing != info)
+        {
+            return Err(DriverError::IncompatibleAssetInfo);
+        }
+
+        Ok(())
+    }
+
     /// Adds all of the info from another [`AssetInfo`].
     ///
     /// Returns [`DriverError::IncompatibleAssetInfo`] if any asset has different info in each.
@@ -164,6 +195,10 @@ impl AssetInfo {
 
         for (launcher_id, asset_info) in other.options {
             self.insert_option(launcher_id, asset_info)?;
+        }
+
+        for (launcher_id, asset_info) in other.metadata_singletons {
+            self.insert_metadata_singleton(launcher_id, asset_info)?;
         }
 
         Ok(())
@@ -232,6 +267,26 @@ impl OptionAssetInfo {
         Self {
             underlying_coin_id,
             underlying_delegated_puzzle_hash,
+        }
+    }
+}
+
+/// The information needed to construct the puzzle of a
+/// [`MetadataSingleton`](crate::MetadataSingleton), other than its launcher id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MetadataSingletonAssetInfo {
+    /// The metadata stored in the singleton's NFT state layer.
+    pub metadata: HashedPtr,
+    /// The tree hash of the singleton's metadata updater puzzle.
+    pub metadata_updater_puzzle_hash: Bytes32,
+}
+
+impl MetadataSingletonAssetInfo {
+    /// Creates a [`MetadataSingletonAssetInfo`].
+    pub fn new(metadata: HashedPtr, metadata_updater_puzzle_hash: Bytes32) -> Self {
+        Self {
+            metadata,
+            metadata_updater_puzzle_hash,
         }
     }
 }

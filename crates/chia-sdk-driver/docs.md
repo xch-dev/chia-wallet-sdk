@@ -121,8 +121,9 @@ They are designed to be stored in a database, and provide helpers to parse a chi
 parent's coin spend (such as [`Cat::parse_children`]) and to spend the coin with an inner spend.
 
 - [`Cat`] is a fungible token, which can optionally be revocable by its issuer.
-- [`Did`], [`Nft`], [`OptionContract`], and [`Vault`] are [`Singleton`]s, which are created with
-  a [`Launcher`].
+- [`Did`], [`Nft`], [`OptionContract`], [`MetadataSingleton`], and [`Vault`] are [`Singleton`]s,
+  which are created with a [`Launcher`]. A [`MetadataSingleton`] has an NFT state layer but no
+  ownership layer, like NFT0 (v0) NFTs and the reference wallet's DataLayer stores.
 - A [`Vault`] is a singleton whose custody is a MIPS puzzle, made of members (such as keys) and
   restrictions (such as timelocks) combined with m-of-n logic. It's spent with a [`MipsSpend`].
 - [`Clawback`], [`ClawbackV2`], [`StreamedAsset`], and [`Bulletin`] are other kinds of coins.
