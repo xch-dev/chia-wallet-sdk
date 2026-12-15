@@ -4,7 +4,7 @@ use chia_protocol::Bytes32;
 use chia_sdk_types::Condition;
 use clvmr::Allocator;
 
-use super::vault_transaction::{asset_from_parsed, bound_spends};
+use super::vault_transaction::bound_spends;
 use crate::{
     AssertedNotarizedPayment, AssertedPayment, DriverError, Facts, Reveals, TradeContext,
     TransferType, VerifiedSpend, parse_asserted_requested_payments, split_asserted_payments,
@@ -67,7 +67,7 @@ pub fn build_linked_offer(
                 return Err(DriverError::WrongLinkedOfferLauncherId);
             }
 
-            trade.add_settlement_amount(asset_from_parsed(&child.asset), info.settlement_amount);
+            trade.add_offered(&child.asset, info.settlement_amount);
 
             let mut puzzle_assertions = HashSet::new();
 

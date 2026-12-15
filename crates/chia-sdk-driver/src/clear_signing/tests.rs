@@ -5218,6 +5218,134 @@ fn test_clear_signing_royalty_of_spent_nft(
     Ok(())
 }
 
+/// The transaction and its linked offer are separate trades, so an NFT that one of them offers isn't part of the other.
+/// A payment to its royalty puzzle hash that the other trade asserts isn't labelled as its royalty, even though that
+/// trade's value would cover it.
+#[rstest]
+fn test_clear_signing_royalty_of_nft_offered_by_other_trade(
+    #[values(false, true)] nft_in_linked_offer: bool,
+) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1001)?;
+
+    let royalty_puzzle_hash = Bytes32::new([5; 32]);
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::mint_nft(
+            HashedPtr::NIL,
+            NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+            royalty_puzzle_hash,
+            5000,
+            1,
+        )],
+    )?;
+    let nft = result.outputs.nfts[0];
+
+    // A 50% royalty of the 1000 mojo price, which the trade that doesn't offer the NFT asserts
+    let royalty_payment = NotarizedPayment::new(
+        nft.info.launcher_id,
+        vec![Payment::new(royalty_puzzle_hash, 500, Memos::None)],
+    );
+    let price_payment = NotarizedPayment::new(
+        Bytes32::new([9; 32]),
+        vec![Payment::new(alice.p2_puzzle_hash, 1000, Memos::None)],
+    );
+    let assertions = Conditions::new()
+        .assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &royalty_payment),
+        ))
+        .assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &price_payment),
+        ));
+
+    // The linked offer settles either the NFT or 1000 XCH, and the transaction offers the other one
+    let (fixed_conditions, vault_conditions) = if nft_in_linked_offer {
+        (
+            Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1, Memos::None),
+            assertions,
+        )
+    } else {
+        (
+            assertions.create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None),
+            Conditions::new(),
+        )
+    };
+    let fixed_spend = ctx.delegated_spend(fixed_conditions.clone())?;
+    let pre_split = P2ConditionsOrSingleton::from_quoted_conditions_hash(
+        alice.info.launcher_id,
+        0,
+        ctx.tree_hash(fixed_spend.puzzle).into(),
+        P2ConditionsOrSingletonVersion::FixedPuzzleMember,
+    );
+    let memos = ctx.memos(&clvm_list!(alice.p2_puzzle_hash, &fixed_conditions))?;
+
+    let (nft_destination, nft_memos, xch_destination, xch_memos) = if nft_in_linked_offer {
+        (
+            pre_split.tree_hash().into(),
+            memos,
+            SETTLEMENT_PAYMENT_HASH.into(),
+            Memos::None,
+        )
+    } else {
+        (
+            SETTLEMENT_PAYMENT_HASH.into(),
+            Memos::None,
+            pre_split.tree_hash().into(),
+            memos,
+        )
+    };
+    let actions = [
+        Action::send(
+            Id::Existing(nft.info.launcher_id),
+            nft_destination,
+            1,
+            nft_memos,
+        ),
+        Action::send(Id::Xch, xch_destination, 1000, xch_memos),
+    ];
+
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+    let result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
+    let coin_spends = [
+        result.spend_bundle.coin_spends,
+        vec![
+            requested_payment_spend(&mut ctx, Bytes32::default(), &royalty_payment)?,
+            requested_payment_spend(&mut ctx, Bytes32::default(), &price_payment)?,
+        ],
+    ]
+    .concat();
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    reveals.reveal_p2_conditions_or_singleton(pre_split);
+    let tx = parse_vault_transaction(
+        reveals,
+        &mut ctx,
+        alice.info.launcher_id,
+        result.delegated_spend,
+    )?;
+
+    // The royalty is asserted by the trade that doesn't offer the NFT
+    let linked_offer = tx.linked_offer.expect("linked offer");
+    let external_payments = if nft_in_linked_offer {
+        assert!(linked_offer.external_payments.is_empty());
+        tx.external_payments
+    } else {
+        assert!(tx.external_payments.is_empty());
+        linked_offer.external_payments
+    };
+    assert_eq!(external_payments.len(), 1);
+    assert_eq!(external_payments[0].nonce, nft.info.launcher_id);
+    assert_eq!(external_payments[0].royalty_basis_points, None);
+
+    Ok(())
+}
+
 /// How an NFT's royalty payment relates to the trade it's asserted with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RoyaltyCase {

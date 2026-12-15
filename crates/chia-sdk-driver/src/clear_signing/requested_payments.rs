@@ -9,10 +9,10 @@ use clvm_utils::ToTreeHash;
 use clvmr::Allocator;
 
 use super::revocable::is_revocable;
-use super::vault_transaction::{bound_spends, child_coin_ids};
+use super::vault_transaction::{asset_from_parsed, child_coin_ids};
 use crate::{
     CatInfo, DriverError, Facts, HashedPtr, Issuance, IssuanceKind, NftInfo, Offer, OptionInfo,
-    ParsedAsset, Reveals, SingletonInfo, TransferType, VerifiedSpend,
+    ParsedAsset, Reveals, SingletonInfo, VerifiedSpend,
 };
 
 /// A revealed notarized payment of a settlement coin whose announcement is asserted, so the transaction is only
@@ -36,7 +36,7 @@ pub struct AssertedPayment {
     pub payment: Payment,
     /// The royalty of the NFT, if this is a royalty payment of an NFT that's part of the trade.
     ///
-    /// It's set if the nonce is the launcher id of an NFT that a verified spend offers, or whose payment is asserted
+    /// It's set if the nonce is the launcher id of an NFT that the trade offers, or whose payment is asserted
     /// along with this one, the NFT has a nonzero royalty of at most 100%, the payment is of XCH or a CAT to its
     /// royalty puzzle hash, and the NFT's royalty payments in that asset add up to at most the royalty of the trade's
     /// value in it. The value is what the trade sends to the settlement puzzle in the asset plus the other non-royalty
@@ -132,8 +132,7 @@ impl TradeContext {
     /// `(parent_coin_info puzzle_hash amount)` list, which is how chia-blockchain and Cloud Wallet notarize an offer's
     /// requested payments. A single coin's id is also a bound nonce.
     ///
-    /// The NFTs that the verified spends offer (to the settlement puzzle or a pre-split coin) are part of the trade, so
-    /// their royalties can be paid. An NFT that's spent but only sent elsewhere isn't.
+    /// The context has no offered coins yet. Add what the trade offers with [`Self::add_offered`].
     pub fn new(spends: &[VerifiedSpend], issuances: &[Issuance]) -> Self {
         let child_coin_ids = child_coin_ids(spends);
         let mut input_coins = Vec::new();
@@ -158,44 +157,29 @@ impl TradeContext {
             bound_nonces.insert(coin_list_nonce(input_coins));
         }
 
-        let mut nft_royalties = HashMap::new();
-
-        // An NFT is only traded if a spend of it offers it, to the settlement puzzle or a pre-split coin. An NFT child
-        // is created by a spend of the same NFT, so the spends are enough. The NFT child itself must be offered, not
-        // an even (XCH) output of the spend. The children of a spend that isn't bound to the vault's message may not be
-        // created, so they don't offer it.
-        for spend in bound_spends(spends) {
-            if let ParsedAsset::Nft(nft) = &spend.asset
-                && spend.children.iter().any(|child| {
-                    matches!(child.asset, ParsedAsset::Nft(_))
-                        && matches!(
-                            child.transfer_type,
-                            TransferType::Offered | TransferType::OfferPreSplit(_)
-                        )
-                })
-            {
-                nft_royalties.insert(
-                    nft.info.launcher_id,
-                    NftRoyalty {
-                        puzzle_hash: nft.info.royalty_puzzle_hash,
-                        basis_points: nft.info.royalty_basis_points,
-                    },
-                );
-            }
-        }
-
         Self {
             bound_nonces,
             shared_payments: Vec::new(),
-            nft_royalties,
+            nft_royalties: HashMap::new(),
             settlement_amounts: HashMap::new(),
         }
     }
 
-    /// Adds an amount of the asset that the trade sends to the settlement puzzle, which is part of the trade's value
-    /// that royalties are checked against. NFTs aren't part of the value, so they're ignored.
-    pub fn add_settlement_amount(&mut self, asset: ClearSigningAsset, amount: u64) {
-        if let Some(asset) = FungibleAsset::from_asset(asset) {
+    /// Adds a coin that the trade offers (sends to the settlement puzzle, or to a pre-split coin of a linked offer),
+    /// with the amount it settles. An amount of XCH or a CAT is part of the trade's value that royalties are checked
+    /// against. An NFT isn't part of the value, but it's part of the trade, so its royalty can be paid.
+    ///
+    /// The transaction and its linked offer are separate trades, so each only has the coins it offers itself.
+    pub fn add_offered(&mut self, asset: &ParsedAsset, amount: u64) {
+        if let ParsedAsset::Nft(nft) = asset {
+            self.nft_royalties.insert(
+                nft.info.launcher_id,
+                NftRoyalty {
+                    puzzle_hash: nft.info.royalty_puzzle_hash,
+                    basis_points: nft.info.royalty_basis_points,
+                },
+            );
+        } else if let Some(asset) = FungibleAsset::from_asset(asset_from_parsed(asset)) {
             *self.settlement_amounts.entry(asset).or_default() += u128::from(amount);
         }
     }

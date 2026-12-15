@@ -1120,15 +1120,14 @@ fn parse_vault(
     let asserted_payments = parse_asserted_requested_payments(&reveals, &facts, ctx)?;
     let trade = TradeContext::new(&verified_spends, &issuances);
 
-    // What the transaction offers is part of the value of its trade. The linked offer is a separate trade, so this is
-    // only added for the transaction itself. The children of a spend that isn't bound to its message may not be
-    // created, so they aren't offered.
+    // What the transaction offers is part of its trade. The linked offer is a separate trade, so this is only added
+    // for the transaction itself. The children of a spend that isn't bound to its message may not be created, so they
+    // aren't offered. An NFT is offered by its own child, not by an even (XCH) output of its spend.
     let mut offer_trade = trade.clone();
 
     for child in bound_spends(&verified_spends).flat_map(|spend| &spend.children) {
         if child.transfer_type == TransferType::Offered {
-            offer_trade
-                .add_settlement_amount(asset_from_parsed(&child.asset), child.asset.coin().amount);
+            offer_trade.add_offered(&child.asset, child.asset.coin().amount);
         }
     }
 
