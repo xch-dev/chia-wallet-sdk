@@ -256,10 +256,6 @@ pub(crate) fn parse_inner_spend_with_budget(
                         budget,
                     )?;
 
-                    if inner_spend.clawback.is_some() {
-                        return Err(DriverError::NestedClawback);
-                    }
-
                     result.custody = inner_spend.custody;
                 }
 

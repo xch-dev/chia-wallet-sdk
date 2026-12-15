@@ -1267,24 +1267,11 @@ fn test_agg_sigs_in_asset_outputs_are_charged() -> Result<()> {
 }
 
 #[test]
-fn test_agg_sigs_in_memos_and_delegated_puzzles_are_charged() -> Result<()> {
+fn test_agg_sigs_in_delegated_puzzles_are_charged() -> Result<()> {
     const AGG_SIGS: u64 = 10;
 
     let mut ctx = SpendContext::new();
     let conditions = agg_sigs(&mut ctx, AGG_SIGS, &Conditions::new())?;
-
-    // The fixed conditions in the memos of a coin paid to a revealed p2 conditions or singleton puzzle. The puzzle
-    // hash that's looked up is the one passed in, which for a CAT is that of the inner puzzle.
-    let p2 = P2ConditionsOrSingleton::new(Bytes32::new([1; 32]), 0, Bytes32::new([2; 32]));
-    let p2_puzzle_hash: Bytes32 = p2.tree_hash().into();
-    let memos = ctx.alloc(&clvm_list!(p2_puzzle_hash, conditions))?;
-    let create_coin = CreateCoin::new(p2_puzzle_hash, 1, Memos::Some(memos));
-
-    let mut reveals = Reveals::default();
-    reveals.reveal_p2_conditions_or_singleton(p2);
-    let before = reveals.budget_mut().remaining().unwrap();
-    charge_and_parse_memos(&mut reveals, &ctx, create_coin, false)?;
-    assert!(before - reveals.budget_mut().remaining().unwrap() >= AGG_SIGS * AGG_SIG_COST);
 
     // A delegated puzzle, which is parsed as a quoted list of conditions.
     let delegated_puzzle = ctx.alloc(&clvm_quote!(conditions))?;
@@ -1292,6 +1279,111 @@ fn test_agg_sigs_in_memos_and_delegated_puzzles_are_charged() -> Result<()> {
     let before = reveals.budget_mut().remaining().unwrap();
     reveals.charge_delegated_puzzles(&ctx, delegated_puzzle)?;
     assert!(before - reveals.budget_mut().remaining().unwrap() >= AGG_SIGS * AGG_SIG_COST);
+
+    Ok(())
+}
+
+#[test]
+fn test_agg_sigs_in_spends_and_children_are_charged() -> Result<()> {
+    const AGG_SIGS: u64 = 10;
+
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+    let public_key = chia_bls::SecretKey::from_seed(&[1; 32]).public_key();
+
+    // In the delegated spend of the vault's p2 singleton coin.
+    let with_agg_sigs = (0..AGG_SIGS).fold(Conditions::new(), |conditions, _| {
+        conditions.agg_sig_unsafe(public_key, Bytes::from(b"message".to_vec()))
+    });
+    let none = cost_to_parse(|limits| {
+        parse_with_conditions(&mut ctx, &alice, Conditions::new(), &[], limits)
+    })?;
+    let cost = cost_to_parse(|limits| {
+        parse_with_conditions(&mut ctx, &alice, with_agg_sigs.clone(), &[], limits)
+    })?;
+    assert!(cost - none >= AGG_SIGS * AGG_SIG_COST);
+
+    // In the memos of a child paid to a revealed p2 conditions or singleton puzzle, as its fixed conditions.
+    let p2 = P2ConditionsOrSingleton::new(Bytes32::new([1; 32]), 0, Bytes32::new([2; 32]));
+    let p2_puzzle_hash: Bytes32 = p2.tree_hash().into();
+    let fixed = agg_sigs(&mut ctx, AGG_SIGS, &Conditions::new())?;
+    let memos = ctx.memos(&clvm_list!(p2_puzzle_hash, fixed))?;
+    let conditions = Conditions::new().create_coin(p2_puzzle_hash, 1, memos);
+
+    let mut cost = |revealed: bool| {
+        cost_to_parse(|limits| {
+            parse_with_reveals(
+                &mut ctx,
+                &alice,
+                conditions.clone(),
+                &[],
+                limits,
+                |reveals| {
+                    if revealed {
+                        reveals.reveal_p2_conditions_or_singleton(p2);
+                    }
+                },
+            )
+        })
+    };
+    let unrevealed = cost(false)?;
+    let revealed = cost(true)?;
+    assert!(revealed - unrevealed >= AGG_SIGS * AGG_SIG_COST);
+
+    Ok(())
+}
+
+#[test]
+fn test_agg_sigs_in_cat_children_memos_are_charged() -> Result<()> {
+    const AGG_SIGS: u64 = 10;
+
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1000)?;
+
+    let tail_puzzle = ctx.curry(EverythingWithSingletonTailArgs::new(
+        alice.info.launcher_id,
+        Bytes::default(),
+    ))?;
+    let tail_solution = ctx.alloc(&EverythingWithSingletonTailSolution::new(
+        alice.info.custody_hash.into(),
+    ))?;
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::issue_cat(
+            Spend::new(tail_puzzle, tail_solution),
+            None,
+            1000,
+        )],
+    )?;
+    let id = Id::Existing(result.outputs.cats[0][0].info.asset_id);
+
+    // A CAT child's memos are parsed with the inner puzzle hash, which is the one that's charged.
+    let p2 = P2ConditionsOrSingleton::new(Bytes32::new([1; 32]), 0, Bytes32::new([2; 32]));
+    let p2_puzzle_hash: Bytes32 = p2.tree_hash().into();
+    let fixed = agg_sigs(&mut ctx, AGG_SIGS, &Conditions::new())?;
+    let memos = ctx.memos(&clvm_list!(p2_puzzle_hash, fixed))?;
+
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::send(id, p2_puzzle_hash, 1000, memos)],
+    )?;
+    let coin_spends = &result.spend_bundle.coin_spends;
+    let coin_id = asset_coin_id(&alice, coin_spends, 1000);
+
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, coin_spends)?;
+    let unrevealed = children_cost(&mut ctx, &mut reveals, coin_id)?;
+
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, coin_spends)?;
+    reveals.reveal_p2_conditions_or_singleton(p2);
+    let revealed = children_cost(&mut ctx, &mut reveals, coin_id)?;
+
+    assert!(revealed - unrevealed >= AGG_SIGS * AGG_SIG_COST);
 
     Ok(())
 }

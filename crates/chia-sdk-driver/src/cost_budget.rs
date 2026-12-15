@@ -11,8 +11,9 @@ use crate::DriverError;
 pub(crate) const STEP_COST: u64 = 500;
 
 /// The cost charged for each byte of an atom that's walked by [`CostBudget::charge_tree`], which is what CLVM charges
-/// per byte hashed with `sha256`.
-pub(crate) const TREE_ATOM_BYTE_COST: u64 = 2;
+/// per byte it allocates. Parsing a walked value can copy each atom as often as it's reached, so this also bounds the
+/// memory that copies of shared atoms can take, to a tenth of the budget in bytes.
+pub(crate) const TREE_ATOM_BYTE_COST: u64 = 10;
 
 /// The cost charged for each condition that's parsed by [`CostBudget::charge_conditions`], so that a list of
 /// conditions too long to hold in memory can't be parsed.
