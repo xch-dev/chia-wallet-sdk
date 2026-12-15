@@ -30,6 +30,12 @@
           "p2": "P2ConditionsOrSingleton"
         }
       },
+      "reveal_p2_conditions_or_singleton_fixed_path": {
+        "args": {
+          "p2": "P2ConditionsOrSingleton",
+          "conditions_hash": "Bytes32"
+        }
+      },
       "reveal_bag": {
         "args": {
           "bag": "SecureTheBag"
@@ -66,6 +72,25 @@
       "delegated_spend": "Spend"
     },
     "return": "VaultTransaction"
+  },
+  "parse_vault_transaction_with_options": {
+    "type": "function",
+    "args": {
+      "clvm": "Clvm",
+      "reveals": "Reveals",
+      "launcher_id": "Bytes32",
+      "delegated_spend": "Spend",
+      "options": "ClearSigningOptions"
+    },
+    "return": "VaultTransaction"
+  },
+  "ClearSigningOptions": {
+    "type": "class",
+    "new": true,
+    "remote": true,
+    "fields": {
+      "allow_unbound_p2_conditions_or_singleton_spends": "bool"
+    }
   },
   "vault_message_envelope": {
     "type": "function",
@@ -362,6 +387,9 @@
       },
       "as_p2_conditions_or_singleton": {
         "return": "Option<P2ConditionsOrSingletonInfo>"
+      },
+      "is_message_bound": {
+        "return": "bool"
       }
     }
   },
@@ -382,7 +410,13 @@
       "launcher_id": "Bytes32",
       "nonce": "usize",
       "conditions": "Vec<Program>",
-      "p2_puzzle_hash": "Bytes32"
+      "p2_puzzle_hash": "Bytes32",
+      "fixed_path_version": "Option<P2ConditionsOrSingletonVersion>"
+    },
+    "methods": {
+      "is_message_bound": {
+        "return": "bool"
+      }
     }
   },
   "ParsedChild": {

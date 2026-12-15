@@ -3,6 +3,7 @@ use chia_sdk_types::{
     Mod,
     puzzles::{FixedPuzzleMember, SingletonMember, SingletonMemberSolution},
 };
+use clvm_traits::clvm_quote;
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
@@ -97,6 +98,15 @@ impl P2ConditionsOrSingleton {
             Self::calculate_fixed_conditions_hash(quoted_conditions_hash, version)
                 == self.fixed_conditions_hash
         })
+    }
+
+    /// Returns the version of the fixed path, if it outputs the conditions with this tree hash (the list itself, not
+    /// quoted), or [`None`] if the fixed path doesn't output them in either version.
+    pub(crate) fn match_conditions_hash(
+        &self,
+        conditions_hash: TreeHash,
+    ) -> Option<P2ConditionsOrSingletonVersion> {
+        self.match_quoted_conditions_hash(clvm_quote!(conditions_hash).tree_hash().into())
     }
 
     /// Returns the MIPS puzzle hash of the fixed path, which is
