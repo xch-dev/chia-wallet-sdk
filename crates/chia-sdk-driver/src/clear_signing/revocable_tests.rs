@@ -17,9 +17,10 @@ use rstest::rstest;
 
 use super::tests::{cat_asset_flow, issue_revocable_cat, xch_asset_flow};
 use crate::{
-    Action, Cat, CatInfo, CatSpend, Delta, Id, Issuance, P2Singleton, ParsedAsset, Puzzle, Reveals,
-    Spend, SpendContext, SpendKind, Spends, TestVault, TransactionData, VaultTransaction,
-    VerifiedSpend, parse_delegated_spend, parse_vault_message, parse_vault_transaction,
+    Action, Cat, CatInfo, CatSpend, Delta, Id, Issuance, P2ConditionsOrSingleton,
+    P2ConditionsOrSingletonVersion, P2Singleton, ParsedAsset, Puzzle, Reveals, Spend, SpendContext,
+    SpendKind, Spends, TestVault, TransactionData, VaultTransaction, VerifiedSpend,
+    parse_delegated_spend, parse_vault_message, parse_vault_transaction,
 };
 
 const AMOUNT: u64 = 10;
@@ -464,6 +465,8 @@ enum Issuer {
     UnrevealedNonce,
     /// A p2 puzzle of another vault.
     OtherVault,
+    /// A [`P2ConditionsOrSingleton`] of the vault, whose fixed path could revoke the coin without the vault.
+    P2ConditionsOrSingleton,
     /// A puzzle that can output anything.
     Other,
 }
@@ -476,6 +479,7 @@ enum Issuer {
 #[case::revealed_nonce(Issuer::RevealedNonce, true)]
 #[case::unrevealed_nonce(Issuer::UnrevealedNonce, false)]
 #[case::other_vault(Issuer::OtherVault, false)]
+#[case::p2_conditions_or_singleton(Issuer::P2ConditionsOrSingleton, false)]
 #[case::other(Issuer::Other, false)]
 fn test_clear_signing_melt_vault_held_revocable_cat(
     #[case] issuer: Issuer,
@@ -492,6 +496,14 @@ fn test_clear_signing_melt_vault_held_revocable_cat(
         Issuer::OtherVault => P2Singleton::new(Bytes32::new([7; 32]), 0)
             .tree_hash()
             .into(),
+        Issuer::P2ConditionsOrSingleton => P2ConditionsOrSingleton::from_quoted_conditions_hash(
+            s.alice.info.launcher_id,
+            0,
+            Bytes32::new([1; 32]),
+            P2ConditionsOrSingletonVersion::FixedPuzzleMember,
+        )
+        .tree_hash()
+        .into(),
         Issuer::Other => s.other_puzzle_hash,
     };
     let nonces: &[usize] = if matches!(issuer, Issuer::RevealedNonce) {

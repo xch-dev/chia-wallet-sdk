@@ -23,6 +23,11 @@ use crate::{ClawbackInfo, CustodyInfo, P2SingletonInfo, ParsedAsset, Reveals};
 /// is too short to be a tree hash), so whichever path is spent outputs exactly the revealed conditions. Only the
 /// revocation layer's wrapping of `CREATE_COIN` differs between the paths (the p2 puzzle's are wrapped, the hidden
 /// puzzle's aren't), so the children can still differ, but the spend can be trusted like any other spend of the vault.
+///
+/// The exception is deliberately limited to [`P2Singleton`](crate::P2Singleton) paths. A
+/// [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) path is never trusted here, even if it's bound to the
+/// vault's message, so the unbound rule can't be sidestepped by holding the coin (or revoking it) with one. A bound one
+/// whose other path is a [`P2Singleton`](crate::P2Singleton) of the vault would be safe too, but no flow needs it.
 pub(crate) fn is_replaceable_revocable(
     asset: &ParsedAsset,
     clawback: Option<ClawbackInfo>,
