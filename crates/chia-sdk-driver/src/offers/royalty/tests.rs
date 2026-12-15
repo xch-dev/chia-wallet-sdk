@@ -98,6 +98,7 @@ impl Price {
 
 /// Coins of the asset a [`Price`] is paid in.
 #[derive(Clone, Copy)]
+#[allow(clippy::large_enum_variant)]
 enum Funds {
     Xch(Coin),
     Cat(Cat),

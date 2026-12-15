@@ -48,6 +48,15 @@ pub enum DriverError {
     #[error("invalid mod hash")]
     InvalidModHash,
 
+    /// A credential restriction layer solution can't be authorized by a verifiable credential,
+    /// because it doesn't contain the coin id of the coin being spent.
+    #[error("credential restriction solution is missing its coin id")]
+    MissingCredentialRestrictionCoinId,
+
+    /// A verifiable credential's proofs must have at least one key/value pair to build a tree.
+    #[error("verifiable credential proofs are empty")]
+    EmptyVcProofs,
+
     /// The metadata updater puzzle revealed to update an NFT's metadata doesn't hash to the NFT's
     /// metadata updater puzzle hash.
     #[error("metadata updater puzzle hash mismatch")]

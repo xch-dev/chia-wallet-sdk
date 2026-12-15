@@ -275,6 +275,9 @@ impl AssetInfo {
     }
 
     pub fn insert_cat(&self, asset_id: Bytes32, info: CatAssetInfo) -> Result<()> {
+        if let Some(restriction) = &info.credential_restriction {
+            crate::check_credential_restriction(&self.clvm.lock().unwrap(), restriction)?;
+        }
         self.inner.lock().unwrap().insert_cat(asset_id, info)?;
         Ok(())
     }

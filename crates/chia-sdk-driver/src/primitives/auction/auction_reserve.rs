@@ -6,6 +6,8 @@ use crate::{Cat, CatInfo};
 /// The coin that holds the winning bid, which is locked by the auction. Bids can be placed in XCH,
 /// or in a CAT (which may be revocable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// `Cat` is larger than `Coin`, but boxing it would make the enum lose `Copy`.
+#[allow(clippy::large_enum_variant)]
 pub enum AuctionReserve {
     /// A reserve of XCH, whose puzzle hash is the auction's lock puzzle hash.
     Xch(Coin),

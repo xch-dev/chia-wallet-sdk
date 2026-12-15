@@ -143,6 +143,48 @@
         },
         "return": "Vec<Cat>"
       },
+      "credential_restriction_with_flags": {
+        "args": {
+          "authorized_providers": "Vec<Bytes32>",
+          "flags": "Vec<String>"
+        },
+        "return": "CredentialRestriction"
+      },
+      "credential_restriction_authorized_providers": {
+        "args": {
+          "restriction": "CredentialRestriction"
+        },
+        "return": "Vec<Bytes32>"
+      },
+      "credential_restriction_flags": {
+        "args": {
+          "restriction": "CredentialRestriction"
+        },
+        "return": "Option<Vec<String>>"
+      },
+      "vc_authorization": {
+        "args": {
+          "vc": "Vc",
+          "proofs": "VcProofs",
+          "restriction": "CredentialRestriction"
+        },
+        "return": "Option<VcAuthorization>"
+      },
+      "authorize_cr_cat_spends": {
+        "args": {
+          "coin_spends": "Vec<CoinSpend>",
+          "vc": "Vc",
+          "proofs": "VcProofs"
+        },
+        "return": "CrCatAuthorizations"
+      },
+      "spend_pending_approval": {
+        "args": {
+          "pending_approval": "PendingApproval",
+          "nonce": "Bytes32"
+        },
+        "return": "Spend"
+      },
       "spend_p2_next_reward_distributor_epoch": {
         "args": {
           "cat": "Cat",

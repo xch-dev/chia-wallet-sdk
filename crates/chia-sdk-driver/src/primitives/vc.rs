@@ -32,6 +32,14 @@ pub use vc_info::*;
 #[cfg(test)]
 mod tests;
 
+/// VC test helpers shared with other tests, such as the CR-CAT tests.
+#[cfg(test)]
+pub(crate) mod vc_test_support {
+    pub(crate) use super::tests::{
+        LaunchedVc, launch_vc_with_proofs, submit_unsigned, validation_error,
+    };
+}
+
 /// The lineage proof that the covenant layer in a VC's transfer program needs.
 ///
 /// It's similar to the singleton's lineage proof, but the parent's inner puzzle hash is the hash

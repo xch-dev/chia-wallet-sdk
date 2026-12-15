@@ -222,7 +222,8 @@ impl RequestedPayments {
     ///
     /// The asset info of requested CATs, NFTs, and option contracts is added to the [`AssetInfo`].
     /// Returns [`DriverError::UnsupportedRequestedAsset`] if the puzzle isn't the settlement
-    /// payments puzzle, or a CAT, NFT, or option contract with it as the p2 puzzle.
+    /// payments puzzle, or a CAT (including a credential-restricted CAT), NFT, or option contract
+    /// with it as the p2 puzzle.
     pub fn parse(
         &mut self,
         allocator: &Allocator,
@@ -258,7 +259,7 @@ impl RequestedPayments {
                 .or_default()
                 .extend(notarized_payments);
 
-            let info = CatAssetInfo::new(cat.hidden_puzzle_hash);
+            let info = CatAssetInfo::from_cat_info(&cat);
             asset_info.insert_cat(cat.asset_id, info)?;
         } else if let Some((nft, _)) = NftInfo::parse(allocator, puzzle)?
             && nft.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()

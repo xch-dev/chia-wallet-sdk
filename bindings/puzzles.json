@@ -132,6 +132,9 @@
           "requested_asset": "Option<PartialOfferAsset>"
         },
         "return": "Option<PartialOffer>"
+      },
+      "parse_pending_approval": {
+        "return": "Option<PendingApproval>"
       }
     }
   },
@@ -180,7 +183,8 @@
     "fields": {
       "asset_id": "Bytes32",
       "hidden_puzzle_hash": "Option<Bytes32>",
-      "p2_puzzle_hash": "Bytes32"
+      "p2_puzzle_hash": "Bytes32",
+      "credential_restriction": "Option<CredentialRestriction>"
     },
     "methods": {
       "inner_puzzle_hash": {
@@ -196,7 +200,8 @@
     "fields": {
       "cat": "Cat",
       "spend": "Spend",
-      "hidden": "bool"
+      "hidden": "bool",
+      "vc_authorization": "Option<VcAuthorization>"
     },
     "methods": {
       "new": {

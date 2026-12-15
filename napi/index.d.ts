@@ -931,22 +931,26 @@ export declare class CatalogSlotValue {
 
 export declare class CatAssetInfo {
   clone(): CatAssetInfo
-  constructor(hiddenPuzzleHash?: Uint8Array | undefined | null)
+  constructor(hiddenPuzzleHash?: Uint8Array | undefined | null, credentialRestriction?: CredentialRestriction | undefined | null)
   get hiddenPuzzleHash(): Buffer | null
   set hiddenPuzzleHash(value: Uint8Array | undefined | null)
+  get credentialRestriction(): CredentialRestriction | null
+  set credentialRestriction(value: CredentialRestriction | undefined | null)
 }
 
 export declare class CatInfo {
   clone(): CatInfo
   innerPuzzleHash(): Buffer
   puzzleHash(): Buffer
-  constructor(assetId: Uint8Array, hiddenPuzzleHash: Uint8Array | undefined | null, p2PuzzleHash: Uint8Array)
+  constructor(assetId: Uint8Array, hiddenPuzzleHash: Uint8Array | undefined | null, p2PuzzleHash: Uint8Array, credentialRestriction?: CredentialRestriction | undefined | null)
   get assetId(): Buffer
   set assetId(value: Uint8Array)
   get hiddenPuzzleHash(): Buffer | null
   set hiddenPuzzleHash(value: Uint8Array | undefined | null)
   get p2PuzzleHash(): Buffer
   set p2PuzzleHash(value: Uint8Array)
+  get credentialRestriction(): CredentialRestriction | null
+  set credentialRestriction(value: CredentialRestriction | undefined | null)
 }
 
 export declare class CatSpend {
@@ -959,6 +963,8 @@ export declare class CatSpend {
   set spend(value: Spend)
   get hidden(): boolean
   set hidden(value: boolean)
+  get vcAuthorization(): VcAuthorization | null
+  set vcAuthorization(value: VcAuthorization | undefined | null)
 }
 
 export declare class Certificate {
@@ -1096,6 +1102,12 @@ export declare class Clvm {
   settlementSpend(notarizedPayments: Array<NotarizedPayment>): Spend
   spendSettlementCoin(coin: Coin, notarizedPayments: Array<NotarizedPayment>): void
   spendCats(catSpends: Array<CatSpend>): Array<Cat>
+  credentialRestrictionWithFlags(authorizedProviders: Array<Uint8Array>, flags: Array<string>): CredentialRestriction
+  credentialRestrictionAuthorizedProviders(restriction: CredentialRestriction): Array<Buffer>
+  credentialRestrictionFlags(restriction: CredentialRestriction): Array<string> | null
+  vcAuthorization(vc: Vc, proofs: VcProofs, restriction: CredentialRestriction): VcAuthorization | null
+  authorizeCrCatSpends(coinSpends: Array<CoinSpend>, vc: Vc, proofs: VcProofs): CrCatAuthorizations
+  spendPendingApproval(pendingApproval: PendingApproval, nonce: Uint8Array): Spend
   spendP2NextRewardDistributorEpoch(cat: Cat, info: P2NextRewardDistributorEpochCoinInfo, nextEpochStart: bigint, rewardDistributorInnerPuzzleHash: Uint8Array): CatSpend
   mintNfts(parentCoinId: Uint8Array, nftMints: Array<NftMint>): MintedNfts
   spendNft(nft: Nft, innerSpend: Spend): Nft
@@ -1675,6 +1687,17 @@ export declare class ControlledVaultRecovery {
   set version(value: VaultVersion)
 }
 
+export declare class CrCatAuthorizations {
+  clone(): CrCatAuthorizations
+  constructor(coinSpends: Array<CoinSpend>, authorizedCoinIds: Array<Uint8Array>, vcConditions: Array<Program>)
+  get coinSpends(): Array<CoinSpend>
+  set coinSpends(value: Array<CoinSpend>)
+  get authorizedCoinIds(): Array<Buffer>
+  set authorizedCoinIds(value: Array<Uint8Array>)
+  get vcConditions(): Array<Program>
+  set vcConditions(value: Array<Program>)
+}
+
 export declare class CreateCoin {
   clone(): CreateCoin
   constructor(puzzleHash: Uint8Array, amount: bigint, memos?: Program | undefined | null)
@@ -1716,6 +1739,13 @@ export declare class CreatePuzzleAnnouncement {
   constructor(message: Uint8Array)
   get message(): Buffer
   set message(value: Uint8Array)
+}
+
+export declare class CredentialRestriction {
+  clone(): CredentialRestriction
+  puzzleHash(innerPuzzleHash: Uint8Array): Buffer
+  authorizedProvidersHash(): Buffer
+  proofsCheckerHash(): Buffer
 }
 
 export declare class CuratedDatastoreFields {
@@ -3451,6 +3481,16 @@ export declare class PeerSimulator {
   coinState(coinId: Uint8Array): Promise<CoinState | null>
 }
 
+export declare class PendingApproval {
+  clone(): PendingApproval
+  puzzleHash(): Buffer
+  constructor(targetPuzzleHash: Uint8Array, amount: bigint)
+  get targetPuzzleHash(): Buffer
+  set targetPuzzleHash(value: Uint8Array)
+  get amount(): bigint
+  set amount(value: bigint)
+}
+
 export declare class PendingSpend {
   clone(): PendingSpend
   p2PuzzleHash(): Buffer
@@ -3708,6 +3748,7 @@ export declare class Puzzle {
   parseSplitter(): Splitter | null
   parsePartialOffer(coin: Coin, solution: Program, requestedAsset?: PartialOfferAsset | undefined | null): ParsedPartialOffer | null
   parseChildPartialOffer(parentCoin: Coin, parentSolution: Program, requestedAsset?: PartialOfferAsset | undefined | null): PartialOffer | null
+  parsePendingApproval(): PendingApproval | null
   constructor(puzzleHash: Uint8Array, program: Program, modHash: Uint8Array, args?: Program | undefined | null)
   get puzzleHash(): Buffer
   set puzzleHash(value: Uint8Array)
@@ -5155,6 +5196,21 @@ export declare class Vc {
   set info(value: VcInfo)
 }
 
+export declare class VcAuthorization {
+  clone(): VcAuthorization
+  constructor(proofOfInclusions: Program, proofCheckerSolution: Program, providerId: Uint8Array, vcLauncherId: Uint8Array, vcInnerPuzzleHash: Uint8Array)
+  get proofOfInclusions(): Program
+  set proofOfInclusions(value: Program)
+  get proofCheckerSolution(): Program
+  set proofCheckerSolution(value: Program)
+  get providerId(): Buffer
+  set providerId(value: Uint8Array)
+  get vcLauncherId(): Buffer
+  set vcLauncherId(value: Uint8Array)
+  get vcInnerPuzzleHash(): Buffer
+  set vcInnerPuzzleHash(value: Uint8Array)
+}
+
 export declare class VcCovenantProof {
   clone(): VcCovenantProof
   constructor(proof: Proof, parentMetadataHash?: Uint8Array | undefined | null)
@@ -5189,6 +5245,14 @@ export declare class VcMint {
   set vc(value: Vc)
   get parentConditions(): Array<Program>
   set parentConditions(value: Array<Program>)
+}
+
+export declare class VcProofs {
+  clone(): VcProofs
+  static fromFlags(flags: Array<string>): VcProofs
+  keys(): Array<string>
+  value(key: string): string | null
+  treeHash(): Buffer
 }
 
 export declare class VdfInfo {
@@ -5847,6 +5911,8 @@ export declare const enum VaultVersion {
   Legacy = 0,
   ForceSingletonRecreation = 1,
 }
+
+export declare function vcAuthorizationMessage(coinId: Uint8Array): Buffer
 
 export declare function vcEvePuzzleHash(launcherId: Uint8Array): Buffer
 

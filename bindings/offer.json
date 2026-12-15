@@ -177,7 +177,8 @@
     "new": true,
     "remote": true,
     "fields": {
-      "hidden_puzzle_hash": "Option<Bytes32>"
+      "hidden_puzzle_hash": "Option<Bytes32>",
+      "credential_restriction": "Option<CredentialRestriction>"
     }
   },
   "NftAssetInfo": {

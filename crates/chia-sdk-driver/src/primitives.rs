@@ -27,6 +27,7 @@ mod singleton;
 mod streamed_asset;
 mod vault;
 mod vc;
+mod vc_proofs;
 
 pub use bulletin::*;
 pub use cat::*;
@@ -45,6 +46,7 @@ pub use singleton::*;
 pub use streamed_asset::*;
 pub use vault::*;
 pub use vc::*;
+pub use vc_proofs::*;
 
 #[cfg(feature = "chip-0021")]
 mod fusion;

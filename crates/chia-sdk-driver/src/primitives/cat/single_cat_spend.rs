@@ -1,7 +1,7 @@
 use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::CoinProof;
 
-use crate::Spend;
+use crate::{Spend, VcAuthorization};
 
 /// The solution parameters for spending a single CAT coin with [`Cat::spend`](crate::Cat::spend).
 ///
@@ -21,6 +21,9 @@ pub struct SingleCatSpend {
     pub p2_spend: Spend,
     /// Whether to spend the hidden puzzle of the revocation layer instead of the p2 puzzle.
     pub revoke: bool,
+    /// The verifiable credential authorization for a credential-restricted CAT (CR-CAT). See
+    /// [`CatSpend::vc_authorization`](crate::CatSpend::vc_authorization).
+    pub vc_authorization: Option<VcAuthorization>,
 }
 
 impl SingleCatSpend {
@@ -40,6 +43,7 @@ impl SingleCatSpend {
             extra_delta: 0,
             p2_spend,
             revoke: false,
+            vc_authorization: None,
         }
     }
 }

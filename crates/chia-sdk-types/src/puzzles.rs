@@ -50,6 +50,7 @@
 
 mod augmented_condition;
 mod cat_makers;
+mod credential_restriction;
 mod everything_with_singleton;
 mod internal_custody;
 mod mips;
@@ -66,6 +67,7 @@ mod vc;
 
 pub use augmented_condition::*;
 pub use cat_makers::*;
+pub use credential_restriction::*;
 pub use everything_with_singleton::*;
 pub use internal_custody::*;
 pub use mips::*;

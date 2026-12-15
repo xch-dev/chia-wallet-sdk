@@ -42,7 +42,7 @@ fn spend(ctx: &mut SpendContext, coin: Coin, puzzle: NodePtr, solution: NodePtr)
     Ok(())
 }
 
-fn validation_error(result: Result<impl Sized, SimulatorError>) -> ErrorCode {
+pub(crate) fn validation_error(result: Result<impl Sized, SimulatorError>) -> ErrorCode {
     match result {
         Err(SimulatorError::Validation(code)) => code,
         Err(error) => panic!("unexpected error: {error}"),
@@ -52,7 +52,7 @@ fn validation_error(result: Result<impl Sized, SimulatorError>) -> ErrorCode {
 
 /// Submits the spends in the context without signing them. The signer runs every puzzle, so this
 /// is needed to see the validation error of a spend that raises.
-fn submit_unsigned(
+pub(crate) fn submit_unsigned(
     sim: &mut Simulator,
     ctx: &mut SpendContext,
 ) -> Result<IndexMap<Bytes32, CoinState>, SimulatorError> {
@@ -84,29 +84,29 @@ fn is_vc_spend(ctx: &mut SpendContext, sim: &Simulator, coin: Coin) -> Result<bo
 ///
 /// This is the starting point for tests that need a VC with proofs, such as spending CR-CATs.
 #[derive(Debug, Clone)]
-struct LaunchedVc {
-    owner: BlsPairWithCoin,
-    provider: BlsPairWithCoin,
-    did: Did,
-    vc: Vc,
+pub(crate) struct LaunchedVc {
+    pub(crate) owner: BlsPairWithCoin,
+    pub(crate) provider: BlsPairWithCoin,
+    pub(crate) did: Did,
+    pub(crate) vc: Vc,
 }
 
 impl LaunchedVc {
-    fn owner_p2(&self) -> StandardLayer {
+    pub(crate) fn owner_p2(&self) -> StandardLayer {
         StandardLayer::new(self.owner.pk)
     }
 
-    fn provider_p2(&self) -> StandardLayer {
+    pub(crate) fn provider_p2(&self) -> StandardLayer {
         StandardLayer::new(self.provider.pk)
     }
 
-    fn keys(&self) -> [SecretKey; 2] {
+    pub(crate) fn keys(&self) -> [SecretKey; 2] {
         [self.owner.sk.clone(), self.provider.sk.clone()]
     }
 }
 
 /// Creates a provider DID and launches a VC owned by a new key, without any proofs.
-fn launch_vc(sim: &mut Simulator, ctx: &mut SpendContext) -> Result<LaunchedVc> {
+pub(crate) fn launch_vc(sim: &mut Simulator, ctx: &mut SpendContext) -> Result<LaunchedVc> {
     let provider = sim.bls(1);
     let provider_p2 = StandardLayer::new(provider.pk);
     let (create_did, did) =
@@ -135,7 +135,7 @@ fn launch_vc(sim: &mut Simulator, ctx: &mut SpendContext) -> Result<LaunchedVc> 
 }
 
 /// Launches a VC and has its provider DID set the proof hash.
-fn launch_vc_with_proofs(
+pub(crate) fn launch_vc_with_proofs(
     sim: &mut Simulator,
     ctx: &mut SpendContext,
     proof_hash: Bytes32,

@@ -660,11 +660,7 @@ impl Offer {
                 .cat(asset_id)
                 .ok_or(DriverError::MissingAssetInfo)?;
 
-            let cat_info = CatInfo::new(
-                asset_id,
-                info.hidden_puzzle_hash,
-                SETTLEMENT_PAYMENT_HASH.into(),
-            );
+            let cat_info = info.cat_info(asset_id, SETTLEMENT_PAYMENT_HASH.into());
 
             let puzzle = cat_info.construct_puzzle(ctx, settlement)?;
             let solution = SettlementPaymentsSolution::new(notarized_payments);

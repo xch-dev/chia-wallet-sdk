@@ -158,6 +158,10 @@ impl Clvm {
     pub fn spend_cats(&self, cat_spends: Vec<CatSpend>) -> Result<Vec<Cat>> {
         let mut ctx = self.0.lock().unwrap();
 
+        for cat_spend in &cat_spends {
+            crate::check_cat_info(&ctx, &cat_spend.cat.info)?;
+        }
+
         Ok(Cat::spend_all(
             &mut ctx,
             &cat_spends.into_iter().map(Into::into).collect::<Vec<_>>(),
@@ -187,6 +191,7 @@ impl Clvm {
                 solution: Program(self.0.clone(), solution),
             },
             hidden: false,
+            vc_authorization: None,
         })
     }
 

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use chia_protocol::Bytes32;
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 
-use crate::{CatInfo, DriverError, HashedPtr};
+use crate::{CatInfo, CredentialRestriction, DriverError, HashedPtr};
 
 /// The information needed to construct the puzzles of the non-XCH assets in an offer.
 ///
@@ -66,13 +66,10 @@ impl AssetInfo {
 
         let info = self.cat(asset_id).ok_or(DriverError::MissingAssetInfo)?;
 
-        Ok(CatInfo::new(
-            asset_id,
-            info.hidden_puzzle_hash,
-            SETTLEMENT_PAYMENT_HASH.into(),
-        )
-        .puzzle_hash()
-        .into())
+        Ok(info
+            .cat_info(asset_id, SETTLEMENT_PAYMENT_HASH.into())
+            .puzzle_hash()
+            .into())
     }
 
     /// The asset id of the known CAT whose settlement coins have the given puzzle hash, or `None`
@@ -170,17 +167,48 @@ impl AssetInfo {
     }
 }
 
-/// The information needed to construct the puzzle of a CAT, other than its asset id.
+/// The information needed to construct the puzzle of a CAT, other than its asset id and p2
+/// puzzle hash.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CatAssetInfo {
     /// The hidden puzzle hash of the revocation layer, if the CAT is revocable.
     pub hidden_puzzle_hash: Option<Bytes32>,
+    /// The credential restriction layer, if the CAT is a credential-restricted CAT (CR-CAT).
+    /// The settlement coins of a CR-CAT have the settlement payments puzzle inside this layer.
+    pub credential_restriction: Option<CredentialRestriction>,
 }
 
 impl CatAssetInfo {
-    /// Creates a [`CatAssetInfo`].
+    /// Creates a [`CatAssetInfo`] for a CAT without a credential restriction layer.
     pub fn new(hidden_puzzle_hash: Option<Bytes32>) -> Self {
-        Self { hidden_puzzle_hash }
+        Self {
+            hidden_puzzle_hash,
+            credential_restriction: None,
+        }
+    }
+
+    /// Returns a copy with the credential restriction layer set, for a credential-restricted CAT
+    /// (CR-CAT), or removed if it's [`None`].
+    #[must_use]
+    pub fn with_credential_restriction(
+        self,
+        credential_restriction: Option<CredentialRestriction>,
+    ) -> Self {
+        Self {
+            credential_restriction,
+            ..self
+        }
+    }
+
+    /// The asset info of a CAT, which is its [`CatInfo`] without the asset id or p2 puzzle hash.
+    pub fn from_cat_info(info: &CatInfo) -> Self {
+        Self::new(info.hidden_puzzle_hash).with_credential_restriction(info.credential_restriction)
+    }
+
+    /// The [`CatInfo`] of a coin of this CAT with the given p2 puzzle hash.
+    pub fn cat_info(&self, asset_id: Bytes32, p2_puzzle_hash: Bytes32) -> CatInfo {
+        CatInfo::new(asset_id, self.hidden_puzzle_hash, p2_puzzle_hash)
+            .with_credential_restriction(self.credential_restriction)
     }
 }
 

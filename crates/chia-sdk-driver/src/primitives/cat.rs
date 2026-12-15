@@ -14,15 +14,22 @@ use clvm_traits::FromClvm;
 use clvm_utils::ToTreeHash;
 use clvmr::{Allocator, NodePtr};
 
-use crate::{CatLayer, DriverError, Layer, Puzzle, RevocationLayer, Spend, SpendContext};
+use crate::{
+    CatLayer, CredentialRestrictionLayer, DriverError, Layer, Puzzle, RevocationLayer, Spend,
+    SpendContext,
+};
 
 mod cat_info;
 mod cat_spend;
+mod cr_cat;
+#[cfg(test)]
+mod cr_cat_tests;
 mod parsed_cat;
 mod single_cat_spend;
 
 pub use cat_info::*;
 pub use cat_spend::*;
+pub use cr_cat::*;
 pub use parsed_cat::*;
 pub use single_cat_spend::*;
 
@@ -309,6 +316,7 @@ impl Cat {
                         0
                     },
                     revoke: item.hidden,
+                    vc_authorization: item.vc_authorization,
                 },
             )?;
         }
@@ -325,12 +333,33 @@ impl Cat {
     pub fn spend(&self, ctx: &mut SpendContext, info: SingleCatSpend) -> Result<(), DriverError> {
         let mut spend = info.p2_spend;
 
+        if let Some(credential_restriction) = self.info.credential_restriction
+            && !info.revoke
+        {
+            let coin_id = self.coin.coin_id();
+            let solution = match info.vc_authorization {
+                Some(authorization) => authorization.solution(coin_id, spend.solution),
+                None => {
+                    credential_restriction.unauthorized_solution(ctx, coin_id, spend.solution)?
+                }
+            };
+            spend = Spend::new(
+                credential_restriction.construct_puzzle(ctx, spend.puzzle)?,
+                ctx.alloc(&solution)?,
+            );
+        }
+
         if let Some(hidden_puzzle_hash) = self.info.hidden_puzzle_hash {
-            spend = RevocationLayer::new(hidden_puzzle_hash, self.info.p2_puzzle_hash)
-                .construct_spend(
-                    ctx,
-                    RevocationSolution::new(info.revoke, spend.puzzle, spend.solution),
-                )?;
+            let inner_puzzle_hash = match self.info.credential_restriction {
+                Some(credential_restriction) => credential_restriction
+                    .puzzle_hash(self.info.p2_puzzle_hash.into())
+                    .into(),
+                None => self.info.p2_puzzle_hash,
+            };
+            spend = RevocationLayer::new(hidden_puzzle_hash, inner_puzzle_hash).construct_spend(
+                ctx,
+                RevocationSolution::new(info.revoke, spend.puzzle, spend.solution),
+            )?;
         }
 
         spend = CatLayer::new(self.info.asset_id, spend.puzzle).construct_spend(
@@ -375,7 +404,8 @@ impl Cat {
     }
 
     /// Creates a new [`Cat`] that represents a child of this one.
-    /// The child will not have a revocation layer.
+    /// The child will not have a revocation layer, or a credential restriction layer, since the
+    /// hidden puzzle's output isn't wrapped in either.
     ///
     /// If you need to construct a child with the same revocation layer, use [`Cat::child`].
     pub fn unrevocable_child(&self, p2_puzzle_hash: Bytes32, amount: u64) -> Self {
@@ -383,6 +413,7 @@ impl Cat {
             CatInfo {
                 p2_puzzle_hash,
                 hidden_puzzle_hash: None,
+                credential_restriction: None,
                 ..self.info
             },
             amount,
@@ -437,6 +468,31 @@ impl Cat {
                 p2_puzzle: Puzzle::parse(allocator, revocation_solution.puzzle),
                 p2_solution: revocation_solution.solution,
                 revoked: revocation_solution.hidden,
+            }))
+        } else if let Some(cr_layer) =
+            CredentialRestrictionLayer::<Puzzle>::parse_puzzle(allocator, cat_layer.inner_puzzle)?
+        {
+            let cr_solution = CredentialRestrictionLayer::<Puzzle>::parse_solution(
+                allocator,
+                cat_solution.inner_puzzle_solution,
+            )?;
+
+            let cat = Self::new(
+                coin,
+                cat_solution.lineage_proof,
+                CatInfo::new(
+                    cat_layer.asset_id,
+                    None,
+                    cr_layer.inner_puzzle.curried_puzzle_hash().into(),
+                )
+                .with_credential_restriction(Some(cr_layer.restriction)),
+            );
+
+            Ok(Some(ParsedCat {
+                cat,
+                p2_puzzle: cr_layer.inner_puzzle,
+                p2_solution: cr_solution.inner_solution,
+                revoked: false,
             }))
         } else {
             let cat = Self::new(
@@ -522,6 +578,7 @@ impl Cat {
             parent_solution.inner_puzzle_solution,
         );
         let mut revoke = false;
+        let mut credential_restriction = None;
 
         if let Some(revocation_layer) =
             RevocationLayer::parse_puzzle(allocator, parent_layer.inner_puzzle)?
@@ -534,12 +591,25 @@ impl Cat {
 
             inner_spend = Spend::new(revocation_solution.puzzle, revocation_solution.solution);
             revoke = revocation_solution.hidden;
+        } else if let Some(cr_layer) = CredentialRestrictionLayer::<Puzzle>::parse_puzzle(
+            allocator,
+            parent_layer.inner_puzzle,
+        )? {
+            let cr_solution = CredentialRestrictionLayer::<Puzzle>::parse_solution(
+                allocator,
+                parent_solution.inner_puzzle_solution,
+            )?;
+
+            credential_restriction = Some(cr_layer.restriction);
+            p2_puzzle_hash = cr_layer.inner_puzzle.curried_puzzle_hash().into();
+            inner_spend = Spend::new(cr_layer.inner_puzzle.ptr(), cr_solution.inner_solution);
         }
 
         let cat = Cat::new(
             parent_coin,
             parent_solution.lineage_proof,
-            CatInfo::new(parent_layer.asset_id, hidden_puzzle_hash, p2_puzzle_hash),
+            CatInfo::new(parent_layer.asset_id, hidden_puzzle_hash, p2_puzzle_hash)
+                .with_credential_restriction(credential_restriction),
         );
 
         let output = run_puzzle(allocator, inner_spend.puzzle, inner_spend.solution)?;

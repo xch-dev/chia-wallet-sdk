@@ -4,7 +4,7 @@ use chia_puzzle_types::LineageProof;
 use chia_sdk_driver::{Cat, CatInfo, CatSpend as SdkCatSpend};
 use clvm_utils::TreeHash;
 
-use crate::{Program, Puzzle, Spend};
+use crate::{Program, Puzzle, Spend, VcAuthorization};
 
 pub trait CatExt {
     fn child_lineage_proof(&self) -> Result<LineageProof>;
@@ -46,6 +46,7 @@ pub struct CatSpend {
     pub cat: Cat,
     pub spend: Spend,
     pub hidden: bool,
+    pub vc_authorization: Option<VcAuthorization>,
 }
 
 impl CatSpend {
@@ -54,6 +55,7 @@ impl CatSpend {
             cat,
             spend,
             hidden: false,
+            vc_authorization: None,
         })
     }
 
@@ -62,6 +64,7 @@ impl CatSpend {
             cat,
             spend,
             hidden: true,
+            vc_authorization: None,
         })
     }
 }
@@ -72,6 +75,7 @@ impl From<CatSpend> for SdkCatSpend {
             cat: value.cat,
             spend: value.spend.into(),
             hidden: value.hidden,
+            vc_authorization: value.vc_authorization.map(Into::into),
         }
     }
 }

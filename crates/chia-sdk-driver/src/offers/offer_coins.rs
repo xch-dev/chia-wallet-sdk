@@ -132,8 +132,8 @@ impl OfferCoins {
     /// example when combining offers.
     ///
     /// Returns [`DriverError::ConflictingOfferInputs`] if a coin, NFT, or option contract is in
-    /// both, [`DriverError::IncompatibleAssetInfo`] if revocable and non-revocable CATs with the
-    /// same asset id are combined, or [`DriverError::FeeOverflow`] if the total fee overflows.
+    /// both, [`DriverError::IncompatibleAssetInfo`] if revocable and non-revocable CATs (or CATs
+    /// with different credential restrictions) with the same asset id are combined, or [`DriverError::FeeOverflow`] if the total fee overflows.
     pub fn extend(&mut self, other: Self) -> Result<(), DriverError> {
         for coin in other.xch {
             if self.xch.iter().any(|c| c.coin_id() == coin.coin_id()) {
@@ -147,12 +147,13 @@ impl OfferCoins {
             let existing = self.cats.entry(asset_id).or_default();
 
             for cat in cats {
-                // Revocable and non-revocable CATs with the same asset id are different assets, but
-                // offered amounts are keyed by asset id alone.
-                if existing
-                    .iter()
-                    .any(|c| c.info.hidden_puzzle_hash != cat.info.hidden_puzzle_hash)
-                {
+                // Revocable and non-revocable CATs (or CATs with different credential restrictions)
+                // with the same asset id are different assets, but offered amounts are keyed by
+                // asset id alone.
+                if existing.iter().any(|c| {
+                    c.info.hidden_puzzle_hash != cat.info.hidden_puzzle_hash
+                        || c.info.credential_restriction != cat.info.credential_restriction
+                }) {
                     return Err(DriverError::IncompatibleAssetInfo);
                 }
 
@@ -222,7 +223,7 @@ impl OfferCoins {
                     self.cats.entry(cat.info.asset_id).or_default().push(cat);
                 }
 
-                let info = CatAssetInfo::new(cat.info.hidden_puzzle_hash);
+                let info = CatAssetInfo::from_cat_info(&cat.info);
                 asset_info.insert_cat(cat.info.asset_id, info)?;
             }
         }

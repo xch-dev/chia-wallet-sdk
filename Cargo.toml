@@ -67,6 +67,8 @@ cargo_common_metadata = "allow"
 result_large_err = "allow"
 format_push_string = "allow"
 implicit_hasher = "allow"
+# `Cat` (and enums containing it) are `Copy` but larger than the 256 byte limit
+large_types_passed_by_value = "allow"
 
 [lints]
 workspace = true

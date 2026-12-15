@@ -49,6 +49,8 @@ impl BagAsset {
 
 /// A coin in a bag, either a node that can be spent to unroll the bag further or a payment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// `Cat` is larger than `Coin`, but boxing it would make the enum lose `Copy`.
+#[allow(clippy::large_enum_variant)]
 pub enum BagCoin {
     /// A coin in a bag of XCH.
     Xch(Coin),

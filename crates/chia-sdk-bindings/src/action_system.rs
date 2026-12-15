@@ -72,12 +72,14 @@ impl Spends {
     }
 
     pub fn add_cat(&self, cat: Cat) -> Result<()> {
+        crate::check_cat_info(&self.clvm.lock().unwrap(), &cat.info)?;
         self.spends.lock().unwrap().add(cat);
 
         Ok(())
     }
 
     pub fn add_cat_for_revocation(&self, cat: Cat) -> Result<()> {
+        crate::check_cat_info(&self.clvm.lock().unwrap(), &cat.info)?;
         self.spends.lock().unwrap().add_for_revocation(cat)?;
 
         Ok(())

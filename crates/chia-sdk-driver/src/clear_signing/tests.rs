@@ -1231,6 +1231,7 @@ fn test_clear_signing_minimum_extra_delta() -> Result<()> {
             prev_subtotal: 0,
             extra_delta: i64::MIN,
             revoke: false,
+            vc_authorization: None,
         },
     )?;
 
@@ -1302,6 +1303,7 @@ fn test_clear_signing_unknown_tail_issuance() -> Result<()> {
             prev_subtotal: 0,
             extra_delta: -1000,
             revoke: false,
+            vc_authorization: None,
         },
     )?;
 
@@ -1383,6 +1385,7 @@ pub(super) fn melt_eve_cat(
             prev_subtotal: 0,
             extra_delta: -1000,
             revoke: false,
+            vc_authorization: None,
         },
     )?;
 
@@ -5241,6 +5244,7 @@ fn test_clear_signing_wrong_launcher_id() -> Result<()> {
 
 /// A coin offered by a one-sided offer, which is spent as a settlement coin by the taker.
 #[derive(Debug, Clone, Copy)]
+#[allow(clippy::large_enum_variant)]
 enum OfferedCoin {
     Xch(Coin),
     Cat(Cat),

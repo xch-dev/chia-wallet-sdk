@@ -1,0 +1,85 @@
+{
+  "vc_authorization_message": {
+    "type": "function",
+    "args": {
+      "coin_id": "Bytes32"
+    },
+    "return": "Bytes32"
+  },
+  "CredentialRestriction": {
+    "type": "class",
+    "remote": true,
+    "methods": {
+      "puzzle_hash": {
+        "args": {
+          "inner_puzzle_hash": "TreeHash"
+        },
+        "return": "TreeHash"
+      },
+      "authorized_providers_hash": {
+        "return": "TreeHash"
+      },
+      "proofs_checker_hash": {
+        "return": "TreeHash"
+      }
+    }
+  },
+  "VcProofs": {
+    "type": "class",
+    "remote": true,
+    "methods": {
+      "from_flags": {
+        "type": "factory",
+        "args": {
+          "flags": "Vec<String>"
+        }
+      },
+      "keys": {
+        "return": "Vec<String>"
+      },
+      "value": {
+        "args": {
+          "key": "String"
+        },
+        "return": "Option<String>"
+      },
+      "tree_hash": {
+        "return": "TreeHash"
+      }
+    }
+  },
+  "VcAuthorization": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "proof_of_inclusions": "Program",
+      "proof_checker_solution": "Program",
+      "provider_id": "Bytes32",
+      "vc_launcher_id": "Bytes32",
+      "vc_inner_puzzle_hash": "Bytes32"
+    }
+  },
+  "CrCatAuthorizations": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "coin_spends": "Vec<CoinSpend>",
+      "authorized_coin_ids": "Vec<Bytes32>",
+      "vc_conditions": "Vec<Program>"
+    }
+  },
+  "PendingApproval": {
+    "type": "class",
+    "new": true,
+    "remote": true,
+    "fields": {
+      "target_puzzle_hash": "Bytes32",
+      "amount": "u64"
+    },
+    "methods": {
+      "puzzle_hash": {
+        "return": "TreeHash"
+      }
+    }
+  }
+}
