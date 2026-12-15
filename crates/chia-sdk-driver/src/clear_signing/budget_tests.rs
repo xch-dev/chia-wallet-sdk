@@ -344,27 +344,18 @@ fn test_failing_reveal_uses_up_budget() -> Result<()> {
     let failing = junk_bulletin(&mut ctx, 1, &burner(10_000, true))?;
     let cheap = junk_bulletin(&mut ctx, 2, "(q . ())")?;
 
-    // A failing spend that isn't linked is ignored, as long as nothing else needs to be run afterwards.
-    let tx = parse_with_limits(
-        &mut ctx,
-        &alice,
+    // Its cost isn't known, so it uses up the budget, and the parse fails at the next step that's charged. Otherwise,
+    // it could burn almost all of the budget before raising an error, again and again. A transaction with a puzzle
+    // that fails can't be valid on chain anyway. The error says why, since raising the budget wouldn't help.
+    for coin_spends in [
         std::slice::from_ref(&failing),
-        ClearSigningLimits::default(),
-    )??;
-    assert_eq!(tx.spends.len(), 1);
-
-    // Its cost isn't known, so it uses up the budget, and the next puzzle that's run fails. Otherwise, it could burn
-    // almost all of the budget before raising an error, again and again. The error says why, since raising the
-    // budget wouldn't help.
-    assert!(matches!(
-        parse_with_limits(
-            &mut ctx,
-            &alice,
-            &[failing, cheap.clone()],
-            ClearSigningLimits::default()
-        )?,
-        Err(DriverError::FailedPuzzleUsedUpCostBudget)
-    ));
+        &[failing.clone(), cheap.clone()],
+    ] {
+        assert!(matches!(
+            parse_with_limits(&mut ctx, &alice, coin_spends, ClearSigningLimits::default())?,
+            Err(DriverError::FailedPuzzleUsedUpCostBudget)
+        ));
+    }
 
     // The cheap spend is fine on its own.
     let tx = parse_with_limits(&mut ctx, &alice, &[cheap], ClearSigningLimits::default())??;

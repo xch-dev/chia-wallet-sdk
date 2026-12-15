@@ -591,6 +591,15 @@ impl Reveals {
         self.bags.get(&(root_hash, asset)).map(AsRef::as_ref)
     }
 
+    /// Like [`Reveals::bag`], but shares the bag, so that the reveals can be borrowed mutably while it's in use.
+    pub(crate) fn shared_bag(
+        &self,
+        root_hash: Bytes32,
+        asset: BagAsset,
+    ) -> Option<Arc<SecureTheBag>> {
+        self.bags.get(&(root_hash, asset)).cloned()
+    }
+
     /// The custody hash and coin revealed for the vault being signed for, if any. These haven't been checked yet.
     pub fn signing_vault(&self) -> Option<RevealedSigningVault> {
         self.signing_vault

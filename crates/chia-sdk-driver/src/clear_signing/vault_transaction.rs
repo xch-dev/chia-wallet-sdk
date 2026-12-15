@@ -946,7 +946,6 @@ fn parse_vault(
     // were last revisited.
     let mut unasserted: IndexSet<Bytes32> = IndexSet::new();
     let mut revisited_count = verified_spends.len();
-    let mut scanned_once = false;
 
     // Once a clawback has expired, anyone can push it through to the receiver without a signature, so the vault
     // only asserts that the clawback coin is spent. The coin can then only be spent by its receiver (the receiver
@@ -1051,15 +1050,11 @@ fn parse_vault(
         }
 
         // A chain of push-throughs that each assert the next can take a round per link, and every round scans every
-        // revealed coin spend, so the scans after the first are charged. The first is linear in the reveals, so
-        // a transaction without push-throughs isn't charged for it.
-        if scanned_once {
-            let scanned = reveals.coin_spends().count() as u64;
-            reveals
-                .budget_mut()
-                .charge(STEP_COST.saturating_mul(scanned))?;
-        }
-        scanned_once = true;
+        // revealed coin spend, so the scans are charged.
+        let scanned = reveals.coin_spends().count() as u64;
+        reveals
+            .budget_mut()
+            .charge(STEP_COST.saturating_mul(scanned))?;
 
         // The revealed coin spends are iterated in order rather than the parsed spends, which are unordered.
         let push_throughs: Vec<(Bytes32, ClawbackV2)> = reveals

@@ -28,9 +28,10 @@ pub const CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES: usize = 8 * 1024 * 1024;
 ///   [`DriverError::FailedPuzzleUsedUpCostBudget`](crate::DriverError::FailedPuzzleUsedUpCostBudget) if a puzzle that
 ///   failed used it up.
 ///
-/// The defaults leave plenty of room for the largest transactions that Cloud Wallet builds. Clawbacks, p2 puzzles, bags and vault
-/// nonces aren't counted as reveals, since they don't contain CLVM to run, and the work they cause is in proportion to
-/// their own size.
+/// The defaults leave plenty of room for the largest transactions that Cloud Wallet builds. Clawbacks, p2 puzzles,
+/// bags and vault nonces aren't counted as reveals, since they don't contain CLVM to run. The work they cause is in
+/// proportion to their own size, or charged to [`max_cost`](Self::max_cost) where the transaction can repeat it (such
+/// as copying a bag's payments for each child that pays the bag).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClearSigningLimits {
     /// The total CLVM cost that parsing can use, shared by every puzzle that's run (such as the inner puzzle of a CAT,

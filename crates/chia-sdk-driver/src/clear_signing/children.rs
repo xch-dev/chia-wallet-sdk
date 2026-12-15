@@ -282,22 +282,15 @@ fn calculate_transfer_type(
     // and that amount to the payments. As with any revocable CAT, the issuer can still revoke the root or its nodes
     // before then. If the amount is less, the root can't be spent. If it's more, the rest is lost to fees, which isn't
     // something we want to show as a bag.
-    let bag_payments = bag_asset
-        .and_then(|bag_asset| reveals.bag(memos.p2_puzzle_hash, bag_asset))
+    if let Some(bag) = bag_asset
+        .and_then(|bag_asset| reveals.shared_bag(memos.p2_puzzle_hash, bag_asset))
         .filter(|bag| bag.total_amount() == input_amount)
-        .map(|bag| bag.payments().len());
-
-    // Every child with the root hash gets its own copy of the bag's payments, so the copies are charged.
-    if let Some(bag_payments) = bag_payments {
+    {
+        // Every child with the root hash gets its own copy of the bag's payments, so the copies are charged.
         reveals
             .budget_mut()
-            .charge(STEP_COST.saturating_mul(bag_payments as u64))?;
-    }
+            .charge(STEP_COST.saturating_mul(bag.payments().len() as u64))?;
 
-    if let Some(bag_asset) = bag_asset
-        && let Some(bag) = reveals.bag(memos.p2_puzzle_hash, bag_asset)
-        && bag.total_amount() == input_amount
-    {
         // An offer in this transaction can't settle a payment that's only created once the bag is unrolled, so a
         // payment to the settlement puzzle is anyone can spend, rather than offered.
         let payments = bag
