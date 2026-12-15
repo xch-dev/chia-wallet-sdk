@@ -5873,50 +5873,81 @@ fn test_clear_signing_offer_nonce_bound(
     Ok(())
 }
 
-#[rstest]
-fn test_clear_signing_asserted_spend_doesnt_bind_nonce(
-    #[values(false, true)] asserted: bool,
-) -> Result<()> {
+/// A spend that's only verified because the vault asserts it doesn't bind a nonce unless it descends from a spend that
+/// does, since any number of transactions confirmed together can assert the same spend. Here the asserted spend is of
+/// the child of a clawback push-through, which anyone can make, and its p2 puzzle is a quoted list of conditions, so it
+/// doesn't receive a message from the vault.
+#[test]
+fn test_clear_signing_asserted_spend_doesnt_bind_nonce() -> Result<()> {
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
 
-    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
-    let coin = vault_coin(&alice, 1000);
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
 
-    // The payment is notarized with the id of a coin that the vault doesn't spend. Asserting that the coin is spent
-    // doesn't bind it, since another transaction confirmed with this one can assert the same spend.
-    let other_coin_id = Bytes32::new([7; 32]);
+    sim.set_next_timestamp(2000)?;
+
+    let child_spend =
+        ctx.delegated_spend(Conditions::new().create_coin(alice.p2_puzzle_hash, 1, Memos::None))?;
+    let child_puzzle_hash: Bytes32 = ctx.tree_hash(child_spend.puzzle).into();
+
+    // An expired clawback whose receiver is the quoted conditions, so its push-through creates the child
+    let clawback = ClawbackV2::new(alice.p2_puzzle_hash, child_puzzle_hash, 1000, 1, false);
+    let actions = [Action::send(
+        Id::Xch,
+        clawback.tree_hash().into(),
+        1,
+        Memos::None,
+    )];
+
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+
+    let clawback_coin = Coin::new(
+        spends.xch.items[0].asset.coin_id(),
+        clawback.tree_hash().into(),
+        1,
+    );
+    let child_coin = Coin::new(clawback_coin.coin_id(), child_puzzle_hash, 1);
+
     let notarized_payment = NotarizedPayment::new(
-        other_coin_id,
+        Offer::nonce(vec![child_coin.coin_id()]),
         vec![Payment::new(alice.p2_puzzle_hash, 1000, Memos::None)],
     );
-    let notarized_payment_hash = tree_hash_notarized_payment(&ctx, &notarized_payment);
+    let vault_conditions = Conditions::new()
+        .assert_concurrent_spend(clawback_coin.coin_id())
+        .assert_concurrent_spend(child_coin.coin_id())
+        .assert_seconds_absolute(clawback.seconds)
+        .assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &notarized_payment),
+        ));
+
+    let mut result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
+    clawback.push_through_coin_spend(&mut ctx, clawback_coin)?;
+    ctx.spend(child_coin, child_spend)?;
+    result.spend_bundle.coin_spends.extend(ctx.take());
+
     let requested_payment =
         requested_payment_spend(&mut ctx, Bytes32::default(), &notarized_payment)?;
-
-    let mut vault_conditions = Conditions::new().assert_puzzle_announcement(announcement_id(
-        SETTLEMENT_PAYMENT_HASH.into(),
-        notarized_payment_hash,
-    ));
-
-    if asserted {
-        vault_conditions = vault_conditions.assert_concurrent_spend(other_coin_id);
-    }
-
-    let delegated_spend = ctx.delegated_spend(Conditions::new().create_coin(
-        alice.p2_puzzle_hash,
-        1000,
-        Memos::None,
-    ))?;
-
-    let tx = parse_linked_spend(
+    let coin_spends = [result.spend_bundle.coin_spends, vec![requested_payment]].concat();
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    reveals.reveal_clawback(clawback);
+    let tx = parse_vault_transaction(
+        reveals,
         &mut ctx,
-        &alice,
-        coin,
-        delegated_spend,
-        vault_conditions,
-        &[requested_payment],
-    )??;
+        alice.info.launcher_id,
+        result.delegated_spend,
+    )?;
+
+    // The child's spend is verified, with no clawback of its own and no vault message
+    let child = tx
+        .spends
+        .iter()
+        .find(|spend| spend.asset.coin() == child_coin)
+        .expect("the asserted spend is verified");
+    assert!(child.clawback.is_none());
+    assert!(!child.custody.receives_message());
 
     assert_eq!(tx.received_payments.len(), 1);
     assert!(!tx.received_payments[0].nonce_bound);
