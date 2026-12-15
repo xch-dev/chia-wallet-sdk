@@ -3,8 +3,10 @@ import asyncio
 import pytest
 
 from chia_wallet_sdk import (
+    Action,
     AggSigConstants,
     Clvm,
+    Id,
     InnerPuzzleMemo,
     K1Pair,
     MemberConfig,
@@ -22,8 +24,10 @@ from chia_wallet_sdk import (
     Signature,
     Simulator,
     SpendBundle,
+    Spends,
     VaultMessageProof,
     WrapperMemo,
+    bls_member_hash,
     calculate_vault_coin_message,
     calculate_vault_puzzle_message,
     force_1_of_2_restriction,
@@ -33,6 +37,7 @@ from chia_wallet_sdk import (
     prevent_vault_side_effects_restriction,
     r1_member_hash,
     sha256,
+    singleton_member_hash,
     timelock_restriction,
     to_hex,
     tree_hash_pair,
@@ -210,6 +215,110 @@ def test_clear_signing_vault_transaction():
         calculate_vault_coin_message(delegated_puzzle_hash, coin_id, genesis_challenge)
         == delegated_puzzle_hash + coin_id + genesis_challenge
     )
+
+
+def test_clear_signing_action_system_vault_transaction():
+    sim = Simulator()
+    clvm = Clvm()
+
+    config = MemberConfig().with_top_level(True)
+    key = sim.bls(0)
+    funding = sim.bls(1001)
+    bob = sim.bls(0)
+
+    # Mint a vault with a BLS key, and fund its first address.
+    mint = clvm.mint_vault(
+        funding.coin.coin_id(), bls_member_hash(config, key.pk, False), clvm.nil()
+    )
+    vault = mint.vault
+    launcher_id = vault.info.launcher_id
+    custody_hash = vault.info.custody_hash
+    p2_puzzle_hash = singleton_member_hash(config, launcher_id, False)
+
+    clvm.spend_coin(
+        funding.coin,
+        clvm.standard_spend(
+            funding.pk,
+            clvm.delegated_spend(
+                mint.parent_conditions + [clvm.create_coin(p2_puzzle_hash, 1000, None)]
+            ),
+        ),
+    )
+    sim.spend_coins(clvm.coin_spends(), [funding.sk])
+
+    # Issue a CAT and pay Bob, with the vault sending a message to each coin it spends.
+    spends = Spends(clvm, p2_puzzle_hash)
+    for coin in sim.unspent_coins(p2_puzzle_hash, False):
+        spends.add_xch(coin)
+
+    actions = [
+        Action.single_issue_cat(None, 600),
+        Action.send(Id.xch(), bob.puzzle_hash, 300, None),
+        Action.fee(100),
+    ]
+    finished = spends.prepare(spends.apply(actions))
+
+    conditions = [clvm.create_coin(custody_hash, 1, None)] + finished.unplaced_conditions()
+
+    for pending in finished.pending_spends():
+        coin = pending.coin()
+        delegated_spend = clvm.delegated_spend(pending.conditions())
+        conditions.append(
+            clvm.send_message(
+                23, delegated_spend.puzzle.tree_hash(), [clvm.alloc(coin.coin_id())]
+            )
+        )
+        mips = clvm.mips_spend(coin, delegated_spend)
+        mips.singleton_member(config, launcher_id, False, custody_hash, 1)
+        finished.insert(coin.coin_id(), mips.spend(pending.p2_puzzle_hash()))
+
+    outputs = finished.spend()
+    [cat] = outputs.cat(Id.new(0))
+
+    delegated_spend = clvm.delegated_spend(conditions)
+    mips = clvm.mips_spend(vault.coin, delegated_spend)
+    mips.bls_member(config, key.pk, False)
+    mips.spend_vault(vault)
+    coin_spends = clvm.coin_spends()
+
+    tx = parse_vault_transaction(
+        clvm, Reveals.from_coin_spends(clvm, coin_spends), launcher_id, delegated_spend
+    )
+
+    assert tx.vault_child is not None
+    assert tx.vault_child.custody_hash == custody_hash
+    assert tx.reserved_fee == 100
+    assert len(tx.issuances) == 1
+    assert tx.issuances[0].asset_id == cat.info.asset_id
+    assert tx.issuances[0].kind.is_unknown()
+    assert not tx.issuances[0].verified
+
+    children = [child for spend in tx.spends for child in spend.children]
+    assert any(
+        child.memos.p2_puzzle_hash == bob.puzzle_hash
+        and child.asset.coin().amount == 300
+        and child.transfer_type.is_sent()
+        for child in children
+    )
+    assert any(
+        child.asset.as_cat() is not None
+        and child.asset.as_cat().coin.coin_id() == cat.coin.coin_id()
+        for child in children
+    )
+
+    [xch] = [flow for flow in tx.asset_flows if flow.asset.is_xch()]
+    assert xch.input_amount == 1000
+    assert xch.output_amount == 300
+    assert xch.melted_amount == 600
+    assert xch.unaccounted_amount == 0
+
+    # The vault's key signs the coin message calculated from the summary.
+    message = calculate_vault_coin_message(
+        tx.delegated_puzzle_hash, vault.coin.coin_id(), AggSigConstants.testnet11().me()
+    )
+    sim.new_transaction(SpendBundle(coin_spends, key.sk.sign(message)))
+
+    assert len(sim.unspent_coins(bob.puzzle_hash, False)) == 2
 
 
 def test_vault_message_proof():

@@ -4243,6 +4243,37 @@ fn test_clear_signing_offer() -> Result<()> {
     assert_eq!(payment.asset, ClearSigningAsset::Xch);
     assert_eq!(payment.notarized_payment, notarized_payment);
 
+    // The maker's asset flows. The offered coin is sent to the settlement payments puzzle, which is left out of the
+    // output amount, so it's counted as unaccounted for, the same as a fee would be. This pins the current behaviour.
+    assert_eq!(
+        tx.asset_flows,
+        [
+            AssetFlow {
+                asset: ClearSigningAsset::Cat {
+                    asset_id: asset_id.unwrap(),
+                    hidden_puzzle_hash: None,
+                },
+                input_amount: 1000,
+                output_amount: 0,
+                issued_amount: 0,
+                melted_amount: 0,
+                received_amount: 0,
+                paid_amount: 0,
+                unaccounted_amount: 1000,
+            },
+            AssetFlow {
+                asset: ClearSigningAsset::Xch,
+                input_amount: 0,
+                output_amount: 0,
+                issued_amount: 0,
+                melted_amount: 0,
+                received_amount: 1000,
+                paid_amount: 0,
+                unaccounted_amount: 0,
+            },
+        ]
+    );
+
     // Take the offer
     let settlement_cat = result.outputs.cats[0][0];
     let maker_bundle = result.spend_bundle;
@@ -4425,14 +4456,62 @@ fn test_clear_signing_nft_offer() -> Result<()> {
     assert_eq!(xch_payment.asset, ClearSigningAsset::Xch);
     assert_eq!(xch_payment.notarized_payment, notarized_payment);
 
+    // The maker's asset flows. The offered coin is sent to the settlement payments puzzle, which is left out of the
+    // output amount, so it's counted as unaccounted for, the same as a fee would be. This pins the current behaviour.
+    assert_eq!(
+        tx.asset_flows,
+        [
+            AssetFlow {
+                asset: ClearSigningAsset::Nft {
+                    launcher_id: nft.info.launcher_id,
+                    metadata: nft.info.metadata,
+                    metadata_updater_puzzle_hash: nft.info.metadata_updater_puzzle_hash,
+                    royalty_puzzle_hash: nft.info.royalty_puzzle_hash,
+                    royalty_basis_points: nft.info.royalty_basis_points,
+                },
+                input_amount: 1,
+                output_amount: 0,
+                issued_amount: 0,
+                melted_amount: 0,
+                received_amount: 0,
+                paid_amount: 0,
+                unaccounted_amount: 1,
+            },
+            AssetFlow {
+                asset: ClearSigningAsset::Xch,
+                input_amount: 0,
+                output_amount: 0,
+                issued_amount: 0,
+                melted_amount: 0,
+                received_amount: 1000,
+                paid_amount: 0,
+                unaccounted_amount: 0,
+            },
+        ]
+    );
+
     // Take the offer
     let settlement_nft = result.outputs.nfts[0];
     let maker_bundle = result.spend_bundle;
 
+    // The royalty is paid with `settle_royalty`, which makes the same payment as the maker asserted.
     let actions = [
         Action::settle(Id::Xch, notarized_payment.clone()),
-        Action::settle(Id::Xch, royalty_payment.clone()),
+        Action::settle_royalty(
+            &mut ctx,
+            Id::Xch,
+            nft.info.launcher_id,
+            nft.info.royalty_puzzle_hash,
+            30,
+        )?,
     ];
+    let Action::Settle(royalty_settlement) = &actions[1] else {
+        unreachable!("settle_royalty settles a payment");
+    };
+    assert_eq!(
+        tree_hash_notarized_payment(&ctx, &royalty_settlement.notarized_payment),
+        royalty_payment_hash
+    );
 
     let mut spends = Spends::new(bob.p2_puzzle_hash);
     spends.add(settlement_nft);
@@ -4721,6 +4800,25 @@ fn test_clear_signing_single_sided_offer() -> Result<()> {
     assert_eq!(tx.asserted_payments.len(), 0);
     assert_eq!(tx.received_payments.len(), 0);
     assert_eq!(tx.external_payments.len(), 0);
+
+    // The maker's asset flows. The offered coin is sent to the settlement payments puzzle, which is left out of the
+    // output amount, so it's counted as unaccounted for, the same as a fee would be. Nothing is requested in return. This pins the current behaviour.
+    assert_eq!(
+        tx.asset_flows,
+        [AssetFlow {
+            asset: ClearSigningAsset::Cat {
+                asset_id: asset_id.unwrap(),
+                hidden_puzzle_hash: None,
+            },
+            input_amount: 1000,
+            output_amount: 0,
+            issued_amount: 0,
+            melted_amount: 0,
+            received_amount: 0,
+            paid_amount: 0,
+            unaccounted_amount: 1000,
+        }]
+    );
 
     // Take the offer
     let settlement_cat = result.outputs.cats[0][0];
