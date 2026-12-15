@@ -291,7 +291,9 @@ pub(crate) fn parse_inner_spend_with_budget(
             }
             #[cfg(feature = "chip-0052")]
             RevealedP2Puzzle::PartialOffer(info) => {
-                super::partial_offer::parse_partial_offer_spend(reveals, allocator, info, solution)
+                super::partial_offer::parse_partial_offer_spend(
+                    reveals, allocator, info, solution, budget,
+                )
             }
         }
     } else if <match_quote!(NodePtr)>::from_clvm(allocator, puzzle.ptr()).is_ok() {
