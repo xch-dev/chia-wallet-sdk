@@ -133,6 +133,9 @@ pub fn parse_children(
         VecDeque::new()
     };
 
+    // The NFT child is the same for every odd output (the singleton layer only allows one), so it's parsed once.
+    let mut nft_child = None;
+
     for condition in conditions {
         if let Condition::CreateCoin(condition) = condition {
             match &asset {
@@ -161,15 +164,20 @@ pub fn parse_children(
                 // next NFT singleton coin in the lineage.
                 ParsedAsset::Nft(_) => {
                     if condition.amount % 2 == 1 {
-                        let Some(nft) = Nft::parse_child_with_budget(
-                            ctx,
-                            spend.coin,
-                            spend.puzzle,
-                            spend.solution,
-                            reveals.budget_mut(),
-                        )?
-                        else {
-                            return Err(DriverError::MissingChild);
+                        let nft = if let Some(nft) = nft_child {
+                            nft
+                        } else {
+                            let Some((nft, _)) = Nft::parse_child_with_transfer(
+                                ctx,
+                                spend.coin,
+                                spend.puzzle,
+                                spend.solution,
+                                reveals.budget_mut(),
+                            )?
+                            else {
+                                return Err(DriverError::MissingChild);
+                            };
+                            *nft_child.insert(nft)
                         };
 
                         let memos = parse_memos(reveals, ctx, *condition, true);

@@ -18,8 +18,8 @@ use crate::{
     AssertedNotarizedPayment, AssertedPayment, ClawbackInfo, ClawbackPath, ClawbackV2,
     ClearSigningAsset, ControlledVaultReceiver, ControlledVaultRecovery, CustodyInfo, DriverError,
     DropCoin, Facts, Issuance, IssuanceKind, Layer, LinkedOffer, P2ConditionsOrSingletonInfo,
-    P2SingletonInfo, ParsedAsset, ParsedChild, ParsedSpend, RevealedCoinSpend, Reveals, Spend,
-    SpendContext, TradeContext, TransferType, VAULT_CONTROLLER_MESSAGE_COIN_ID, VaultLayers,
+    P2SingletonInfo, ParsedAsset, ParsedChild, ParsedSpend, RevealedCoinSpend, Reveals, STEP_COST,
+    Spend, SpendContext, TradeContext, TransferType, VAULT_CONTROLLER_MESSAGE_COIN_ID, VaultLayers,
     VaultMessage, VaultOutput, build_linked_offer, get_extra_delta_message, mips_puzzle_hash,
     parse_asserted_requested_payments, parse_children, parse_delegated_spend, parse_run_cat_tail,
     parse_spend, parse_vault_controller_spend, parse_vault_delegated_spend,
@@ -471,7 +471,8 @@ pub fn parse_vault_transaction(
 ///   [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) spend that isn't bound to the vault's message, if the
 ///   options don't allow it.
 /// - [`DriverError::CostBudgetExceeded`] if parsing uses more than the [`ClearSigningLimits`](crate::ClearSigningLimits)
-///   allow, whether for spends that are linked to the vault or not. The limits on the number and size of reveals are
+///   allow, whether for spends that are linked to the vault or not, or [`DriverError::FailedPuzzleUsedUpCostBudget`]
+///   if a puzzle in a revealed spend failed, which uses up the budget. The limits on the number and size of reveals are
 ///   enforced by [`Reveals`] as they're revealed.
 ///
 /// # Example
@@ -554,7 +555,7 @@ pub fn parse_vault_transaction_with_options(
 ) -> Result<VaultTransaction, DriverError> {
     // The delegated spends weren't deserialized from bytes, so they can share nodes and stand for much larger trees.
     // Walking them is charged to the budget before they're hashed or parsed.
-    reveals.charge_delegated_spends(ctx, delegated_spend)?;
+    reveals.charge_delegated_puzzles(ctx, delegated_spend.puzzle)?;
 
     let signed_delegated_puzzle_hash = tree_hash(ctx, delegated_spend.puzzle).into();
 
@@ -793,7 +794,12 @@ fn parse_vault(
         let parsed_spend = match parse_spend(&mut reveals, ctx, &spend) {
             Ok(parsed_spend) => parsed_spend,
             // Running out of budget isn't specific to the spend, so it's never ignored.
-            Err(DriverError::CostBudgetExceeded) => return Err(DriverError::CostBudgetExceeded),
+            Err(
+                error @ (DriverError::CostBudgetExceeded
+                | DriverError::FailedPuzzleUsedUpCostBudget),
+            ) => {
+                return Err(error);
+            }
             Err(error) => {
                 parse_errors.insert(spend.coin.coin_id(), error);
                 continue;
@@ -1032,6 +1038,13 @@ fn parse_vault(
             && !unasserted.is_empty()
         {
             revisited_count = verified_spends.len();
+
+            // A chain of spends that each assert the next can take a round per link, and every round revisits every
+            // coin that isn't asserted yet, so the revisits are charged.
+            reveals
+                .budget_mut()
+                .charge(STEP_COST.saturating_mul(unasserted.len() as u64))?;
+
             stack.extend(unasserted.drain(..));
             continue;
         }
@@ -1127,6 +1140,10 @@ fn parse_vault(
 
     let p2_puzzle_hash_set = p2_puzzle_hashes.iter().copied().collect();
     let reserved_fee = facts.reserved_fees().try_into()?;
+
+    // Requested NFT payments are matched against every revealed owner of the NFT, both here and when building the
+    // linked offer.
+    reveals.charge_requested_nft_payments()?;
     let asserted_payments = parse_asserted_requested_payments(&reveals, &facts, ctx)?;
     let trade = TradeContext::new(&verified_spends, &issuances);
 
@@ -1146,6 +1163,7 @@ fn parse_vault(
     #[cfg(feature = "chip-0052")]
     super::partial_offer::check_created_partial_offers(&verified_spends, &p2_puzzle_hash_set)?;
 
+    reveals.charge_requested_nft_payments()?;
     let linked_offer = build_linked_offer(
         &reveals,
         ctx,

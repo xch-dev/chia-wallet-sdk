@@ -1,21 +1,33 @@
 use anyhow::Result;
 use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend, Program};
-use chia_puzzle_types::{Memos, singleton::SingletonArgs};
+use chia_puzzle_types::{
+    Memos,
+    nft::NftMetadata,
+    offer::{NotarizedPayment, SettlementPaymentsSolution},
+    singleton::SingletonArgs,
+};
+use chia_puzzles::{
+    NFT_METADATA_UPDATER_DEFAULT_HASH, SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH,
+};
 use chia_sdk_test::Simulator;
 use chia_sdk_types::{
     Conditions, MessageFlags, MessageSide,
-    puzzles::{EverythingWithSingletonTailArgs, EverythingWithSingletonTailSolution},
+    puzzles::{
+        EverythingWithSingletonTailArgs, EverythingWithSingletonTailSolution, SettlementPayment,
+    },
     run_puzzle_with_cost,
 };
 use chialisp::classic::clvm_tools::binutils::assemble;
+use clvm_traits::clvm_quote;
 use clvm_utils::ToTreeHash;
 use clvmr::{NodePtr, reduction::Reduction};
 
 use crate::{
     Action, BulletinLayer, CLEAR_SIGNING_DEFAULT_MAX_COST, CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES,
-    CLEAR_SIGNING_DEFAULT_MAX_REVEALS, ClearSigningLimits, DriverError, Id, Layer, ParsedAsset,
-    RevealedControlledVault, Reveals, Spend, SpendContext, TestP2Puzzle, TestVault, VAULT_AMOUNT,
-    VaultTransaction, cost_budget::TREE_NODE_COST, parse_vault_transaction,
+    CLEAR_SIGNING_DEFAULT_MAX_REVEALS, ClearSigningLimits, DriverError, HashedPtr, Id, Layer,
+    MetadataUpdate, NftInfo, ParsedAsset, Puzzle, RevealedControlledVault, Reveals, STEP_COST,
+    Spend, SpendContext, TestP2Puzzle, TestVault, UriKind, VAULT_AMOUNT, VaultTransaction,
+    parse_children, parse_spend, parse_vault_transaction,
 };
 
 /// A program that loops `iterations` times before returning nil, or raising an error if `raise` is set, so that it
@@ -43,7 +55,7 @@ fn junk_cost(source: &str) -> Result<u64> {
     let mut ctx = SpendContext::new();
     let puzzle = assemble(&mut ctx, source)?;
     let Reduction(cost, _) = run_puzzle_with_cost(&mut ctx, puzzle, NodePtr::NIL, u64::MAX, false)?;
-    Ok(cost + TREE_NODE_COST)
+    Ok(cost + STEP_COST)
 }
 
 /// The spend of a bulletin coin that isn't linked to the vault, whose inner puzzle is the program. It's run while
@@ -73,13 +85,26 @@ fn parse_with_limits(
     extra_coin_spends: &[CoinSpend],
     limits: ClearSigningLimits,
 ) -> Result<Result<VaultTransaction, DriverError>> {
-    let coin = Coin::new(Bytes32::new([42; 32]), vault.p2_puzzle_hash, 1000);
+    let conditions = Conditions::new().create_coin(vault.p2_puzzle_hash, 1000, Memos::None);
+    parse_with_conditions(ctx, vault, conditions, extra_coin_spends, limits)
+}
 
-    let delegated_spend = ctx.delegated_spend(Conditions::new().create_coin(
-        vault.p2_puzzle_hash,
-        1000,
-        Memos::None,
-    ))?;
+/// The coin of the vault that [`parse_with_conditions`] spends.
+fn linked_coin(vault: &TestVault) -> Coin {
+    Coin::new(Bytes32::new([42; 32]), vault.p2_puzzle_hash, 1000)
+}
+
+/// Like [`parse_with_limits`], with the conditions that the vault's coin outputs.
+fn parse_with_conditions(
+    ctx: &mut SpendContext,
+    vault: &TestVault,
+    conditions: Conditions,
+    extra_coin_spends: &[CoinSpend],
+    limits: ClearSigningLimits,
+) -> Result<Result<VaultTransaction, DriverError>> {
+    let coin = linked_coin(vault);
+
+    let delegated_spend = ctx.delegated_spend(conditions)?;
     let delegated_puzzle_hash = ctx.tree_hash(delegated_spend.puzzle);
 
     let TestP2Puzzle::P2Singleton(p2_singleton) = vault.p2_puzzles[&vault.p2_puzzle_hash.into()]
@@ -294,7 +319,8 @@ fn test_failing_reveal_uses_up_budget() -> Result<()> {
     assert_eq!(tx.spends.len(), 1);
 
     // Its cost isn't known, so it uses up the budget, and the next puzzle that's run fails. Otherwise, it could burn
-    // almost all of the budget before raising an error, again and again.
+    // almost all of the budget before raising an error, again and again. The error says why, since raising the
+    // budget wouldn't help.
     assert!(matches!(
         parse_with_limits(
             &mut ctx,
@@ -302,7 +328,7 @@ fn test_failing_reveal_uses_up_budget() -> Result<()> {
             &[failing, cheap.clone()],
             ClearSigningLimits::default()
         )?,
-        Err(DriverError::CostBudgetExceeded)
+        Err(DriverError::FailedPuzzleUsedUpCostBudget)
     ));
 
     // The cheap spend is fine on its own.
@@ -474,6 +500,343 @@ fn test_large_transaction_fits_default_limits() -> Result<()> {
         .collect();
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].memos.p2_puzzle_hash, bob_puzzle_hash);
+
+    Ok(())
+}
+
+/// Parses the revealed spend of the coin with [`parse_spend`] and [`parse_children`], and returns how much of the
+/// budget parsing its children used.
+fn children_cost(ctx: &mut SpendContext, reveals: &mut Reveals, coin_id: Bytes32) -> Result<u64> {
+    let spend = *reveals.coin_spend(coin_id).expect("the spend is revealed");
+    let parsed = parse_spend(reveals, ctx, &spend)?;
+    let conditions = parsed
+        .custody
+        .as_ref()
+        .expect("the spend has custody")
+        .conditions()
+        .to_vec();
+
+    let before = reveals.budget_mut().remaining().unwrap();
+    parse_children(reveals, ctx, &parsed.asset, spend, &conditions)?;
+    Ok(before - reveals.budget_mut().remaining().unwrap())
+}
+
+/// The coin spend in the transaction whose coin has the puzzle hash of an asset, rather than of the vault.
+fn asset_coin_id(vault: &TestVault, coin_spends: &[CoinSpend], amount: u64) -> Bytes32 {
+    coin_spends
+        .iter()
+        .find(|coin_spend| {
+            coin_spend.coin.puzzle_hash != vault.p2_puzzle_hash
+                && coin_spend.coin.amount == amount
+                && coin_spend.coin.parent_coin_info != Bytes32::default()
+        })
+        .expect("the asset is spent")
+        .coin
+        .coin_id()
+}
+
+#[test]
+fn test_cat_children_draw_from_budget() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1000)?;
+
+    let tail_puzzle = ctx.curry(EverythingWithSingletonTailArgs::new(
+        alice.info.launcher_id,
+        Bytes::default(),
+    ))?;
+    let tail_solution = ctx.alloc(&EverythingWithSingletonTailSolution::new(
+        alice.info.custody_hash.into(),
+    ))?;
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::issue_cat(
+            Spend::new(tail_puzzle, tail_solution),
+            None,
+            1000,
+        )],
+    )?;
+    let id = Id::Existing(result.outputs.cats[0][0].info.asset_id);
+
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::send(
+            id,
+            "bob".tree_hash().into(),
+            1000,
+            Memos::None,
+        )],
+    )?;
+    let coin_spends = &result.spend_bundle.coin_spends;
+    let coin_id = asset_coin_id(&alice, coin_spends, 1000);
+
+    // Running the CAT's inner spend and walking its output are charged.
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, coin_spends)?;
+    assert!(children_cost(&mut ctx, &mut reveals, coin_id)? > STEP_COST);
+
+    // So a budget that's too small for it fails.
+    let mut reveals =
+        Reveals::from_coin_spends_with_limits(&mut ctx, coin_spends, limits_with_cost(1))?;
+    assert!(matches!(
+        children_cost(&mut ctx, &mut reveals, coin_id)
+            .map_err(anyhow::Error::downcast::<DriverError>),
+        Err(Ok(DriverError::CostBudgetExceeded))
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn test_nft_child_draws_from_budget() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 2)?;
+
+    // Mints an NFT and spends its eve coin in the same transaction, and returns the coin spends and the eve coin.
+    let mut mint =
+        |ctx: &mut SpendContext, updates: Vec<Spend>| -> Result<(Vec<CoinSpend>, Bytes32)> {
+            let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+            let result = alice.spend(
+                &mut sim,
+                ctx,
+                &[
+                    Action::mint_nft(
+                        metadata,
+                        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+                        alice.p2_puzzle_hash,
+                        300,
+                        1,
+                    ),
+                    Action::update_nft(Id::New(0), updates, None),
+                ],
+            )?;
+            let coin_spends = result.spend_bundle.coin_spends;
+            let eve = coin_spends
+                .iter()
+                .find(|coin_spend| {
+                    coin_spend.coin.amount == 1
+                        && coin_spend.coin.puzzle_hash != alice.p2_puzzle_hash
+                        && coin_spend.coin.puzzle_hash != SINGLETON_LAUNCHER_HASH.into()
+                })
+                .expect("the eve coin is spent")
+                .coin
+                .coin_id();
+            Ok((coin_spends, eve))
+        };
+
+    // Spending the NFT without updating its metadata only runs its p2 spend.
+    let (coin_spends, eve) = mint(&mut ctx, vec![])?;
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    let plain_cost = children_cost(&mut ctx, &mut reveals, eve)?;
+    assert!(plain_cost > STEP_COST);
+
+    // Updating its metadata also runs the metadata updater, which is charged too.
+    let update = MetadataUpdate {
+        kind: UriKind::Data,
+        uri: "https://example.com".to_string(),
+    }
+    .spend(&mut ctx)?;
+    let (coin_spends, eve) = mint(&mut ctx, vec![update])?;
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    assert!(children_cost(&mut ctx, &mut reveals, eve)? > plain_cost);
+
+    let mut reveals =
+        Reveals::from_coin_spends_with_limits(&mut ctx, &coin_spends, limits_with_cost(1))?;
+    assert!(matches!(
+        children_cost(&mut ctx, &mut reveals, eve).map_err(anyhow::Error::downcast::<DriverError>),
+        Err(Ok(DriverError::CostBudgetExceeded))
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn test_settlement_payment_reveals_are_limited() -> Result<()> {
+    let mut ctx = SpendContext::new();
+
+    let settlement_puzzle = ctx.alloc_mod::<SettlementPayment>()?;
+    let settlement_puzzle = Puzzle::parse(&ctx, settlement_puzzle);
+    let solution = ctx.alloc(&SettlementPaymentsSolution::new(vec![]))?;
+
+    // Each one counts as a reveal.
+    let mut reveals = Reveals::with_limits(ClearSigningLimits {
+        max_reveals: 1,
+        ..Default::default()
+    });
+    reveals.reveal_settlement_payment(&mut ctx, settlement_puzzle, solution)?;
+    assert!(matches!(
+        reveals.reveal_settlement_payment(&mut ctx, settlement_puzzle, solution),
+        Err(DriverError::TooManyReveals)
+    ));
+
+    // The solution is passed in, so it can share nodes, and walking it is charged before it's parsed.
+    let mut shared = NodePtr::NIL;
+    for _ in 0..64 {
+        shared = ctx.new_pair(shared, shared)?;
+    }
+    let mut reveals = Reveals::default();
+    assert!(matches!(
+        reveals.reveal_settlement_payment(&mut ctx, settlement_puzzle, shared),
+        Err(DriverError::CostBudgetExceeded)
+    ));
+
+    Ok(())
+}
+
+#[test]
+fn test_revisiting_unasserted_coins_is_charged() -> Result<()> {
+    const LINKS: u8 = 20;
+
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+    let parent_coin_id = linked_coin(&alice).coin_id();
+
+    // A chain of coins created by the vault's coin, each of which asserts the spend of the next. The vault's coin
+    // asserts the first.
+    let mut links: Vec<Coin> = Vec::new();
+    let mut coin_spends = Vec::new();
+
+    for index in (1..=LINKS).rev() {
+        let conditions = match links.last() {
+            Some(next) => Conditions::new().assert_concurrent_spend(next.coin_id()),
+            None => Conditions::new(),
+        };
+        let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+        let coin = Coin::new(
+            parent_coin_id,
+            ctx.tree_hash(puzzle).into(),
+            u64::from(index),
+        );
+        coin_spends.push(CoinSpend::new(
+            coin,
+            ctx.serialize(&puzzle)?,
+            Program::default(),
+        ));
+        links.push(coin);
+    }
+
+    links.reverse();
+
+    // The links are created in an order that makes each round of the traversal verify only one of them, and every
+    // round revisits every coin that isn't asserted yet.
+    let order: Vec<&Coin> = links
+        .iter()
+        .step_by(2)
+        .chain(links.iter().skip(1).step_by(2).rev())
+        .collect();
+
+    let conditions = |unasserted: u64| {
+        let mut conditions = Conditions::new().assert_concurrent_spend(links[0].coin_id());
+
+        for (index, coin) in order.iter().enumerate() {
+            if index == order.len().div_ceil(2) {
+                for amount in 0..unasserted {
+                    conditions =
+                        conditions.create_coin(Bytes32::new([7; 32]), 1000 + amount, Memos::None);
+                }
+            }
+            conditions = conditions.create_coin(coin.puzzle_hash, coin.amount, Memos::None);
+        }
+
+        conditions
+    };
+
+    let tx = parse_with_conditions(
+        &mut ctx,
+        &alice,
+        conditions(0),
+        &coin_spends,
+        limits_with_cost(1_000_000),
+    )??;
+    assert_eq!(tx.spends.len(), usize::from(LINKS) + 1);
+
+    // With many coins that are never asserted, each round costs more, so the same budget runs out.
+    assert!(matches!(
+        parse_with_conditions(
+            &mut ctx,
+            &alice,
+            conditions(200),
+            &coin_spends,
+            limits_with_cost(1_000_000)
+        )?,
+        Err(DriverError::CostBudgetExceeded)
+    ));
+
+    let tx = parse_with_conditions(
+        &mut ctx,
+        &alice,
+        conditions(200),
+        &coin_spends,
+        ClearSigningLimits::default(),
+    )??;
+    assert_eq!(tx.spends.len(), usize::from(LINKS) + 1);
+
+    Ok(())
+}
+
+#[test]
+fn test_requested_nft_payment_matching_is_charged() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+
+    // Settlement spends of the same NFT with different owners, each requesting its own payments. Every payment is
+    // matched against every owner.
+    let settlement_puzzle = ctx.alloc_mod::<SettlementPayment>()?;
+    let mut coin_spends = Vec::new();
+
+    for owner in 0..20u8 {
+        let info = NftInfo::new(
+            Bytes32::new([1; 32]),
+            HashedPtr::NIL,
+            NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+            Some(Bytes32::new([owner; 32])),
+            Bytes32::default(),
+            0,
+            SETTLEMENT_PAYMENT_HASH.into(),
+        );
+        let puzzle = info
+            .into_layers(settlement_puzzle)
+            .construct_puzzle(&mut ctx)?;
+        let payments = (0..10u8)
+            .map(|index| NotarizedPayment::new(Bytes32::new([owner ^ index; 32]), vec![]))
+            .collect();
+        let solution = ctx.alloc(&SettlementPaymentsSolution::new(payments))?;
+
+        coin_spends.push(CoinSpend::new(
+            Coin::new(Bytes32::default(), ctx.tree_hash(puzzle).into(), 1),
+            ctx.serialize(&puzzle)?,
+            ctx.serialize(&solution)?,
+        ));
+    }
+
+    // 20 owners and 200 payments, matched both for the transaction and for a linked offer, at 500 each.
+    let matching = 2 * 20 * 200 * STEP_COST;
+
+    assert!(matches!(
+        parse_with_limits(
+            &mut ctx,
+            &alice,
+            &coin_spends,
+            limits_with_cost(matching / 2)
+        )?,
+        Err(DriverError::CostBudgetExceeded)
+    ));
+
+    let tx = parse_with_limits(
+        &mut ctx,
+        &alice,
+        &coin_spends,
+        limits_with_cost(matching * 2),
+    )??;
+    assert_eq!(tx.spends.len(), 1);
 
     Ok(())
 }

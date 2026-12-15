@@ -24,7 +24,9 @@ pub const CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES: usize = 8 * 1024 * 1024;
 /// - [`DriverError::RevealsTooLarge`](crate::DriverError::RevealsTooLarge) once the revealed coin spends are larger than
 ///   [`max_reveal_bytes`](Self::max_reveal_bytes). This is checked before they're deserialized.
 /// - [`DriverError::CostBudgetExceeded`](crate::DriverError::CostBudgetExceeded) once parsing has used up
-///   [`max_cost`](Self::max_cost).
+///   [`max_cost`](Self::max_cost), or
+///   [`DriverError::FailedPuzzleUsedUpCostBudget`](crate::DriverError::FailedPuzzleUsedUpCostBudget) if a puzzle that
+///   failed used it up.
 ///
 /// The defaults leave plenty of room for the largest transactions that Cloud Wallet builds. Clawbacks, p2 puzzles, bags and vault
 /// nonces aren't counted as reveals, since they don't contain CLVM to run, and the work they cause is in proportion to
@@ -36,9 +38,12 @@ pub struct ClearSigningLimits {
     /// much larger trees (the delegated spends, and the output of every puzzle). A puzzle that fails uses up whatever
     /// is left, since its cost isn't known.
     ///
-    /// The default is [`CLEAR_SIGNING_DEFAULT_MAX_COST`]. It can be raised to the maximum cost of a block, which any
-    /// transaction that can be included on chain stays within, since clear signing only runs part of what consensus
-    /// runs.
+    /// Steps that aren't CLVM but that the revealed spends can multiply are charged too, such as revisiting coins that
+    /// aren't asserted yet, and matching requested NFT payments against each revealed owner of the NFT.
+    ///
+    /// The default is [`CLEAR_SIGNING_DEFAULT_MAX_COST`]. The puzzles that clear signing runs cost no more than they do
+    /// on chain, but walking their outputs is charged too, which consensus doesn't do. So a transaction whose outputs
+    /// share nodes (and stand for a much larger tree) can exceed any limit, even if it's valid on chain.
     pub max_cost: u64,
 
     /// The number of coin spends (including settlement payments) and controlled vaults that can be revealed.

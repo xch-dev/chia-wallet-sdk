@@ -3,9 +3,11 @@ use clvmr::{Allocator, NodePtr, SExp, error::EvalErr, reduction::Reduction};
 
 use crate::DriverError;
 
-/// The cost charged for each node of a value that's walked by [`CostBudget::charge_tree`], which is about what CLVM
-/// charges to hash a pair with `sha256`.
-pub(crate) const TREE_NODE_COST: u64 = 500;
+/// The cost charged for a step of parsing that isn't CLVM but is repeated in proportion to untrusted input, which is
+/// about what CLVM charges to hash a pair with `sha256`. It's charged for each node of a value that's walked by
+/// [`CostBudget::charge_tree`], and by clear signing for each hash and coin visit that the revealed spends can
+/// multiply.
+pub(crate) const STEP_COST: u64 = 500;
 
 /// The cost charged for each byte of an atom that's walked by [`CostBudget::charge_tree`], which is what CLVM charges
 /// per byte hashed with `sha256`.
@@ -23,9 +25,14 @@ pub(crate) const TREE_ATOM_BYTE_COST: u64 = 2;
 /// An [`unmetered`](Self::unmetered) budget runs each puzzle with the cost limit of a block, like
 /// [`run_puzzle`](chia_sdk_types::run_puzzle), and doesn't charge anything. It's used by the public helpers that don't
 /// take a budget, so that their behavior doesn't change.
+///
+/// A puzzle that fails uses up the rest of the budget, since its cost isn't known. Errors after that are
+/// [`DriverError::FailedPuzzleUsedUpCostBudget`] rather than [`DriverError::CostBudgetExceeded`], so that raising the
+/// budget isn't suggested as the fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CostBudget {
     remaining: Option<u64>,
+    used_up_by_failure: bool,
 }
 
 impl CostBudget {
@@ -33,12 +40,16 @@ impl CostBudget {
     pub(crate) fn new(max_cost: u64) -> Self {
         Self {
             remaining: Some(max_cost),
+            used_up_by_failure: false,
         }
     }
 
     /// Creates a budget that doesn't limit the total cost.
     pub(crate) fn unmetered() -> Self {
-        Self { remaining: None }
+        Self {
+            remaining: None,
+            used_up_by_failure: false,
+        }
     }
 
     /// The cost that's left, or [`None`] if the budget is unmetered.
@@ -58,8 +69,18 @@ impl CostBudget {
             self.remaining = Some(remaining);
             Ok(())
         } else {
-            self.remaining = Some(0);
-            Err(DriverError::CostBudgetExceeded)
+            Err(self.exceeded())
+        }
+    }
+
+    /// Uses up what's left of the budget, and returns the error for running out of it.
+    fn exceeded(&mut self) -> DriverError {
+        self.remaining = Some(0);
+
+        if self.used_up_by_failure {
+            DriverError::FailedPuzzleUsedUpCostBudget
+        } else {
+            DriverError::CostBudgetExceeded
         }
     }
 
@@ -69,7 +90,7 @@ impl CostBudget {
     /// If the puzzle fails, its cost isn't known, so the rest of the budget is used up. Otherwise, a puzzle that burns
     /// almost all of the budget before raising an error could be revealed again and again. A failing puzzle makes the
     /// transaction invalid anyways. If it fails because it ran out of budget, [`DriverError::CostBudgetExceeded`] is
-    /// returned rather than the CLVM error.
+    /// returned rather than the CLVM error, and otherwise the CLVM error is returned.
     pub(crate) fn run(
         &mut self,
         allocator: &mut Allocator,
@@ -82,7 +103,7 @@ impl CostBudget {
 
         // A maximum cost of 0 means that there's no limit, so it must not be passed to CLVM.
         if remaining == 0 {
-            return Err(DriverError::CostBudgetExceeded);
+            return Err(self.exceeded());
         }
 
         match run_puzzle_with_cost(allocator, puzzle, solution, remaining, false) {
@@ -91,21 +112,18 @@ impl CostBudget {
                 self.charge_tree(allocator, output)?;
                 Ok(output)
             }
+            Err(EvalErr::CostExceeded) => Err(self.exceeded()),
             Err(error) => {
                 self.remaining = Some(0);
-
-                Err(if matches!(error, EvalErr::CostExceeded) {
-                    DriverError::CostBudgetExceeded
-                } else {
-                    DriverError::Eval(error)
-                })
+                self.used_up_by_failure = true;
+                Err(DriverError::Eval(error))
             }
         }
     }
 
     /// Charges for every node of the value, counting a node that's shared by several parents once for each time it's
     /// reached (so a value with shared nodes costs as much as the tree it stands for). Each node costs
-    /// [`TREE_NODE_COST`], plus [`TREE_ATOM_BYTE_COST`] per byte of an atom.
+    /// [`STEP_COST`], plus [`TREE_ATOM_BYTE_COST`] per byte of an atom.
     ///
     /// Returns [`DriverError::CostBudgetExceeded`] as soon as the budget runs out, so the time it takes is bounded by
     /// the budget rather than by the size of the tree.
@@ -122,7 +140,7 @@ impl CostBudget {
         let mut stack = vec![node];
 
         while let Some(node) = stack.pop() {
-            cost = cost.saturating_add(TREE_NODE_COST);
+            cost = cost.saturating_add(STEP_COST);
 
             match allocator.sexp(node) {
                 SExp::Pair(first, rest) => {
@@ -136,8 +154,7 @@ impl CostBudget {
             }
 
             if cost > remaining {
-                self.remaining = Some(0);
-                return Err(DriverError::CostBudgetExceeded);
+                return Err(self.exceeded());
             }
         }
 
@@ -171,7 +188,7 @@ mod tests {
         let value = (1, ("hello", ())).to_clvm(&mut allocator)?;
 
         // Two pairs, and the atoms 1, "hello" and nil.
-        let expected = 5 * TREE_NODE_COST + (1 + 5) * TREE_ATOM_BYTE_COST;
+        let expected = 5 * STEP_COST + (1 + 5) * TREE_ATOM_BYTE_COST;
 
         let mut budget = CostBudget::new(expected);
         budget.charge_tree(&allocator, value)?;
@@ -205,7 +222,7 @@ mod tests {
         budget.charge_tree(&allocator, value).unwrap();
         assert_eq!(
             budget.remaining(),
-            Some(u64::MAX - ((1 << 11) - 1) * TREE_NODE_COST)
+            Some(u64::MAX - ((1 << 11) - 1) * STEP_COST)
         );
     }
 
@@ -233,7 +250,7 @@ mod tests {
 
         // The quote costs 20, and the output is a single atom.
         let spent = 1_000_000 - budget.remaining().unwrap();
-        assert_eq!(spent, 20 + TREE_NODE_COST + TREE_ATOM_BYTE_COST);
+        assert_eq!(spent, 20 + STEP_COST + TREE_ATOM_BYTE_COST);
 
         // A budget that's too small fails with the budget error, and is used up.
         let mut budget = CostBudget::new(10);
@@ -265,6 +282,17 @@ mod tests {
             Err(DriverError::Eval(_))
         ));
         assert_eq!(budget.remaining(), Some(0));
+
+        // Later runs and walks say that the budget was used up by a failing puzzle.
+        let quoted = clvm_quote!(42).to_clvm(&mut allocator)?;
+        assert!(matches!(
+            budget.run(&mut allocator, quoted, NodePtr::NIL),
+            Err(DriverError::FailedPuzzleUsedUpCostBudget)
+        ));
+        assert!(matches!(
+            budget.charge_tree(&allocator, quoted),
+            Err(DriverError::FailedPuzzleUsedUpCostBudget)
+        ));
 
         Ok(())
     }

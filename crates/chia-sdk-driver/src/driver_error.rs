@@ -659,6 +659,15 @@ pub enum DriverError {
     #[error("the cost budget for parsing untrusted spends was exceeded")]
     CostBudgetExceeded,
 
+    /// A puzzle that was run while parsing untrusted spends for clear signing failed, which used up the cost budget,
+    /// since its cost isn't known, and something else was then run or walked. This happens even if the spend that
+    /// failed isn't linked to the vault, and raising the budget doesn't help: the failing spend makes the transaction
+    /// invalid.
+    #[error(
+        "a puzzle in a revealed spend failed, which used up the cost budget for parsing untrusted spends"
+    )]
+    FailedPuzzleUsedUpCostBudget,
+
     /// More coin spends or controlled vaults were revealed for clear signing than
     /// [`ClearSigningLimits::max_reveals`](crate::ClearSigningLimits::max_reveals) allows.
     #[error("too many spends were revealed for clear signing")]

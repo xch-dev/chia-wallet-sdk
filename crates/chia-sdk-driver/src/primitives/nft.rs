@@ -344,30 +344,12 @@ impl Nft {
         parent_puzzle: Puzzle,
         parent_solution: NodePtr,
     ) -> Result<Option<Self>, DriverError> {
-        Self::parse_child_with_budget(
-            allocator,
-            parent_coin,
-            parent_puzzle,
-            parent_solution,
-            &mut CostBudget::unmetered(),
-        )
-    }
-
-    /// Parses the child of an NFT spend like [`parse_child`](Self::parse_child), drawing the cost of running the p2
-    /// spend and the metadata updater from the budget.
-    pub(crate) fn parse_child_with_budget(
-        allocator: &mut Allocator,
-        parent_coin: Coin,
-        parent_puzzle: Puzzle,
-        parent_solution: NodePtr,
-        budget: &mut CostBudget,
-    ) -> Result<Option<Self>, DriverError> {
         Self::parse_child_with_transfer(
             allocator,
             parent_coin,
             parent_puzzle,
             parent_solution,
-            budget,
+            &mut CostBudget::unmetered(),
         )
         .map(|parsed| parsed.map(|(nft, _)| nft))
     }

@@ -14,7 +14,7 @@ use indexmap::{IndexMap, IndexSet};
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
-    AssetInfo, BagAsset, ClawbackV2, DriverError, P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, SecureTheBag, SettlementReveal, Spend, VAULT_AMOUNT, VaultVersion, ClearSigningLimits, CostBudget,
+    AssetInfo, BagAsset, ClawbackV2, DriverError, P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, SecureTheBag, SettlementReveal, Spend, VAULT_AMOUNT, VaultVersion, ClearSigningLimits, CostBudget, STEP_COST,
 };
 
 /// The current custody hash and coin of the vault being signed for, which are revealed with
@@ -135,6 +135,7 @@ pub struct Reveals {
     nft_owners: HashMap<Bytes32, IndexSet<Option<Bytes32>>>,
     vault_nonces: BTreeSet<usize>,
     controlled_vaults: IndexMap<Bytes32, RevealedControlledVault>,
+    controlled_vault_puzzle_hashes: HashMap<Bytes32, IndexSet<Bytes32>>,
     signing_vault: Option<RevealedSigningVault>,
     limits: ClearSigningLimits,
     reveal_count: usize,
@@ -165,6 +166,7 @@ impl Reveals {
             nft_owners: HashMap::new(),
             vault_nonces,
             controlled_vaults: IndexMap::new(),
+            controlled_vault_puzzle_hashes: HashMap::new(),
             signing_vault: None,
             limits,
             reveal_count: 0,
@@ -485,8 +487,13 @@ impl Reveals {
 
         self.count_reveal()?;
 
-        self.controlled_vaults
-            .insert(controlled_vault.coin.coin_id(), controlled_vault);
+        let coin_id = controlled_vault.coin.coin_id();
+
+        self.controlled_vault_puzzle_hashes
+            .entry(controlled_vault.coin.puzzle_hash)
+            .or_default()
+            .insert(coin_id);
+        self.controlled_vaults.insert(coin_id, controlled_vault);
 
         Ok(())
     }
@@ -502,13 +509,14 @@ impl Reveals {
     }
 
     /// Charges the budget for walking the delegated puzzle of the vault being signed for, and of every revealed
-    /// controlled vault. They don't come from bytes, so they can share nodes and stand for much larger trees.
-    pub(crate) fn charge_delegated_spends(
+    /// controlled vault. They don't come from bytes, so they can share nodes and stand for much larger trees. Their
+    /// solutions are never hashed or parsed, so they aren't walked.
+    pub(crate) fn charge_delegated_puzzles(
         &mut self,
         allocator: &Allocator,
-        delegated_spend: Spend,
+        delegated_puzzle: NodePtr,
     ) -> Result<(), DriverError> {
-        self.budget.charge_tree(allocator, delegated_spend.puzzle)?;
+        self.budget.charge_tree(allocator, delegated_puzzle)?;
 
         for controlled_vault in self.controlled_vaults.values() {
             self.budget
@@ -516,6 +524,20 @@ impl Reveals {
         }
 
         Ok(())
+    }
+
+    /// Charges the budget for matching the requested NFT payments with
+    /// [`parse_asserted_requested_payments`](crate::parse_asserted_requested_payments), which computes an announcement
+    /// id for each payment of an NFT and each owner that a settlement spend of the NFT was revealed with.
+    pub(crate) fn charge_requested_nft_payments(&mut self) -> Result<(), DriverError> {
+        let mut steps: u64 = 0;
+
+        for (launcher_id, payments) in &self.requested_payments.nfts {
+            let owners = self.nft_owners.get(launcher_id).map_or(0, IndexSet::len);
+            steps = steps.saturating_add((owners as u64).saturating_mul(payments.len() as u64));
+        }
+
+        self.budget.charge(STEP_COST.saturating_mul(steps))
     }
 
     /// Counts a reveal, or returns [`DriverError::TooManyReveals`] if there are already as many as the limit allows.
@@ -590,17 +612,16 @@ impl Reveals {
         &self,
         puzzle_hash: Bytes32,
     ) -> Result<Option<&RevealedControlledVault>, DriverError> {
-        let mut matches = self
-            .controlled_vaults
-            .values()
-            .filter(|controlled_vault| controlled_vault.coin.puzzle_hash == puzzle_hash);
+        let Some(coin_ids) = self.controlled_vault_puzzle_hashes.get(&puzzle_hash) else {
+            return Ok(None);
+        };
 
-        let controlled_vault = matches.next();
-
-        if matches.next().is_some() {
+        if coin_ids.len() > 1 {
             return Err(DriverError::DuplicateControlledVault);
         }
 
-        Ok(controlled_vault)
+        Ok(coin_ids
+            .first()
+            .and_then(|coin_id| self.controlled_vaults.get(coin_id)))
     }
 }
