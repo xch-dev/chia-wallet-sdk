@@ -29,8 +29,8 @@ use chia_protocol::{Bytes32, Coin};
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
-    DriverError, InnerSpend, Layer, P2OneOfManyLayer, PartialOfferInfo, Puzzle, RevealedP2Puzzle,
-    Reveals, TransferType, VerifiedSpend, parse_inner_spend,
+    CustodyInfo, DriverError, InnerSpend, Layer, P2OneOfManyLayer, PartialOfferInfo, Puzzle,
+    RevealedP2Puzzle, Reveals, TransferType, VerifiedSpend, parse_inner_spend,
 };
 
 use super::inner_spend::spent_leaf;
@@ -78,9 +78,7 @@ pub(super) fn parse_partial_offer_spend(
     // spent in its place.
     Ok(InnerSpend {
         clawback: None,
-        custody: inner_spend
-            .custody
-            .filter(|custody| custody.receives_message()),
+        custody: inner_spend.custody.filter(CustodyInfo::receives_message),
     })
 }
 

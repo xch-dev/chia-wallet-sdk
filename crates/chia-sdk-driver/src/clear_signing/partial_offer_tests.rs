@@ -9,12 +9,16 @@ use clvm_traits::clvm_quote;
 use clvm_utils::ToTreeHash;
 use rstest::rstest;
 
-use super::tests::{AssetKind, IssuedAsset, asset_flow, issue_asset};
+use super::tests::{
+    AssetKind, IssuedAsset, P2ConditionsOrSingletonReveal, asset_flow, issue_asset,
+};
 use crate::{
-    ClawbackV2, ClearSigningAsset, CustodyInfo, Deltas, DriverError, Id, Layer,
-    P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, PartialOffer, PartialOfferAsset,
-    PartialOfferBundle, PartialOfferInfo, RevealedCoinSpend, Reveals, Spend, SpendContext, Spends,
-    TestP2Puzzle, TestVault, TransferType, VaultTransaction, parse_spend, parse_vault_transaction,
+    ClawbackV2, ClearSigningAsset, ClearSigningOptions, CustodyInfo, Deltas, DriverError, Id,
+    Layer, P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, P2OneOfManyLayer, PartialOffer,
+    PartialOfferAsset, PartialOfferBundle, PartialOfferInfo, RevealedCoinSpend, Reveals, Spend,
+    SpendContext, Spends, TestP2Puzzle, TestVault, TransferType, VaultTransaction,
+    iter_final_children, parse_spend, parse_vault_transaction,
+    parse_vault_transaction_with_options,
 };
 
 fn nz(value: u64) -> NonZeroU64 {
@@ -742,27 +746,180 @@ fn test_clear_signing_partial_offer_p2_conditions_or_singleton_maker(
     Ok(())
 }
 
-/// A clawback inside a partial offer's maker path isn't supported.
-#[test]
-fn test_clear_signing_nested_partial_offer() -> Result<()> {
+/// The vault cancels a partial offer whose maker is one of its `P2ConditionsOrSingleton` puzzles. The partial offer
+/// doesn't change how the maker's spend is trusted: unless its fixed path is revealed as a fixed puzzle member, the
+/// fixed path could receive the vault's message instead, so the cancel is rejected, or (if allowed) its children and
+/// conditions aren't relied on.
+#[rstest]
+fn test_clear_signing_cancel_partial_offer_p2_conditions_or_singleton_maker(
+    #[values(
+        P2ConditionsOrSingletonVersion::Legacy,
+        P2ConditionsOrSingletonVersion::FixedPuzzleMember
+    )]
+    version: P2ConditionsOrSingletonVersion,
+    #[values(
+        P2ConditionsOrSingletonReveal::Puzzle,
+        P2ConditionsOrSingletonReveal::FixedPath
+    )]
+    reveal: P2ConditionsOrSingletonReveal,
+    #[values(false, true)] allow_unbound: bool,
+) -> Result<()> {
+    let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
 
-    let clawback = ClawbackV2::new(Bytes32::new([1; 32]), Bytes32::new([2; 32]), 1000, 1, false);
+    let mut alice = TestVault::mint(&mut sim, &mut ctx, 2000)?;
+
+    let fixed_conditions =
+        Conditions::new().create_coin(alice.p2_puzzle_hash, OFFERED, Memos::None);
+    let fixed_spend = ctx.delegated_spend(fixed_conditions.clone())?;
+    let quoted_conditions_hash = ctx.tree_hash(fixed_spend.puzzle).into();
+    let fixed_conditions = ctx.alloc(&fixed_conditions)?;
+    let conditions_hash = ctx.tree_hash(fixed_conditions).into();
+    let p2 = P2ConditionsOrSingleton::from_quoted_conditions_hash(
+        alice.info.launcher_id,
+        0,
+        quoted_conditions_hash,
+        version,
+    );
+
     let info = terms(
         PartialOfferAsset::Xch,
         PartialOfferAsset::Xch,
-        clawback.tree_hash().into(),
+        p2.tree_hash().into(),
     );
-    let coin = Coin::new(Bytes32::new([3; 32]), info.puzzle_hash(), OFFERED);
+    let memos = info.creation_memos(&mut ctx)?;
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[crate::Action::send(
+            Id::Xch,
+            info.p2_puzzle_hash(),
+            OFFERED,
+            memos,
+        )],
+    )?;
+    let coin = result
+        .outputs
+        .xch
+        .iter()
+        .copied()
+        .find(|coin| coin.puzzle_hash == info.puzzle_hash())
+        .unwrap();
+
+    alice
+        .p2_puzzles
+        .insert(p2.tree_hash(), TestP2Puzzle::P2ConditionsOrSingleton(p2));
+    alice.p2_puzzles.insert(
+        info.p2_puzzle_hash().into(),
+        TestP2Puzzle::PartialOffer(info),
+    );
+
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    spends.add(coin);
+    spends
+        .conditions
+        .required
+        .push(chia_sdk_types::Condition::assert_my_coin_id(coin.coin_id()));
+    let actions = [crate::Action::send(
+        Id::Xch,
+        alice.p2_puzzle_hash,
+        OFFERED,
+        Memos::None,
+    )];
+    let result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+    reveals.reveal_partial_offer(info);
+    reveal.reveal(&mut reveals, p2, conditions_hash)?;
+
+    let tx = parse_vault_transaction_with_options(
+        reveals,
+        &mut ctx,
+        alice.info.launcher_id,
+        result.delegated_spend,
+        ClearSigningOptions {
+            allow_unbound_p2_conditions_or_singleton_spends: allow_unbound,
+        },
+    );
+
+    let is_message_bound = reveal.is_message_bound(version);
+
+    if !is_message_bound && !allow_unbound {
+        assert!(matches!(
+            tx.unwrap_err(),
+            DriverError::UnboundP2ConditionsOrSingletonSpend
+        ));
+        return Ok(());
+    }
+
+    let tx = tx?;
+    sim.new_transaction(result.spend_bundle)?;
+
+    let spend = tx
+        .spends
+        .iter()
+        .find(|spend| spend.asset.coin() == coin)
+        .unwrap();
+    assert_eq!(spend.partial_offer, Some(info));
+    assert_eq!(spend.custody.is_message_bound(), is_message_bound);
+    assert_eq!(spend.children.len(), 1);
+
+    // The value only goes back to the vault if the spend is bound to the vault's message.
+    let flow = asset_flow(&tx.asset_flows, ClearSigningAsset::Xch).unwrap();
+    let (output_amount, unaccounted_amount) = if is_message_bound {
+        (OFFERED, 0)
+    } else {
+        (0, OFFERED)
+    };
+    assert_eq!(flow.output_amount, u128::from(output_amount));
+    assert_eq!(flow.unaccounted_amount, u128::from(unaccounted_amount));
+    assert_eq!(
+        iter_final_children(&tx.spends).count(),
+        usize::from(is_message_bound)
+    );
+
+    Ok(())
+}
+
+/// A clawback or another partial offer inside a partial offer's maker path isn't supported.
+#[rstest]
+fn test_clear_signing_nested_partial_offer(
+    #[values(false, true)] nested_offer: bool,
+) -> Result<()> {
+    let mut ctx = SpendContext::new();
+
+    let clawback = ClawbackV2::new(Bytes32::new([1; 32]), Bytes32::new([2; 32]), 1000, 1, false);
+    let inner = terms(
+        PartialOfferAsset::Xch,
+        PartialOfferAsset::Xch,
+        Bytes32::new([4; 32]),
+    );
 
     let mut reveals = Reveals::default();
-    reveals.reveal_partial_offer(info);
-    reveals.reveal_clawback(clawback);
 
     // The inner solution doesn't matter, since nesting is checked before the maker's puzzle is parsed.
-    let clawback_puzzle = clawback.into_1_of_n().construct_puzzle(&mut ctx)?;
+    let (maker_puzzle_hash, maker_puzzle) = if nested_offer {
+        reveals.reveal_partial_offer(inner);
+        let puzzle =
+            P2OneOfManyLayer::new(inner.merkle_tree().root()).construct_puzzle(&mut ctx)?;
+        (inner.p2_puzzle_hash(), puzzle)
+    } else {
+        reveals.reveal_clawback(clawback);
+        let puzzle = clawback.into_1_of_n().construct_puzzle(&mut ctx)?;
+        (clawback.tree_hash().into(), puzzle)
+    };
+
+    let info = terms(
+        PartialOfferAsset::Xch,
+        PartialOfferAsset::Xch,
+        maker_puzzle_hash,
+    );
+    let coin = Coin::new(Bytes32::new([3; 32]), info.puzzle_hash(), OFFERED);
+    reveals.reveal_partial_offer(info);
+
     let spend = PartialOffer::new(coin, None, info)
-        .claw_back_spend(&mut ctx, Spend::new(clawback_puzzle, clvmr::NodePtr::NIL))?;
+        .claw_back_spend(&mut ctx, Spend::new(maker_puzzle, clvmr::NodePtr::NIL))?;
 
     let puzzle = crate::Puzzle::parse(&ctx, spend.puzzle);
     let parsed = parse_spend(
@@ -834,6 +991,7 @@ fn take(
 #[case::xch_for_cat(AssetKind::Xch, AssetKind::Cat)]
 #[case::xch_for_revocable_cat(AssetKind::Xch, AssetKind::RevocableCat)]
 #[case::cat_for_xch(AssetKind::Cat, AssetKind::Xch)]
+#[case::revocable_cat_for_xch(AssetKind::RevocableCat, AssetKind::Xch)]
 fn test_clear_signing_take_partial_offer(
     #[case] offered: AssetKind,
     #[case] requested: AssetKind,

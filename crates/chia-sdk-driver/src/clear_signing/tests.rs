@@ -3679,7 +3679,7 @@ fn test_clear_signing_spend_p2_conditions_or_singleton_fixed(
 
 /// How a [`P2ConditionsOrSingleton`] is revealed to clear signing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum P2ConditionsOrSingletonReveal {
+pub(super) enum P2ConditionsOrSingletonReveal {
     /// Only the puzzle, whose fixed path is an unknown hash.
     Puzzle,
     /// The puzzle along with the conditions hash of its fixed path.
@@ -3687,7 +3687,7 @@ enum P2ConditionsOrSingletonReveal {
 }
 
 impl P2ConditionsOrSingletonReveal {
-    fn reveal(
+    pub(super) fn reveal(
         self,
         reveals: &mut Reveals,
         p2: P2ConditionsOrSingleton,
@@ -3704,7 +3704,7 @@ impl P2ConditionsOrSingletonReveal {
     }
 
     /// Only a revealed fixed puzzle member fixed path can't receive the vault's message instead.
-    fn is_message_bound(self, version: P2ConditionsOrSingletonVersion) -> bool {
+    pub(super) fn is_message_bound(self, version: P2ConditionsOrSingletonVersion) -> bool {
         self == Self::FixedPath && version == P2ConditionsOrSingletonVersion::FixedPuzzleMember
     }
 }
