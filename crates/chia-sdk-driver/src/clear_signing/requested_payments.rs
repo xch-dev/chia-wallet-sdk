@@ -115,7 +115,9 @@ impl TradeContext {
     /// second transaction too.
     ///
     /// A coin that can be spent another way isn't included. That's a revocable CAT (by its hidden puzzle, or by its p2
-    /// puzzle if it's revoked), a CAT spend that runs a TAIL that isn't recognized (whose conditions could receive a
+    /// puzzle if it's revoked), a [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) spend that isn't bound
+    /// to the vault's message (by its fixed path, see [`CustodyInfo::is_unbound`](crate::CustodyInfo::is_unbound)),
+    /// a CAT spend that runs a TAIL that isn't recognized (whose conditions could receive a
     /// message), and a clawback that doesn't receive a message from the vault (by its other paths). For a spend that
     /// receives a message, this is needed: the other spend could receive the messages of any number of vault
     /// transactions. A descendant can only exist once whichever way it's spent, so leaving these out of the
@@ -210,6 +212,7 @@ fn exclusive_spends<'a>(
         .collect();
     let has_one_path = |spend: &VerifiedSpend| {
         (spend.custody.receives_message() || spend.clawback.is_none())
+            && !spend.custody.is_unbound()
             && !is_revocable(&spend.asset)
             && !unknown_tail_coin_ids.contains(&spend.asset.coin().coin_id())
     };

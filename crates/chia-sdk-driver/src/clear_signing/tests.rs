@@ -30,9 +30,9 @@ use crate::{
     Action, AssetFlow, BURN_PUZZLE_HASH, BagAsset, BagCoin, BagFormat, BagPayment, Bulletin,
     BulletinMessage, Cat, CatInfo, CatSpend, ClawbackInfo, ClawbackPath, ClawbackV2,
     ClearSigningAsset, ClearSigningOptions, CustodyInfo, Delta, Deltas, DriverError, DropCoin,
-    FeeAction, HashedPtr, Id, IssuanceKind, Layer, LinkedOffer, Nft, NftInfo, Offer, OfferPreSplitInfo,
-    OptionInfo, P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, ParsedAsset,
-    ParsedBagPayment, ParsedChild, Puzzle, RevealedP2Puzzle, Reveals, SecureTheBag,
+    FeeAction, HashedPtr, Id, IssuanceKind, Layer, LinkedOffer, Nft, NftInfo, Offer,
+    OfferPreSplitInfo, OptionInfo, P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion,
+    ParsedAsset, ParsedBagPayment, ParsedChild, Puzzle, RevealedP2Puzzle, Reveals, SecureTheBag,
     SecureTheBagInfo, SingleCatSpend, Spend, SpendContext, SpendKind, Spends, TestP2Puzzle,
     TestVault, TransactionData, TransferNftById, TransferType, VaultOutput, VaultTransaction,
     get_extra_delta_message, iter_final_children, parse_delegated_spend, parse_vault_transaction,
@@ -3968,6 +3968,139 @@ fn test_clear_signing_p2_conditions_or_singleton_vault_spend_cant_receive_anothe
     Ok(())
 }
 
+/// A pre-split coin that the vault spends with its singleton path only binds a nonce, and only offers its settlement
+/// coin as part of the trade's value, if the spend is bound to the vault's message. Otherwise, its fixed path could
+/// receive the message instead (and the messages of any number of other vault transactions), and the settlement coin
+/// may not be created.
+#[rstest]
+fn test_clear_signing_unbound_p2_conditions_or_singleton_doesnt_bind_nonce(
+    #[values(
+        P2ConditionsOrSingletonVersion::Legacy,
+        P2ConditionsOrSingletonVersion::FixedPuzzleMember
+    )]
+    version: P2ConditionsOrSingletonVersion,
+    #[values(
+        P2ConditionsOrSingletonReveal::Puzzle,
+        P2ConditionsOrSingletonReveal::FixedPath
+    )]
+    reveal: P2ConditionsOrSingletonReveal,
+) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let mut alice = TestVault::mint(&mut sim, &mut ctx, 1000)?;
+    let (p2, conditions_hash) =
+        send_to_p2_conditions_or_singleton(&mut sim, &mut ctx, &mut alice, Id::Xch, 1000, version)?;
+
+    // The vault offers the pre-split coin's value with its singleton path
+    let actions = [Action::send(
+        Id::Xch,
+        SETTLEMENT_PAYMENT_HASH.into(),
+        1000,
+        Memos::None,
+    )];
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+    let pre_split_coin_id = spends.xch.items[0].asset.coin_id();
+    spends
+        .conditions
+        .required
+        .push(Condition::assert_my_coin_id(pre_split_coin_id));
+
+    // The vault requests a payment notarized with the pre-split coin's id, and an NFT with a 50% royalty, whose
+    // royalty is half of the offered value. Both are asserted by the vault itself, so they're trusted either way.
+    let payment = NotarizedPayment::new(
+        pre_split_coin_id,
+        vec![Payment::new(alice.p2_puzzle_hash, 1, Memos::None)],
+    );
+
+    let settlement = ctx.alloc_mod::<SettlementPayment>()?;
+    let info = NftInfo::new(
+        Bytes32::new([1; 32]),
+        HashedPtr::NIL,
+        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        None,
+        Bytes32::new([2; 32]),
+        5000,
+        SETTLEMENT_PAYMENT_HASH.into(),
+    );
+    let nft_puzzle = info.into_layers(settlement).construct_puzzle(&mut ctx)?;
+    let nft_puzzle_hash: Bytes32 = ctx.tree_hash(nft_puzzle).into();
+    let nft_payment = NotarizedPayment::new(
+        pre_split_coin_id,
+        vec![Payment::new(alice.p2_puzzle_hash, 1, Memos::None)],
+    );
+    let nft_solution = ctx.alloc(&SettlementPaymentsSolution::new(vec![nft_payment.clone()]))?;
+    let royalty_payment = NotarizedPayment::new(
+        info.launcher_id,
+        vec![Payment::new(info.royalty_puzzle_hash, 500, Memos::None)],
+    );
+
+    let vault_conditions = Conditions::new()
+        .assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &payment),
+        ))
+        .assert_puzzle_announcement(announcement_id(
+            nft_puzzle_hash,
+            tree_hash_notarized_payment(&ctx, &nft_payment),
+        ))
+        .assert_puzzle_announcement(announcement_id(
+            SETTLEMENT_PAYMENT_HASH.into(),
+            tree_hash_notarized_payment(&ctx, &royalty_payment),
+        ));
+
+    let result =
+        alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
+    let coin_spends = [
+        result.spend_bundle.coin_spends,
+        vec![
+            requested_payment_spend(&mut ctx, Bytes32::default(), &payment)?,
+            requested_payment_spend(&mut ctx, Bytes32::default(), &royalty_payment)?,
+            CoinSpend::new(
+                Coin::new(Bytes32::default(), nft_puzzle_hash, 1),
+                ctx.serialize(&nft_puzzle)?,
+                ctx.serialize(&nft_solution)?,
+            ),
+        ],
+    ]
+    .concat();
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    reveal.reveal(&mut reveals, p2, conditions_hash)?;
+
+    let tx = parse_vault_transaction_with_options(
+        reveals,
+        &mut ctx,
+        alice.info.launcher_id,
+        result.delegated_spend,
+        ClearSigningOptions {
+            allow_unbound_p2_conditions_or_singleton_spends: true,
+        },
+    )?;
+
+    let is_message_bound = reveal.is_message_bound(version);
+
+    let received = tx
+        .received_payments
+        .iter()
+        .find(|received| received.asset == ClearSigningAsset::Xch)
+        .expect("xch payment");
+    assert_eq!(received.nonce, pre_split_coin_id);
+    assert_eq!(received.nonce_bound, is_message_bound);
+
+    let royalty = tx
+        .external_payments
+        .iter()
+        .find(|payment| payment.nonce == info.launcher_id)
+        .expect("royalty payment");
+    assert_eq!(
+        royalty.royalty_basis_points,
+        is_message_bound.then_some(5000)
+    );
+
+    Ok(())
+}
+
 /// The time bounds that decide whether a clawback can be trusted can't come from a spend that isn't bound to the
 /// vault's message, since its fixed path could receive the message instead without asserting them.
 #[rstest]
@@ -4715,7 +4848,8 @@ fn test_clear_signing_nft_offer() -> Result<()> {
                 output_amount: 0,
                 issued_amount: 0,
                 melted_amount: 0,
-                received_amount: 1000,
+                // The price and the royalty, which is paid to the vault.
+                received_amount: 1030,
                 paid_amount: 0,
                 unaccounted_amount: 0,
             },
@@ -7246,16 +7380,30 @@ fn test_clear_signing_extra_receive_message() -> Result<()> {
 }
 
 /// A CAT the vault spends binds a nonce, unless it's revocable, since its issuer could spend it with the hidden puzzle
-/// instead, and that spend could receive the messages of more than one vault transaction.
+/// instead, and that spend could receive the messages of more than one vault transaction. This holds even when the
+/// vault is the issuer, so both paths are the vault's and the spend's conditions are trusted, since the two paths'
+/// children can differ.
 #[rstest]
+#[case::cat(AssetKind::Cat, false)]
+#[case::revocable_cat(AssetKind::RevocableCat, false)]
+#[case::revocable_cat_issued_by_vault(AssetKind::RevocableCat, true)]
 fn test_clear_signing_revocable_cat_doesnt_bind_nonce(
-    #[values(AssetKind::Cat, AssetKind::RevocableCat)] asset_kind: AssetKind,
+    #[case] asset_kind: AssetKind,
+    #[case] vault_is_issuer: bool,
 ) -> Result<()> {
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
 
     let alice = TestVault::mint(&mut sim, &mut ctx, 1000)?;
-    let IssuedAsset { id, .. } = issue_asset(&mut sim, &mut ctx, &alice, asset_kind, 400)?;
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+
+    let id = if vault_is_issuer {
+        let cat = issue_revocable_cat(&mut sim, &mut ctx, &alice, alice.p2_puzzle_hash, 400)?;
+        spends.add(cat);
+        Id::Existing(cat.info.asset_id)
+    } else {
+        issue_asset(&mut sim, &mut ctx, &alice, asset_kind, 400)?.id
+    };
 
     let actions = [Action::send(
         id,
@@ -7263,8 +7411,10 @@ fn test_clear_signing_revocable_cat_doesnt_bind_nonce(
         400,
         Memos::None,
     )];
-    let mut spends = Spends::new(alice.p2_puzzle_hash);
-    alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+
+    if !vault_is_issuer {
+        alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+    }
 
     let cat_coin_id = spends.cats[&id].items[0].asset.coin.coin_id();
     let notarized_payment = NotarizedPayment::new(

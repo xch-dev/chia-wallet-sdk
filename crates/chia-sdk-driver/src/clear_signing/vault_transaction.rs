@@ -1121,10 +1121,15 @@ fn parse_vault(
     let trade = TradeContext::new(&verified_spends, &issuances);
 
     // What the transaction offers is part of the value of its trade. The linked offer is a separate trade, so this is
-    // only added for the transaction itself.
+    // only added for the transaction itself. The children of a spend that isn't bound to its message may not be
+    // created, so they aren't offered.
     let mut offer_trade = trade.clone();
 
-    for child in verified_spends.iter().flat_map(|spend| &spend.children) {
+    for child in verified_spends
+        .iter()
+        .filter(|spend| !spend.custody.is_unbound())
+        .flat_map(|spend| &spend.children)
+    {
         if child.transfer_type == TransferType::Offered {
             offer_trade
                 .add_settlement_amount(asset_from_parsed(&child.asset), child.asset.coin().amount);

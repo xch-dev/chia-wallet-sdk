@@ -1021,6 +1021,14 @@ fn test_clear_signing_take_partial_offer(
         .sum();
     assert_eq!(received, 250);
 
+    // The action system claims the payout with the settlement coin's id as the nonce, which the partial offer coin's
+    // fill creates rather than the vault, so any transaction can assert the same payout and it isn't bound.
+    assert!(
+        tx.received_payments
+            .iter()
+            .all(|payment| !payment.nonce_bound)
+    );
+
     let paid: Vec<_> = tx
         .external_payments
         .iter()
