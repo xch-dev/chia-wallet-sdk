@@ -19,12 +19,13 @@ use chia_sdk_types::{
     },
     run_puzzle_with_cost,
 };
-use chialisp::classic::clvm_tools::binutils::assemble;
-use clvm_traits::clvm_quote;
+use chialisp::classic::clvm_tools::binutils::{assemble, disassemble};
+use clvm_traits::{clvm_list, clvm_quote};
 use clvm_utils::ToTreeHash;
 use clvmr::{NodePtr, reduction::Reduction};
 
 use super::children::CHILD_COST;
+use crate::cost_budget::AGG_SIG_COST;
 use crate::{
     Action, BagAsset, BagFormat, BagPayment, BulletinLayer, CLEAR_SIGNING_DEFAULT_MAX_COST,
     CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES, CLEAR_SIGNING_DEFAULT_MAX_REVEALS, ClawbackV2,
@@ -1066,6 +1067,53 @@ fn test_children_are_charged() -> Result<()> {
         parse_with_conditions(&mut ctx, &alice, conditions(OUTPUTS), &[], limits)
     })?;
     assert!(many - none >= OUTPUTS * CHILD_COST);
+
+    Ok(())
+}
+
+#[test]
+fn test_agg_sig_conditions_are_charged() -> Result<()> {
+    const AGG_SIGS: u64 = 10;
+
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+
+    // Parsing an AGG_SIG condition checks its public key, which takes far longer than walking it.
+    let public_key = chia_bls::SecretKey::from_seed(&[1; 32]).public_key();
+    let agg_sigs = (0..AGG_SIGS)
+        .map(|_| {
+            ctx.alloc(&clvm_list!(
+                49,
+                public_key,
+                Bytes::from(b"message".to_vec())
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let agg_sigs = ctx.alloc(&agg_sigs)?;
+    let puzzle = ctx.alloc(&clvm_quote!(agg_sigs))?;
+
+    // In the puzzle of a revealed coin spend, which is parsed as a quoted list of conditions.
+    let revealed = CoinSpend::new(
+        Coin::new(Bytes32::new([9; 32]), ctx.tree_hash(puzzle).into(), 1),
+        ctx.serialize(&puzzle)?,
+        Program::default(),
+    );
+
+    // In the output of a bulletin's inner puzzle, which is run. It isn't a quoted list of conditions itself, so that
+    // they're only parsed from the output.
+    let source = format!("(a (q . {}) ())", disassemble(&ctx, puzzle, None));
+    let output = junk_bulletin(&mut ctx, 10, &source)?;
+
+    let none = cost_to_parse(|limits| parse_with_limits(&mut ctx, &alice, &[], limits))?;
+
+    for coin_spend in [revealed, output] {
+        let cost = cost_to_parse(|limits| {
+            parse_with_limits(&mut ctx, &alice, std::slice::from_ref(&coin_spend), limits)
+        })?;
+        assert!(cost - none >= AGG_SIGS * AGG_SIG_COST);
+    }
 
     Ok(())
 }

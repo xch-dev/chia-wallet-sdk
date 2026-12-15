@@ -1,4 +1,5 @@
 use chia_sdk_types::{run_puzzle, run_puzzle_with_cost};
+use clvm_traits::FromClvm;
 use clvmr::{Allocator, NodePtr, SExp, error::EvalErr, reduction::Reduction};
 
 use crate::DriverError;
@@ -12,6 +13,14 @@ pub(crate) const STEP_COST: u64 = 500;
 /// The cost charged for each byte of an atom that's walked by [`CostBudget::charge_tree`], which is what CLVM charges
 /// per byte hashed with `sha256`.
 pub(crate) const TREE_ATOM_BYTE_COST: u64 = 2;
+
+/// The cost charged for each condition that's parsed by [`CostBudget::charge_conditions`], so that a list of
+/// conditions too long to hold in memory can't be parsed.
+pub(crate) const CONDITION_COST: u64 = 4 * STEP_COST;
+
+/// The cost charged for each `AGG_SIG_*` condition that's parsed, which is what consensus charges for one. Parsing it
+/// checks a BLS public key, which takes far longer than walking the condition.
+pub(crate) const AGG_SIG_COST: u64 = 1_200_000;
 
 /// The CLVM cost left for parsing untrusted spends, shared by every puzzle that's run while parsing them. Running a
 /// puzzle draws its cost from the budget, so a transaction can't make parsing do more work in total than the budget
@@ -119,6 +128,36 @@ impl CostBudget {
                 Err(DriverError::Eval(error))
             }
         }
+    }
+
+    /// Charges for parsing a list of conditions, before they're parsed: [`CONDITION_COST`] for each, and
+    /// [`AGG_SIG_COST`] for each `AGG_SIG_*` condition (opcodes 43 to 50).
+    ///
+    /// Only the list itself is walked, so the time it takes is bounded by the budget.
+    pub(crate) fn charge_conditions(
+        &mut self,
+        allocator: &Allocator,
+        conditions: NodePtr,
+    ) -> Result<(), DriverError> {
+        if self.remaining.is_none() {
+            return Ok(());
+        }
+
+        let mut list = conditions;
+
+        while let SExp::Pair(condition, rest) = allocator.sexp(list) {
+            self.charge(CONDITION_COST)?;
+
+            if let SExp::Pair(opcode, _) = allocator.sexp(condition)
+                && i8::from_clvm(allocator, opcode).is_ok_and(|opcode| (43..=50).contains(&opcode))
+            {
+                self.charge(AGG_SIG_COST)?;
+            }
+
+            list = rest;
+        }
+
+        Ok(())
     }
 
     /// Charges for every node of the value, counting a node that's shared by several parents once for each time it's
@@ -293,6 +332,46 @@ mod tests {
             budget.charge_tree(&allocator, quoted),
             Err(DriverError::FailedPuzzleUsedUpCostBudget)
         ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_charge_conditions() -> anyhow::Result<()> {
+        let mut allocator = Allocator::new();
+        let public_key = chia_bls::SecretKey::from_seed(&[1; 32]).public_key();
+
+        // An AGG_SIG_UNSAFE, a REMARK, and an atom that isn't a condition.
+        let conditions = (
+            (49, (public_key, (b"message".to_vec(), ()))),
+            ((1, ()), (5, ())),
+        )
+            .to_clvm(&mut allocator)?;
+
+        let mut budget = CostBudget::new(u64::MAX);
+        budget.charge_conditions(&allocator, conditions)?;
+        assert_eq!(
+            u64::MAX - budget.remaining().unwrap(),
+            3 * CONDITION_COST + AGG_SIG_COST
+        );
+
+        // The conditions are charged as they're walked, so a long list stops once the budget runs out.
+        let mut long = NodePtr::NIL;
+        for _ in 0..10_000 {
+            let condition = (1, ()).to_clvm(&mut allocator)?;
+            long = allocator.new_pair(condition, long)?;
+        }
+
+        let mut budget = CostBudget::new(100 * CONDITION_COST);
+        assert!(matches!(
+            budget.charge_conditions(&allocator, long),
+            Err(DriverError::CostBudgetExceeded)
+        ));
+
+        // Nothing is charged without a budget.
+        let mut budget = CostBudget::unmetered();
+        budget.charge_conditions(&allocator, long)?;
+        assert_eq!(budget.remaining(), None);
 
         Ok(())
     }

@@ -169,6 +169,7 @@ impl Bulletin {
             bulletin_layer.inner_puzzle.ptr(),
             bulletin_solution,
         )?;
+        budget.charge_conditions(allocator, output)?;
         let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
 
         let mut messages = Vec::new();

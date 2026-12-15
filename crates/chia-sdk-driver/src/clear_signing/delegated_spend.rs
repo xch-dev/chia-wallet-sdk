@@ -3,7 +3,7 @@ use chia_sdk_types::Condition;
 use clvm_traits::{FromClvm, match_quote};
 use clvmr::{Allocator, NodePtr};
 
-use crate::{DriverError, Spend};
+use crate::{CostBudget, DriverError, Spend};
 
 /// Extracts the conditions of a delegated spend whose puzzle is a quoted list of conditions, or returns
 /// [`DriverError::InvalidDelegatedSpendFormat`]. The solution is ignored.
@@ -21,9 +21,19 @@ pub fn parse_delegated_spend(
     allocator: &Allocator,
     delegated_spend: Spend,
 ) -> Result<Vec<Condition>, DriverError> {
+    parse_delegated_spend_with_budget(allocator, delegated_spend, &mut CostBudget::unmetered())
+}
+
+/// Like [`parse_delegated_spend`], but charges the budget for parsing the conditions first.
+pub(crate) fn parse_delegated_spend_with_budget(
+    allocator: &Allocator,
+    delegated_spend: Spend,
+    budget: &mut CostBudget,
+) -> Result<Vec<Condition>, DriverError> {
     let (_, conditions) = <match_quote!(NodePtr)>::from_clvm(allocator, delegated_spend.puzzle)
         .map_err(|_| DriverError::InvalidDelegatedSpendFormat)?;
 
+    budget.charge_conditions(allocator, conditions)?;
     parse_conditions(allocator, conditions).ok_or(DriverError::InvalidDelegatedSpendFormat)
 }
 

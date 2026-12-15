@@ -1,8 +1,11 @@
 use std::collections::VecDeque;
 
 use chia_protocol::{Bytes32, Coin};
+use chia_puzzle_types::Memos;
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use chia_sdk_types::{Condition, conditions::CreateCoin};
+use clvm_traits::FromClvm;
+use clvmr::NodePtr;
 
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
@@ -149,6 +152,17 @@ pub fn parse_children(
 
     for condition in conditions {
         if let Condition::CreateCoin(condition) = condition {
+            // The memos of a child of a revealed p2 conditions or singleton puzzle can hold fixed conditions, which
+            // are parsed as well.
+            if let Some(RevealedP2Puzzle::P2ConditionsOrSingleton { .. }) =
+                reveals.p2_puzzle(condition.puzzle_hash.into())
+                && let Memos::Some(memos) = condition.memos
+                && let Ok((_hint, (memo, _rest))) =
+                    <(Bytes32, (NodePtr, NodePtr))>::from_clvm(&**ctx, memos)
+            {
+                reveals.budget_mut().charge_conditions(ctx, memo)?;
+            }
+
             match &asset {
                 // All XCH and bulletin children are considered to be XCH.
                 // However, ephemeral bulletin children are hydrated later based on the spend.

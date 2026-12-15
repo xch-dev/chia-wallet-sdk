@@ -6,7 +6,7 @@ use clvmr::Allocator;
 use crate::PartialOfferInfo;
 use crate::{
     Bulletin, Cat, ClawbackInfo, ClawbackPath, CustodyInfo, DriverError, MetadataSingleton, Nft,
-    RevealedCoinSpend, Reveals, parse_inner_spend,
+    RevealedCoinSpend, Reveals, clear_signing::inner_spend::parse_inner_spend_with_budget,
 };
 
 /// A revealed coin spend, parsed into its asset and custody, before it's known whether the vault authorizes it.
@@ -110,7 +110,17 @@ pub fn parse_spend(
         reveals.record_settlement_payment(allocator, spend.puzzle, inner_solution)?;
     }
 
-    let inner_spend = parse_inner_spend(reveals, allocator, inner_puzzle, inner_solution)?;
+    // The budget is taken out of the reveals while the inner spend is parsed, since it borrows them.
+    let mut budget = reveals.take_budget();
+    let inner_spend = parse_inner_spend_with_budget(
+        reveals,
+        allocator,
+        inner_puzzle,
+        inner_solution,
+        &mut budget,
+    );
+    reveals.restore_budget(budget);
+    let inner_spend = inner_spend?;
 
     #[cfg(feature = "chip-0052")]
     let partial_offer = super::partial_offer::parsed_partial_offer(

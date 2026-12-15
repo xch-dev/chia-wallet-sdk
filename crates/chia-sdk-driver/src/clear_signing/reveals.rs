@@ -6,7 +6,7 @@ use std::{
 use chia_protocol::{Bytes32, Coin, CoinSpend};
 use chia_puzzle_types::singleton::SingletonArgs;
 use chia_sdk_types::announcement_id;
-use clvm_traits::{FromClvm, ToClvm};
+use clvm_traits::{FromClvm, ToClvm, match_quote};
 use clvm_utils::{ToTreeHash, TreeHash, tree_hash};
 use clvmr::{Allocator, NodePtr};
 use indexmap::{IndexMap, IndexSet};
@@ -516,14 +516,35 @@ impl Reveals {
         allocator: &Allocator,
         delegated_puzzle: NodePtr,
     ) -> Result<(), DriverError> {
-        self.budget.charge_tree(allocator, delegated_puzzle)?;
+        let delegated_puzzles = std::iter::once(delegated_puzzle).chain(
+            self.controlled_vaults
+                .values()
+                .map(|controlled_vault| controlled_vault.delegated_spend.puzzle),
+        );
 
-        for controlled_vault in self.controlled_vaults.values() {
-            self.budget
-                .charge_tree(allocator, controlled_vault.delegated_spend.puzzle)?;
+        for delegated_puzzle in delegated_puzzles {
+            self.budget.charge_tree(allocator, delegated_puzzle)?;
+
+            // The conditions of a delegated puzzle are parsed as well, once the tree is known not to be too large.
+            if let Ok((_, conditions)) =
+                <match_quote!(NodePtr)>::from_clvm(allocator, delegated_puzzle)
+            {
+                self.budget.charge_conditions(allocator, conditions)?;
+            }
         }
 
         Ok(())
+    }
+
+    /// Takes the budget out of the reveals, so that it can be charged while they're borrowed. It must be put back with
+    /// [`Reveals::restore_budget`]; until then, the reveals have no budget left.
+    pub(crate) fn take_budget(&mut self) -> CostBudget {
+        std::mem::replace(&mut self.budget, CostBudget::new(0))
+    }
+
+    /// Puts back the budget taken with [`Reveals::take_budget`].
+    pub(crate) fn restore_budget(&mut self, budget: CostBudget) {
+        self.budget = budget;
     }
 
     /// Charges the budget for matching the requested NFT payments with

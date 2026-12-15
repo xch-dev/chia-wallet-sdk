@@ -189,6 +189,7 @@ impl NftInfo {
         budget: &mut CostBudget,
     ) -> Result<(Self, CreateCoin<NodePtr>, Option<TransferNft>), DriverError> {
         let output = budget.run(allocator, spend.puzzle, spend.solution)?;
+        budget.charge_conditions(allocator, output)?;
         let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
 
         let mut create_coin = None;

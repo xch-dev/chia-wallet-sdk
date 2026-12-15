@@ -562,6 +562,7 @@ impl Cat {
         );
 
         let output = budget.run(allocator, inner_spend.puzzle, inner_spend.solution)?;
+        budget.charge_conditions(allocator, output)?;
         let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
 
         let outputs = conditions
