@@ -26,6 +26,7 @@ mod secure_the_bag;
 mod singleton;
 mod streamed_asset;
 mod vault;
+mod vc;
 
 pub use bulletin::*;
 pub use cat::*;
@@ -43,6 +44,7 @@ pub use secure_the_bag::*;
 pub use singleton::*;
 pub use streamed_asset::*;
 pub use vault::*;
+pub use vc::*;
 
 #[cfg(feature = "chip-0021")]
 mod fusion;

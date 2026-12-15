@@ -17,7 +17,9 @@
 //!
 //! Other puzzle families include CAT makers (such as [`DefaultCatMakerArgs`]), which compute the
 //! puzzle hash of an asset from an inner puzzle hash, and the Secure the Mint pre-launcher
-//! ([`SecureTheMintLauncherArgs`]), which commits to an NFT before it's minted. Some families are
+//! ([`SecureTheMintLauncherArgs`]), which commits to an NFT before it's minted. The verifiable
+//! credential (VC) puzzles, such as the exigent metadata layer ([`ExigentMetadataLayerArgs`]) and
+//! the covenant layer ([`CovenantLayerArgs`]), are also included. Some families are
 //! behind feature flags:
 //!
 //! - `chip-0008`: The splitter puzzle (`SplitterArgs`).
@@ -60,6 +62,7 @@ mod p2_parent;
 mod p2_singleton;
 mod revocation;
 mod secure_the_mint;
+mod vc;
 
 pub use augmented_condition::*;
 pub use cat_makers::*;
@@ -75,6 +78,7 @@ pub use p2_parent::*;
 pub use p2_singleton::*;
 pub use revocation::*;
 pub use secure_the_mint::*;
+pub use vc::*;
 
 #[cfg(feature = "pooling")]
 mod pooling;

@@ -1,7 +1,9 @@
 mod augmented_condition_layer;
 mod bulletin_layer;
 mod cat_layer;
+mod covenant_layer;
 mod did_layer;
+mod exigent_metadata_layer;
 mod internal_custody_layer;
 mod mips;
 mod nft_ownership_layer;
@@ -17,11 +19,14 @@ mod settlement_layer;
 mod singleton_layer;
 mod standard_layer;
 mod streaming_layer;
+mod vc_layers;
 
 pub use augmented_condition_layer::*;
 pub use bulletin_layer::*;
 pub use cat_layer::*;
+pub use covenant_layer::*;
 pub use did_layer::*;
+pub use exigent_metadata_layer::*;
 pub use internal_custody_layer::*;
 pub use mips::*;
 pub use nft_ownership_layer::*;
@@ -37,6 +42,7 @@ pub use settlement_layer::*;
 pub use singleton_layer::*;
 pub use standard_layer::*;
 pub use streaming_layer::*;
+pub use vc_layers::*;
 
 #[cfg(feature = "chip-0035")]
 mod datalayer;
