@@ -1,0 +1,129 @@
+{
+  "vc_puzzle_hash": {
+    "type": "function",
+    "args": {
+      "launcher_id": "Bytes32",
+      "proof_provider": "Bytes32",
+      "proof_hash": "Option<Bytes32>",
+      "credential_inner_puzzle_hash": "Bytes32"
+    },
+    "return": "TreeHash"
+  },
+  "vc_eve_puzzle_hash": {
+    "type": "function",
+    "args": {
+      "launcher_id": "Bytes32"
+    },
+    "return": "TreeHash"
+  },
+  "VcInfo": {
+    "type": "class",
+    "new": true,
+    "remote": true,
+    "fields": {
+      "launcher_id": "Bytes32",
+      "proof_provider": "Bytes32",
+      "proof_hash": "Option<Bytes32>",
+      "p2_puzzle_hash": "Bytes32"
+    },
+    "methods": {
+      "inner_puzzle_hash": {
+        "return": "TreeHash"
+      },
+      "puzzle_hash": {
+        "return": "TreeHash"
+      },
+      "metadata_hash": {
+        "return": "TreeHash"
+      },
+      "transfer_program_hash": {
+        "return": "TreeHash"
+      },
+      "revocation_layer_hash": {
+        "return": "TreeHash"
+      }
+    }
+  },
+  "VcCovenantProof": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "proof": "Proof",
+      "parent_metadata_hash": "Option<Bytes32>"
+    }
+  },
+  "Vc": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "coin": "Coin",
+      "proof": "Proof",
+      "covenant_proof": "VcCovenantProof",
+      "info": "VcInfo"
+    },
+    "methods": {
+      "child_proof": {
+        "return": "Proof"
+      },
+      "child_covenant_proof": {
+        "return": "VcCovenantProof"
+      },
+      "child": {
+        "args": {
+          "p2_puzzle_hash": "Bytes32",
+          "proof_hash": "Option<Bytes32>",
+          "amount": "u64"
+        },
+        "return": "Vc"
+      },
+      "credential_inner_puzzle_hash": {
+        "return": "Bytes32"
+      },
+      "new_proofs_announcement": {
+        "args": {
+          "new_proof_hash": "Bytes32"
+        },
+        "return": "Bytes32"
+      },
+      "backdoor_announcement": {
+        "return": "Bytes32"
+      },
+      "standard_magic_condition": {
+        "args": {
+          "clvm": "Clvm"
+        },
+        "return": "Program"
+      },
+      "new_proofs_magic_condition": {
+        "args": {
+          "clvm": "Clvm",
+          "new_proof_hash": "Bytes32",
+          "provider_inner_puzzle_hash": "Bytes32"
+        },
+        "return": "Program"
+      },
+      "revoke_magic_condition": {
+        "args": {
+          "clvm": "Clvm"
+        },
+        "return": "Program"
+      },
+      "activate_backdoor": {
+        "args": {
+          "clvm": "Clvm",
+          "provider_inner_puzzle_hash": "Bytes32",
+          "announcement_nonce": "Option<Bytes32>"
+        },
+        "return": "Bytes32"
+      }
+    }
+  },
+  "VcMint": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "vc": "Vc",
+      "parent_conditions": "Vec<Program>"
+    }
+  }
+}

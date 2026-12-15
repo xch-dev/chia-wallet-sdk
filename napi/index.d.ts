@@ -1108,6 +1108,8 @@ export declare class Clvm {
   spendOption(option: OptionContract, innerSpend: Spend): OptionContract | null
   spendStreamedAsset(streamedAsset: StreamedAsset, paymentTime: bigint, clawback: boolean): void
   mintVault(parentCoinId: Uint8Array, custodyHash: Uint8Array, memos: Program): VaultMint
+  mintVc(parentCoinId: Uint8Array, proofProvider: Uint8Array, p2PuzzleHash: Uint8Array, memos?: Program | undefined | null): VcMint
+  spendVc(vc: Vc, innerSpend: Spend): Vc | null
   mintPlotNft(parentCoinId: Uint8Array, poolState: PoolState, secondsDelay: bigint, delayedPuzzleHash: Uint8Array, genesisChallenge: Uint8Array): PlotNftMint
   createBulletin(parentCoinId: Uint8Array, hiddenPuzzleHash: Uint8Array, messages: Array<BulletinMessage>): CreatedBulletin
   mipsSpend(coin: Coin, delegatedSpend: Spend): MipsSpend
@@ -1254,6 +1256,7 @@ export declare class Clvm {
   standardVcRevocationPuzzle(): Program
   stdParentMorpher(): Program
   optionContract(): Program
+  guaranteedNilTransferProgram(): Program
   p2CurriedPuzzle(): Program
   blsMember(): Program
   blsTaprootMember(): Program
@@ -1573,6 +1576,8 @@ export declare class Constants {
   static stdParentMorpherHash(): Buffer
   static optionContract(): Buffer
   static optionContractHash(): Buffer
+  static guaranteedNilTransferProgram(): Buffer
+  static guaranteedNilTransferProgramHash(): Buffer
   static p2CurriedPuzzle(): Buffer
   static p2CurriedPuzzleHash(): Buffer
   static blsMember(): Buffer
@@ -3697,6 +3702,9 @@ export declare class Puzzle {
   parseChildClawbacks(parentSolution: Program): Array<Clawback> | null
   parseBulletin(coin: Coin, solution: Program): ParsedBulletin | null
   parseChildP2Parent(parentCoin: Coin, parentSolution: Program): P2ParentCoinChildParseResult | null
+  parseVcInfo(): VcInfo | null
+  isVc(): boolean
+  parseChildVc(parentCoin: Coin, parentSolution: Program): Vc | null
   parseSplitter(): Splitter | null
   parsePartialOffer(coin: Coin, solution: Program, requestedAsset?: PartialOfferAsset | undefined | null): ParsedPartialOffer | null
   parseChildPartialOffer(parentCoin: Coin, parentSolution: Program, requestedAsset?: PartialOfferAsset | undefined | null): PartialOffer | null
@@ -5124,6 +5132,65 @@ export declare class VaultTransaction {
   set signingVault(value: SigningVault | undefined | null)
 }
 
+export declare class Vc {
+  clone(): Vc
+  childProof(): Proof
+  childCovenantProof(): VcCovenantProof
+  child(p2PuzzleHash: Uint8Array, proofHash: Uint8Array | undefined | null, amount: bigint): Vc
+  credentialInnerPuzzleHash(): Buffer
+  newProofsAnnouncement(newProofHash: Uint8Array): Buffer
+  backdoorAnnouncement(): Buffer
+  standardMagicCondition(clvm: Clvm): Program
+  newProofsMagicCondition(clvm: Clvm, newProofHash: Uint8Array, providerInnerPuzzleHash: Uint8Array): Program
+  revokeMagicCondition(clvm: Clvm): Program
+  activateBackdoor(clvm: Clvm, providerInnerPuzzleHash: Uint8Array, announcementNonce?: Uint8Array | undefined | null): Buffer
+  constructor(coin: Coin, proof: Proof, covenantProof: VcCovenantProof, info: VcInfo)
+  get coin(): Coin
+  set coin(value: Coin)
+  get proof(): Proof
+  set proof(value: Proof)
+  get covenantProof(): VcCovenantProof
+  set covenantProof(value: VcCovenantProof)
+  get info(): VcInfo
+  set info(value: VcInfo)
+}
+
+export declare class VcCovenantProof {
+  clone(): VcCovenantProof
+  constructor(proof: Proof, parentMetadataHash?: Uint8Array | undefined | null)
+  get proof(): Proof
+  set proof(value: Proof)
+  get parentMetadataHash(): Buffer | null
+  set parentMetadataHash(value: Uint8Array | undefined | null)
+}
+
+export declare class VcInfo {
+  clone(): VcInfo
+  innerPuzzleHash(): Buffer
+  puzzleHash(): Buffer
+  metadataHash(): Buffer
+  transferProgramHash(): Buffer
+  revocationLayerHash(): Buffer
+  constructor(launcherId: Uint8Array, proofProvider: Uint8Array, proofHash: Uint8Array | undefined | null, p2PuzzleHash: Uint8Array)
+  get launcherId(): Buffer
+  set launcherId(value: Uint8Array)
+  get proofProvider(): Buffer
+  set proofProvider(value: Uint8Array)
+  get proofHash(): Buffer | null
+  set proofHash(value: Uint8Array | undefined | null)
+  get p2PuzzleHash(): Buffer
+  set p2PuzzleHash(value: Uint8Array)
+}
+
+export declare class VcMint {
+  clone(): VcMint
+  constructor(vc: Vc, parentConditions: Array<Program>)
+  get vc(): Vc
+  set vc(value: Vc)
+  get parentConditions(): Array<Program>
+  set parentConditions(value: Array<Program>)
+}
+
 export declare class VdfInfo {
   clone(): VdfInfo
   constructor(challenge: Uint8Array, numberOfIterations: bigint, output: Uint8Array)
@@ -5780,6 +5847,10 @@ export declare const enum VaultVersion {
   Legacy = 0,
   ForceSingletonRecreation = 1,
 }
+
+export declare function vcEvePuzzleHash(launcherId: Uint8Array): Buffer
+
+export declare function vcPuzzleHash(launcherId: Uint8Array, proofProvider: Uint8Array, proofHash: Uint8Array | undefined | null, credentialInnerPuzzleHash: Uint8Array): Buffer
 
 export declare function verifyControlledVaultSignedMessage(proof: VaultMessageProof, expectedLauncherId: Uint8Array, expectedCustodyHash: Uint8Array, controllers: Array<VaultInfo>, genesisChallenge: Uint8Array, maxCost?: bigint | undefined | null): Array<Buffer>
 

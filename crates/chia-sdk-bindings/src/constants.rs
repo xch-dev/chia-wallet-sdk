@@ -110,6 +110,7 @@ puzzle_constants! {
 
     // chia-sdk-types
     option_contract => OPTION_CONTRACT,
+    guaranteed_nil_transfer_program => GUARANTEED_NIL_TRANSFER_PROGRAM,
     p2_curried_puzzle => P2_CURRIED_PUZZLE,
     bls_member => BLS_MEMBER,
     bls_taproot_member => BLS_WITH_TAPROOT_MEMBER,

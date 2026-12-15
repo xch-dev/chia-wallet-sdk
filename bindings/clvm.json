@@ -235,6 +235,22 @@
         },
         "return": "VaultMint"
       },
+      "mint_vc": {
+        "args": {
+          "parent_coin_id": "Bytes32",
+          "proof_provider": "Bytes32",
+          "p2_puzzle_hash": "Bytes32",
+          "memos": "Option<Program>"
+        },
+        "return": "VcMint"
+      },
+      "spend_vc": {
+        "args": {
+          "vc": "Vc",
+          "inner_spend": "Spend"
+        },
+        "return": "Option<Vc>"
+      },
       "mint_plot_nft": {
         "args": {
           "parent_coin_id": "Bytes32",

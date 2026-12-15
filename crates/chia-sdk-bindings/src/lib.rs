@@ -41,6 +41,7 @@ mod signer;
 mod simulator;
 mod splitter;
 mod utils;
+mod vc;
 
 pub use action_layer::*;
 pub use action_system::*;
@@ -74,6 +75,7 @@ pub use signer::*;
 pub use simulator::*;
 pub use splitter::*;
 pub use utils::*;
+pub use vc::*;
 
 #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
 mod daemon;
@@ -126,7 +128,7 @@ pub use chia_sdk_driver::{
     RewardDistributorSyncActionLog, RewardDistributorUnstakeActionLog,
     RewardDistributorWithdrawIncentivesActionLog, RoundRewardInfo, RoundTimeInfo, RoyaltyInfo,
     SigningVault, SplitterPayout, StreamedAsset, StreamingPuzzleInfo, UriKind, VaultAuthorization,
-    VaultInfo, VaultMessageProof, VaultOutput, VaultVersion, XchandlesConstants,
+    VaultInfo, VaultMessageProof, VaultOutput, VaultVersion, VcInfo, XchandlesConstants,
     XchandlesDelegatedStateActionLog, XchandlesExecuteUpdateActionLog, XchandlesExpireActionLog,
     XchandlesExtendActionLog, XchandlesInitiateUpdateActionLog, XchandlesOracleActionLog,
     XchandlesPrecommitValueLog, XchandlesRefundActionLog, XchandlesRegisterActionLog,

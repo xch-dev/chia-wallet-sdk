@@ -101,6 +101,19 @@
         },
         "return": "Option<P2ParentCoinChildParseResult>"
       },
+      "parse_vc_info": {
+        "return": "Option<VcInfo>"
+      },
+      "is_vc": {
+        "return": "bool"
+      },
+      "parse_child_vc": {
+        "args": {
+          "parent_coin": "Coin",
+          "parent_solution": "Program"
+        },
+        "return": "Option<Vc>"
+      },
       "parse_splitter": {
         "return": "Option<Splitter>"
       },
