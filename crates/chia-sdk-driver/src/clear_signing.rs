@@ -7,7 +7,8 @@
 //!
 //! - The vault's own output ([`VaultOutput`]) and [`DropCoin`]s.
 //! - The [`VerifiedSpend`]s that the vault authorizes with messages, and the coins they create ([`ParsedChild`]),
-//!   including the payments of revealed Secure the Bag roots ([`SecureTheBagInfo`]).
+//!   including the payments of revealed Secure the Bag roots ([`SecureTheBagInfo`]) and, with the `chip-0052` feature,
+//!   revealed partial offers (`TransferType::PartialOffer`).
 //! - CAT [`Issuance`]s, asserted settlement payments ([`AssertedPayment`]), and future offers ([`LinkedOffer`]).
 //! - The reserved fee, and an [`AssetFlow`] per asset that shows how much value is unaccounted for.
 //! - The arbitrary messages that the vault signs, if its delegated spend is a vault message envelope.
@@ -25,6 +26,8 @@ mod issuance;
 mod linked_offer;
 mod memos;
 mod parsed_spend;
+#[cfg(feature = "chip-0052")]
+mod partial_offer;
 mod requested_payments;
 mod reveals;
 mod signing;
@@ -49,5 +52,7 @@ pub use vault_transaction::*;
 
 #[cfg(test)]
 mod controlled_vault_tests;
+#[cfg(all(test, feature = "chip-0052"))]
+mod partial_offer_tests;
 #[cfg(test)]
 mod tests;

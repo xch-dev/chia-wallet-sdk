@@ -1,9 +1,12 @@
 use chia_protocol::Bytes32;
 use chia_sdk_types::{
-    Condition,
-    puzzles::{DelegatedPuzzleFeederSolution, OneOfNSolution, SingletonMemberSolution},
+    Condition, MerkleTree,
+    puzzles::{
+        DelegatedPuzzleFeederSolution, OneOfNSolution, P2OneOfManySolution, SingletonMemberSolution,
+    },
 };
 use clvm_traits::{FromClvm, match_quote};
+use clvm_utils::tree_hash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
@@ -152,11 +155,13 @@ type P2SingletonLayers = IndexWrapperLayer<usize, DelegatedPuzzleFeederLayer<Sin
 /// Parses the p2 puzzle and solution of a coin into its [`InnerSpend`].
 ///
 /// [`P2Singleton`](crate::P2Singleton) puzzles are recognized directly. Clawbacks and
-/// [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) puzzles are only recognized if they've been revealed
-/// in the [`Reveals`], and the custody inside a clawback is parsed as well (returning
-/// [`DriverError::NestedClawback`] for a clawback inside another). Any other puzzle that is a quoted list of
-/// conditions is [`CustodyInfo::DelegatedConditions`] (or [`DriverError::InvalidDelegatedSpendFormat`] if its
-/// conditions can't be clear signed), and anything else has no custody.
+/// [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) puzzles (and partial offers, with the `chip-0052`
+/// feature) are only recognized if they've been revealed in the [`Reveals`], and the custody inside a clawback is
+/// parsed as well (returning [`DriverError::NestedClawback`] for a clawback inside another). So is the custody of a
+/// partial offer's maker path, if it receives a message from the vault, while its fill path has no custody. Any other
+/// puzzle that is a quoted list of conditions is [`CustodyInfo::DelegatedConditions`] (or
+/// [`DriverError::InvalidDelegatedSpendFormat`] if its conditions can't be clear signed), and anything else has no
+/// custody.
 pub fn parse_inner_spend(
     reveals: &Reveals,
     allocator: &Allocator,
@@ -183,32 +188,8 @@ pub fn parse_inner_spend(
         match p2_puzzle {
             RevealedP2Puzzle::Clawback(clawback) => {
                 let solution = P2OneOfManyLayer::parse_solution(allocator, solution)?;
-                let merkle_tree = clawback.merkle_tree();
-
-                let mut spent_leaf = None;
-
-                for leaf in merkle_tree.leaves() {
-                    let proof = merkle_tree
-                        .proof(leaf)
-                        .expect("merkle tree proof should exist");
-
-                    if solution.merkle_proof == proof {
-                        spent_leaf = Some(leaf);
-                        break;
-                    }
-                }
-
-                let Some(spent_leaf) = spent_leaf else {
-                    return Err(DriverError::InvalidMerkleProof);
-                };
-
+                let spent_leaf = spent_leaf(allocator, &clawback.merkle_tree(), &solution)?;
                 let solution_puzzle = Puzzle::parse(allocator, solution.puzzle);
-
-                // The merkle proof doesn't commit to the revealed puzzle, so it must be checked against the leaf.
-                // Otherwise, the revealed puzzle could differ from what's actually spent.
-                if Bytes32::from(solution_puzzle.curried_puzzle_hash()) != spent_leaf {
-                    return Err(DriverError::InvalidMerkleProof);
-                }
 
                 let path = if spent_leaf == clawback.sender_path_hash() {
                     ClawbackPath::Sender
@@ -282,6 +263,10 @@ pub fn parse_inner_spend(
                     )),
                 })
             }
+            #[cfg(feature = "chip-0052")]
+            RevealedP2Puzzle::PartialOffer(info) => {
+                super::partial_offer::parse_partial_offer_spend(reveals, allocator, info, solution)
+            }
         }
     } else if <match_quote!(NodePtr)>::from_clvm(allocator, puzzle.ptr()).is_ok() {
         // A quoted puzzle whose conditions can't be clear signed is an error, rather than a puzzle that isn't
@@ -298,4 +283,25 @@ pub fn parse_inner_spend(
             custody: None,
         })
     }
+}
+
+/// The leaf of the merkle tree that a [`P2OneOfManyLayer`] spend uses, as identified by its merkle proof. The revealed
+/// puzzle must also hash to the leaf, since the merkle proof doesn't commit to it. Otherwise, the revealed puzzle
+/// could differ from what's actually spent. Either mismatch returns [`DriverError::InvalidMerkleProof`].
+pub(super) fn spent_leaf(
+    allocator: &Allocator,
+    merkle_tree: &MerkleTree,
+    solution: &P2OneOfManySolution<NodePtr, NodePtr>,
+) -> Result<Bytes32, DriverError> {
+    let leaf = merkle_tree
+        .leaves()
+        .into_iter()
+        .find(|&leaf| merkle_tree.proof(leaf).as_ref() == Some(&solution.merkle_proof))
+        .ok_or(DriverError::InvalidMerkleProof)?;
+
+    if Bytes32::from(tree_hash(allocator, solution.puzzle)) != leaf {
+        return Err(DriverError::InvalidMerkleProof);
+    }
+
+    Ok(leaf)
 }
