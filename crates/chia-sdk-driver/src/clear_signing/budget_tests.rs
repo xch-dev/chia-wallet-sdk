@@ -14,6 +14,7 @@ use chia_puzzles::{
 use chia_sdk_test::Simulator;
 use chia_sdk_types::{
     Conditions, MessageFlags, MessageSide,
+    conditions::CreateCoin,
     puzzles::{
         EverythingWithSingletonTailArgs, EverythingWithSingletonTailSolution, SettlementPayment,
     },
@@ -24,15 +25,15 @@ use clvm_traits::{clvm_list, clvm_quote};
 use clvm_utils::ToTreeHash;
 use clvmr::{NodePtr, reduction::Reduction};
 
-use super::children::CHILD_COST;
-use crate::cost_budget::AGG_SIG_COST;
+use super::children::{CHILD_COST, charge_and_parse_memos};
+use crate::cost_budget::{AGG_SIG_COST, CostBudget};
 use crate::{
     Action, BagAsset, BagFormat, BagPayment, BulletinLayer, CLEAR_SIGNING_DEFAULT_MAX_COST,
     CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES, CLEAR_SIGNING_DEFAULT_MAX_REVEALS, ClawbackV2,
-    ClearSigningLimits, DriverError, HashedPtr, Id, Layer, NftInfo, ParsedAsset, Puzzle,
-    RevealedControlledVault, Reveals, STEP_COST, SecureTheBag, Spend, SpendContext, TestP2Puzzle,
-    TestVault, TransferType, VAULT_AMOUNT, VaultTransaction, parse_children, parse_spend,
-    parse_vault_transaction,
+    ClearSigningLimits, DriverError, HashedPtr, Id, Layer, NftInfo, P2ConditionsOrSingleton,
+    P2ConditionsOrSingletonVersion, ParsedAsset, Puzzle, RevealedControlledVault, Reveals,
+    STEP_COST, SecureTheBag, Spend, SpendContext, TestP2Puzzle, TestVault, TransferType,
+    VAULT_AMOUNT, VaultTransaction, parse_children, parse_spend, parse_vault_transaction,
 };
 
 /// A program that loops `iterations` times before returning nil, or raising an error if `raise` is set, so that it
@@ -1114,6 +1115,180 @@ fn test_agg_sig_conditions_are_charged() -> Result<()> {
         })?;
         assert!(cost - none >= AGG_SIGS * AGG_SIG_COST);
     }
+
+    Ok(())
+}
+
+#[test]
+fn test_fixed_conditions_in_memos_are_charged() -> Result<()> {
+    const AGG_SIGS: u64 = 10;
+
+    let mut ctx = SpendContext::new();
+
+    // A child of a revealed p2 conditions or singleton puzzle, whose memos hold a list of AGG_SIG conditions that
+    // would be parsed as its fixed conditions.
+    let public_key = chia_bls::SecretKey::from_seed(&[1; 32]).public_key();
+    let agg_sigs = (0..AGG_SIGS)
+        .map(|_| {
+            ctx.alloc(&clvm_list!(
+                49,
+                public_key,
+                Bytes::from(b"message".to_vec())
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let agg_sigs = ctx.alloc(&agg_sigs)?;
+
+    let p2 = P2ConditionsOrSingleton::from_quoted_conditions_hash(
+        Bytes32::new([1; 32]),
+        0,
+        Bytes32::new([2; 32]),
+        P2ConditionsOrSingletonVersion::Legacy,
+    );
+    let p2_puzzle_hash: Bytes32 = p2.tree_hash().into();
+    let memos = ctx.memos(&clvm_list!(p2_puzzle_hash, agg_sigs))?;
+    let create_coin = CreateCoin::new(p2_puzzle_hash, 1, memos);
+
+    // Without the reveal, the memos aren't parsed as fixed conditions, so nothing is charged.
+    let mut reveals = Reveals::default();
+    let before = reveals.budget_mut().remaining().unwrap();
+    charge_and_parse_memos(&mut reveals, &ctx, create_coin, false)?;
+    assert_eq!(reveals.budget_mut().remaining().unwrap(), before);
+
+    reveals.reveal_p2_conditions_or_singleton(p2);
+    charge_and_parse_memos(&mut reveals, &ctx, create_coin, false)?;
+    assert!(before - reveals.budget_mut().remaining().unwrap() >= AGG_SIGS * AGG_SIG_COST);
+
+    Ok(())
+}
+
+/// A list of `count` AGG_SIG_UNSAFE conditions, followed by the conditions given.
+fn agg_sigs(ctx: &mut SpendContext, count: u64, rest: Conditions) -> Result<NodePtr> {
+    let public_key = chia_bls::SecretKey::from_seed(&[1; 32]).public_key();
+    let mut list = ctx.alloc(&rest)?;
+
+    for _ in 0..count {
+        let condition = ctx.alloc(&clvm_list!(
+            49,
+            public_key,
+            Bytes::from(b"message".to_vec())
+        ))?;
+        list = ctx.new_pair(condition, list)?;
+    }
+
+    Ok(list)
+}
+
+/// How much of the budget a closure uses.
+fn charged(f: impl FnOnce(&mut CostBudget) -> Result<()>) -> Result<u64> {
+    let mut budget = CostBudget::new(u64::MAX);
+    f(&mut budget)?;
+    Ok(u64::MAX - budget.remaining().unwrap())
+}
+
+#[test]
+fn test_agg_sigs_in_asset_outputs_are_charged() -> Result<()> {
+    const AGG_SIGS: u64 = 10;
+
+    let mut ctx = SpendContext::new();
+    let lineage_proof = LineageProof {
+        parent_parent_coin_info: Bytes32::new([5; 32]),
+        parent_inner_puzzle_hash: Bytes32::new([6; 32]),
+        parent_amount: 1,
+    };
+
+    // The output of a CAT's inner spend.
+    let conditions = agg_sigs(
+        &mut ctx,
+        AGG_SIGS,
+        Conditions::new().create_coin(Bytes32::new([7; 32]), 1, Memos::None),
+    )?;
+    let p2 = ctx.alloc(&clvm_quote!(conditions))?;
+    let info = CatInfo::new(Bytes32::new([3; 32]), None, ctx.tree_hash(p2).into());
+    let cat = Cat::new(
+        Coin::new(Bytes32::new([4; 32]), info.puzzle_hash().into(), 1),
+        Some(lineage_proof),
+        info,
+    );
+    Cat::spend_all(
+        &mut ctx,
+        &[CatSpend::new(cat, Spend::new(p2, NodePtr::NIL))],
+    )?;
+    let coin_spend = ctx.take().remove(0);
+    let puzzle = ctx.alloc(&coin_spend.puzzle_reveal)?;
+    let puzzle = Puzzle::parse(&ctx, puzzle);
+    let solution = ctx.alloc(&coin_spend.solution)?;
+
+    let cost = charged(|budget| {
+        Cat::parse_children_with_budget(&mut ctx, coin_spend.coin, puzzle, solution, budget)?
+            .expect("the CAT is parsed");
+        Ok(())
+    })?;
+    assert!(cost >= AGG_SIGS * AGG_SIG_COST);
+
+    // The output of an NFT's p2 spend.
+    let conditions = agg_sigs(
+        &mut ctx,
+        AGG_SIGS,
+        Conditions::new().create_coin(Bytes32::new([7; 32]), 1, Memos::None),
+    )?;
+    let p2 = ctx.alloc(&clvm_quote!(conditions))?;
+    let info = NftInfo::new(
+        Bytes32::new([1; 32]),
+        HashedPtr::NIL,
+        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        None,
+        Bytes32::default(),
+        0,
+        ctx.tree_hash(p2).into(),
+    );
+    let nft = Nft::new(
+        Coin::new(Bytes32::new([4; 32]), info.puzzle_hash().into(), 1),
+        Proof::Lineage(lineage_proof),
+        info,
+    );
+    nft.spend(&mut ctx, Spend::new(p2, NodePtr::NIL))?;
+    let coin_spend = ctx.take().remove(0);
+    let puzzle = ctx.alloc(&coin_spend.puzzle_reveal)?;
+    let puzzle = Puzzle::parse(&ctx, puzzle);
+    let solution = ctx.alloc(&coin_spend.solution)?;
+
+    let cost = charged(|budget| {
+        Nft::parse_child_with_transfer(&mut ctx, coin_spend.coin, puzzle, solution, budget)?
+            .expect("the NFT is parsed");
+        Ok(())
+    })?;
+    assert!(cost >= AGG_SIGS * AGG_SIG_COST);
+
+    Ok(())
+}
+
+#[test]
+fn test_agg_sigs_in_memos_and_delegated_puzzles_are_charged() -> Result<()> {
+    const AGG_SIGS: u64 = 10;
+
+    let mut ctx = SpendContext::new();
+    let conditions = agg_sigs(&mut ctx, AGG_SIGS, Conditions::new())?;
+
+    // The fixed conditions in the memos of a coin paid to a revealed p2 conditions or singleton puzzle. The puzzle
+    // hash that's looked up is the one passed in, which for a CAT is that of the inner puzzle.
+    let p2 = P2ConditionsOrSingleton::new(Bytes32::new([1; 32]), 0, Bytes32::new([2; 32]));
+    let p2_puzzle_hash: Bytes32 = p2.tree_hash().into();
+    let memos = ctx.alloc(&clvm_list!(p2_puzzle_hash, conditions))?;
+    let create_coin = CreateCoin::new(p2_puzzle_hash, 1, Memos::Some(memos));
+
+    let mut reveals = Reveals::default();
+    reveals.reveal_p2_conditions_or_singleton(p2);
+    let before = reveals.budget_mut().remaining().unwrap();
+    charge_and_parse_memos(&mut reveals, &ctx, create_coin, false)?;
+    assert!(before - reveals.budget_mut().remaining().unwrap() >= AGG_SIGS * AGG_SIG_COST);
+
+    // A delegated puzzle, which is parsed as a quoted list of conditions.
+    let delegated_puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+    let mut reveals = Reveals::default();
+    let before = reveals.budget_mut().remaining().unwrap();
+    reveals.charge_delegated_puzzles(&ctx, delegated_puzzle)?;
+    assert!(before - reveals.budget_mut().remaining().unwrap() >= AGG_SIGS * AGG_SIG_COST);
 
     Ok(())
 }

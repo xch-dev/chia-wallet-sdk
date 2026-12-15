@@ -152,22 +152,11 @@ pub fn parse_children(
 
     for condition in conditions {
         if let Condition::CreateCoin(condition) = condition {
-            // The memos of a child of a revealed p2 conditions or singleton puzzle can hold fixed conditions, which
-            // are parsed as well.
-            if let Some(RevealedP2Puzzle::P2ConditionsOrSingleton { .. }) =
-                reveals.p2_puzzle(condition.puzzle_hash.into())
-                && let Memos::Some(memos) = condition.memos
-                && let Ok((_hint, (memo, _rest))) =
-                    <(Bytes32, (NodePtr, NodePtr))>::from_clvm(&**ctx, memos)
-            {
-                reveals.budget_mut().charge_conditions(ctx, memo)?;
-            }
-
             match &asset {
                 // All XCH and bulletin children are considered to be XCH.
                 // However, ephemeral bulletin children are hydrated later based on the spend.
                 ParsedAsset::Xch(_) | ParsedAsset::Bulletin(_) => {
-                    let memos = parse_memos(reveals, ctx, *condition, false);
+                    let memos = charge_and_parse_memos(reveals, ctx, *condition, false)?;
                     let transfer_type = calculate_transfer_type(
                         reveals,
                         &memos,
@@ -205,7 +194,7 @@ pub fn parse_children(
                             *nft_child.insert(nft)
                         };
 
-                        let memos = parse_memos(reveals, ctx, *condition, true);
+                        let memos = charge_and_parse_memos(reveals, ctx, *condition, true)?;
                         let transfer_type =
                             calculate_transfer_type(reveals, &memos, None, condition.amount)?;
 
@@ -215,7 +204,7 @@ pub fn parse_children(
                             transfer_type,
                         });
                     } else {
-                        let memos = parse_memos(reveals, ctx, *condition, false);
+                        let memos = charge_and_parse_memos(reveals, ctx, *condition, false)?;
                         let transfer_type = calculate_transfer_type(
                             reveals,
                             &memos,
@@ -244,12 +233,12 @@ pub fn parse_children(
                         return Err(DriverError::RevocableChild);
                     }
 
-                    let memos = parse_memos(
+                    let memos = charge_and_parse_memos(
                         reveals,
                         ctx,
                         CreateCoin::new(cat.info.p2_puzzle_hash, condition.amount, condition.memos),
                         true,
-                    );
+                    )?;
 
                     // The bag must be for the same CAT, including the revocation layer, so this is based on the
                     // child's info rather than what the bag was revealed with.
@@ -285,6 +274,27 @@ pub fn parse_children(
     }
 
     Ok(children)
+}
+
+/// Parses the memos of a child with [`parse_memos`], after charging for the fixed conditions it would parse. The
+/// memos of a coin whose p2 puzzle is a revealed p2 conditions or singleton puzzle can hold fixed conditions, which
+/// are parsed as well. The p2 puzzle hash is the one passed to [`parse_memos`] (for a CAT, the inner puzzle's).
+pub(crate) fn charge_and_parse_memos(
+    reveals: &mut Reveals,
+    ctx: &SpendContext,
+    p2_create_coin: CreateCoin<NodePtr>,
+    requires_hint: bool,
+) -> Result<ParsedMemos, DriverError> {
+    if let Some(RevealedP2Puzzle::P2ConditionsOrSingleton { .. }) =
+        reveals.p2_puzzle(p2_create_coin.puzzle_hash.into())
+        && let Memos::Some(memos) = p2_create_coin.memos
+        && let Ok((_hint, (memo, _rest))) =
+            <(Bytes32, (NodePtr, NodePtr))>::from_clvm(&**ctx, memos)
+    {
+        reveals.budget_mut().charge_conditions(ctx, memo)?;
+    }
+
+    Ok(parse_memos(reveals, ctx, p2_create_coin, requires_hint))
 }
 
 /// The cost of parsing a child, which can hash its puzzle and a clawback's puzzle (about 20 µs together, where the

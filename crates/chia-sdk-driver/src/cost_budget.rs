@@ -375,4 +375,28 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn test_charge_conditions_agg_sig_opcodes() -> anyhow::Result<()> {
+        let mut allocator = Allocator::new();
+
+        for opcode in 40..=55 {
+            let conditions = [(opcode, ())].to_clvm(&mut allocator)?;
+            let mut budget = CostBudget::new(u64::MAX);
+            budget.charge_conditions(&allocator, conditions)?;
+
+            let expected = if (43..=50).contains(&opcode) {
+                CONDITION_COST + AGG_SIG_COST
+            } else {
+                CONDITION_COST
+            };
+            assert_eq!(
+                u64::MAX - budget.remaining().unwrap(),
+                expected,
+                "opcode {opcode}"
+            );
+        }
+
+        Ok(())
+    }
 }
