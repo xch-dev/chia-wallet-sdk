@@ -470,6 +470,9 @@ pub fn parse_vault_transaction(
 /// - [`DriverError::UnboundP2ConditionsOrSingletonSpend`] for a
 ///   [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) spend that isn't bound to the vault's message, if the
 ///   options don't allow it.
+/// - [`DriverError::CostBudgetExceeded`] if parsing uses more than the [`ClearSigningLimits`](crate::ClearSigningLimits)
+///   allow, whether for spends that are linked to the vault or not. The limits on the number and size of reveals are
+///   enforced by [`Reveals`] as they're revealed.
 ///
 /// # Example
 ///
@@ -543,12 +546,16 @@ pub fn parse_vault_transaction(
 /// # Ok::<(), anyhow::Error>(())
 /// ```
 pub fn parse_vault_transaction_with_options(
-    reveals: Reveals,
+    mut reveals: Reveals,
     ctx: &mut SpendContext,
     launcher_id: Bytes32,
     delegated_spend: Spend,
     options: ClearSigningOptions,
 ) -> Result<VaultTransaction, DriverError> {
+    // The delegated spends weren't deserialized from bytes, so they can share nodes and stand for much larger trees.
+    // Walking them is charged to the budget before they're hashed or parsed.
+    reveals.charge_delegated_spends(ctx, delegated_spend)?;
+
     let signed_delegated_puzzle_hash = tree_hash(ctx, delegated_spend.puzzle).into();
 
     // The vault being signed for can only be spent with a signature on its puzzle hash or coin id, so the revealed
@@ -785,6 +792,8 @@ fn parse_vault(
         // transaction from being parsed. The error is only returned if the spend is linked.
         let parsed_spend = match parse_spend(&mut reveals, ctx, &spend) {
             Ok(parsed_spend) => parsed_spend,
+            // Running out of budget isn't specific to the spend, so it's never ignored.
+            Err(DriverError::CostBudgetExceeded) => return Err(DriverError::CostBudgetExceeded),
             Err(error) => {
                 parse_errors.insert(spend.coin.coin_id(), error);
                 continue;

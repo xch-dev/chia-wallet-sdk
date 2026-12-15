@@ -4,15 +4,14 @@ use chia_puzzles::NFT_STATE_LAYER_HASH;
 use chia_sdk_types::{
     Condition, Mod,
     conditions::{CreateCoin, TransferNft},
-    run_puzzle,
 };
 use clvm_traits::FromClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
-    DriverError, HashedPtr, Layer, NftOwnershipLayer, NftStateLayer, Puzzle, RoyaltyTransferLayer,
-    SingletonInfo, SingletonLayer, Spend, run_metadata_updater,
+    CostBudget, DriverError, HashedPtr, Layer, NftOwnershipLayer, NftStateLayer, Puzzle,
+    RoyaltyTransferLayer, SingletonInfo, SingletonLayer, Spend, run_metadata_updater_with_budget,
 };
 
 /// The layers of a standard NFT puzzle, from outermost to innermost: a [`SingletonLayer`],
@@ -179,7 +178,7 @@ impl NftInfo {
         allocator: &mut Allocator,
         spend: Spend,
     ) -> Result<(Self, CreateCoin<NodePtr>), DriverError> {
-        self.child_and_transfer_from_p2_spend(allocator, spend)
+        self.child_and_transfer_from_p2_spend(allocator, spend, &mut CostBudget::unmetered())
             .map(|(info, create_coin, _)| (info, create_coin))
     }
 
@@ -187,8 +186,9 @@ impl NftInfo {
         &self,
         allocator: &mut Allocator,
         spend: Spend,
+        budget: &mut CostBudget,
     ) -> Result<(Self, CreateCoin<NodePtr>, Option<TransferNft>), DriverError> {
-        let output = run_puzzle(allocator, spend.puzzle, spend.solution)?;
+        let output = budget.run(allocator, spend.puzzle, spend.solution)?;
         let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
 
         let mut create_coin = None;
@@ -221,12 +221,13 @@ impl NftInfo {
         }
 
         if let Some(new_metadata) = new_metadata {
-            let metadata_info = run_metadata_updater(
+            let metadata_info = run_metadata_updater_with_budget(
                 allocator,
                 &self.metadata,
                 self.metadata_updater_puzzle_hash,
                 new_metadata.updater_puzzle_reveal,
                 new_metadata.updater_solution,
+                budget,
             )?;
             info.metadata = metadata_info.new_metadata;
             info.metadata_updater_puzzle_hash = metadata_info.new_updater_puzzle_hash;

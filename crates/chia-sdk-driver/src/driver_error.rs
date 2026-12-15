@@ -653,6 +653,22 @@ pub enum DriverError {
     )]
     UnboundP2ConditionsOrSingletonSpend,
 
+    /// Parsing untrusted spends for clear signing used more than the cost budget, which is
+    /// [`ClearSigningLimits::max_cost`](crate::ClearSigningLimits::max_cost). It's shared by every puzzle that's run
+    /// while parsing them, and by walking values that may stand for large trees.
+    #[error("the cost budget for parsing untrusted spends was exceeded")]
+    CostBudgetExceeded,
+
+    /// More coin spends or controlled vaults were revealed for clear signing than
+    /// [`ClearSigningLimits::max_reveals`](crate::ClearSigningLimits::max_reveals) allows.
+    #[error("too many spends were revealed for clear signing")]
+    TooManyReveals,
+
+    /// The puzzle reveals and solutions of the coin spends revealed for clear signing are larger in total than
+    /// [`ClearSigningLimits::max_reveal_bytes`](crate::ClearSigningLimits::max_reveal_bytes) allows.
+    #[error("the spends revealed for clear signing are too large")]
+    RevealsTooLarge,
+
     /// A stream payment time is before the last payment time, or the stream has already ended.
     #[error("stream payment time is before the last payment time, or the stream has already ended")]
     InvalidStreamPaymentTime,

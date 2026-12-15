@@ -118,7 +118,13 @@ pub fn parse_children(
 
     // We should parse CAT children up front, so that we can hydrate their details when adding children later.
     let mut cats = if matches!(asset, ParsedAsset::Cat(_)) {
-        if let Some(cats) = Cat::parse_children(ctx, spend.coin, spend.puzzle, spend.solution)? {
+        if let Some(cats) = Cat::parse_children_with_budget(
+            ctx,
+            spend.coin,
+            spend.puzzle,
+            spend.solution,
+            reveals.budget_mut(),
+        )? {
             VecDeque::from(cats)
         } else {
             return Err(DriverError::MissingChild);
@@ -155,8 +161,13 @@ pub fn parse_children(
                 // next NFT singleton coin in the lineage.
                 ParsedAsset::Nft(_) => {
                     if condition.amount % 2 == 1 {
-                        let Some(nft) =
-                            Nft::parse_child(ctx, spend.coin, spend.puzzle, spend.solution)?
+                        let Some(nft) = Nft::parse_child_with_budget(
+                            ctx,
+                            spend.coin,
+                            spend.puzzle,
+                            spend.solution,
+                            reveals.budget_mut(),
+                        )?
                         else {
                             return Err(DriverError::MissingChild);
                         };

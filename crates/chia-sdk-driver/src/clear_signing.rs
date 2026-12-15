@@ -23,6 +23,7 @@ mod delegated_spend;
 mod facts;
 mod inner_spend;
 mod issuance;
+mod limits;
 mod linked_offer;
 mod memos;
 mod parsed_spend;
@@ -41,6 +42,7 @@ pub use delegated_spend::*;
 pub use facts::*;
 pub use inner_spend::*;
 pub use issuance::*;
+pub use limits::*;
 pub use linked_offer::*;
 pub use memos::*;
 pub use parsed_spend::*;
@@ -53,6 +55,8 @@ pub use vault_transaction::*;
 
 #[cfg(test)]
 mod action_tests;
+#[cfg(test)]
+mod budget_tests;
 #[cfg(test)]
 mod controlled_vault_tests;
 #[cfg(all(test, feature = "chip-0052"))]

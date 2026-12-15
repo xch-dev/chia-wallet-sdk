@@ -160,6 +160,9 @@ such as the coins it spends, the payments it makes and receives, and the offers 
 a wallet or hardware signer can show the effects of a transaction before it's signed. Information
 that can't be verified from the revealed spends is left out.
 
+Everything revealed comes from whoever built the transaction, so [`ClearSigningLimits`] bound how
+many spends can be revealed, how large they can be, and the total CLVM cost of parsing them.
+
 # Feature flags
 
 - `offer-compression`: Compressing and bech32m encoding offers, with functions such as

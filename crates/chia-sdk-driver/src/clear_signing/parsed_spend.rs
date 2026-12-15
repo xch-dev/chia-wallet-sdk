@@ -93,7 +93,13 @@ pub fn parse_spend(
             solution,
         )?;
     } else if let Some((bulletin, parsed_inner_puzzle, parsed_inner_solution)) =
-        Bulletin::parse(allocator, spend.coin, spend.puzzle, spend.solution)?
+        Bulletin::parse_with_budget(
+            allocator,
+            spend.coin,
+            spend.puzzle,
+            spend.solution,
+            reveals.budget_mut(),
+        )?
     {
         asset = ParsedAsset::Bulletin(bulletin);
         inner_puzzle = parsed_inner_puzzle;
@@ -101,7 +107,7 @@ pub fn parse_spend(
     }
 
     if inner_puzzle.curried_puzzle_hash() == SETTLEMENT_PAYMENT_HASH.into() {
-        reveals.reveal_settlement_payment(allocator, spend.puzzle, inner_solution)?;
+        reveals.record_settlement_payment(allocator, spend.puzzle, inner_solution)?;
     }
 
     let inner_spend = parse_inner_spend(reveals, allocator, inner_puzzle, inner_solution)?;

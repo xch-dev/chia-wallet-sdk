@@ -1055,6 +1055,18 @@ export declare class ClearSigningCat {
   set hiddenPuzzleHash(value: Uint8Array | undefined | null)
 }
 
+export declare class ClearSigningLimits {
+  clone(): ClearSigningLimits
+  static defaults(): ClearSigningLimits
+  constructor(maxCost: bigint, maxReveals: bigint, maxRevealBytes: bigint)
+  get maxCost(): bigint
+  set maxCost(value: bigint)
+  get maxReveals(): bigint
+  set maxReveals(value: bigint)
+  get maxRevealBytes(): bigint
+  set maxRevealBytes(value: bigint)
+}
+
 export declare class ClearSigningNft {
   clone(): ClearSigningNft
   constructor(launcherId: Uint8Array, metadata: Program, metadataUpdaterPuzzleHash: Uint8Array, royaltyPuzzleHash: Uint8Array, royaltyBasisPoints: number)
@@ -4043,7 +4055,9 @@ export declare class RestrictionMemo {
 export declare class Reveals {
   clone(): Reveals
   constructor(clvm: Clvm)
+  static withLimits(clvm: Clvm, limits: ClearSigningLimits): Reveals
   static fromCoinSpends(clvm: Clvm, coinSpends: Array<CoinSpend>): Reveals
+  static fromCoinSpendsWithLimits(clvm: Clvm, coinSpends: Array<CoinSpend>, limits: ClearSigningLimits): Reveals
   revealCoinSpend(coinSpend: CoinSpend): void
   revealClawback(clawback: ClawbackV2): void
   revealP2ConditionsOrSingleton(p2: P2ConditionsOrSingleton): void
@@ -4053,6 +4067,7 @@ export declare class Reveals {
   revealVaultNonce(nonce: bigint): void
   revealSigningVault(custodyHash: Uint8Array, coin?: Coin | undefined | null): void
   revealControlledVault(coin: Coin, launcherId: Uint8Array, custodyHash: Uint8Array, delegatedSpend: Spend, recovery?: ControlledVaultRecovery | undefined | null): void
+  limits(): ClearSigningLimits
 }
 
 export declare class RewardChainBlock {

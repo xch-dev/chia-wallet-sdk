@@ -4,9 +4,9 @@ use bindy::Result;
 use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend};
 use chia_sdk_driver::{
     self as sdk, BagFormat, BagPayment, Bulletin, Cat, ClawbackPath, ClawbackV2,
-    ClearSigningOptions, ControlledVaultRecovery, DropCoin, P2ConditionsOrSingleton,
-    P2ConditionsOrSingletonVersion, SigningVault, SpendContext, VaultAuthorization, VaultInfo,
-    VaultMessageProof, VaultOutput, VaultVersion,
+    ClearSigningLimits, ClearSigningOptions, ControlledVaultRecovery, DropCoin,
+    P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, SigningVault, SpendContext,
+    VaultAuthorization, VaultInfo, VaultMessageProof, VaultOutput, VaultVersion,
 };
 
 use crate::{
@@ -30,14 +30,33 @@ impl Reveals {
         })
     }
 
+    pub fn with_limits(clvm: Clvm, limits: ClearSigningLimits) -> Result<Self> {
+        Ok(Self {
+            inner: Arc::new(Mutex::new(sdk::Reveals::with_limits(limits))),
+            clvm: clvm.0.clone(),
+        })
+    }
+
     pub fn from_coin_spends(clvm: Clvm, coin_spends: Vec<CoinSpend>) -> Result<Self> {
+        Self::from_coin_spends_with_limits(clvm, coin_spends, ClearSigningLimits::default())
+    }
+
+    pub fn from_coin_spends_with_limits(
+        clvm: Clvm,
+        coin_spends: Vec<CoinSpend>,
+        limits: ClearSigningLimits,
+    ) -> Result<Self> {
         let mut ctx = clvm.0.lock().unwrap();
-        let reveals = sdk::Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+        let reveals = sdk::Reveals::from_coin_spends_with_limits(&mut ctx, &coin_spends, limits)?;
 
         Ok(Self {
             inner: Arc::new(Mutex::new(reveals)),
             clvm: clvm.0.clone(),
         })
+    }
+
+    pub fn limits(&self) -> Result<ClearSigningLimits> {
+        Ok(self.inner.lock().unwrap().limits())
     }
 
     pub fn reveal_coin_spend(&self, coin_spend: CoinSpend) -> Result<()> {
@@ -230,6 +249,16 @@ pub fn verify_controlled_vault_signed_message(
         genesis_challenge,
         max_cost,
     )?)
+}
+
+pub trait ClearSigningLimitsExt: Sized {
+    fn defaults() -> Result<Self>;
+}
+
+impl ClearSigningLimitsExt for ClearSigningLimits {
+    fn defaults() -> Result<Self> {
+        Ok(Self::default())
+    }
 }
 
 pub trait VaultMessageProofExt: Sized {

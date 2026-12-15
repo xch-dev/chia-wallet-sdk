@@ -12,9 +12,7 @@ use clvmr::{Allocator, NodePtr};
 use indexmap::IndexMap;
 
 use crate::{
-    AddAsset, AssetInfo, Cat, CatAssetInfo, DriverError, Layer, MetadataSingleton,
-    MetadataSingletonAssetInfo, Nft, NftAssetInfo, OLD_SETTLEMENT_PAYMENT_HASH, OfferAmounts,
-    OptionAssetInfo, OptionContract, Outputs, Puzzle, RequestedPayments, SettlementLayer, Spends,
+    AddAsset, AssetInfo, Cat, CatAssetInfo, DriverError, Layer, MetadataSingleton, MetadataSingletonAssetInfo, Nft, NftAssetInfo, OLD_SETTLEMENT_PAYMENT_HASH, OfferAmounts, OptionAssetInfo, OptionContract, Outputs, Puzzle, RequestedPayments, SettlementLayer, Spends, CostBudget,
 };
 
 /// The coins offered by the maker of an offer.
@@ -253,8 +251,13 @@ impl OfferCoins {
             }
         }
 
-        let nft =
-            Nft::parse_child_with_transfer(allocator, parent_coin, parent_puzzle, parent_solution)?;
+        let nft = Nft::parse_child_with_transfer(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            &mut CostBudget::unmetered(),
+        )?;
 
         if let Some((nft, _)) = &nft {
             check_not_old_settlement(nft.info.p2_puzzle_hash)?;
