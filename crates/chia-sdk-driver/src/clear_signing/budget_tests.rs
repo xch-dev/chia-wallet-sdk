@@ -35,6 +35,8 @@ use crate::{
     STEP_COST, SecureTheBag, Spend, SpendContext, TestP2Puzzle, TestVault, TransferType,
     VAULT_AMOUNT, VaultTransaction, parse_children, parse_spend, parse_vault_transaction,
 };
+use crate::{Cat, CatInfo, CatSpend, Nft, SingletonInfo};
+use chia_puzzle_types::{LineageProof, Proof};
 
 /// A program that loops `iterations` times before returning nil, or raising an error if `raise` is set, so that it
 /// costs as much as needed.
@@ -1162,10 +1164,10 @@ fn test_fixed_conditions_in_memos_are_charged() -> Result<()> {
     Ok(())
 }
 
-/// A list of `count` AGG_SIG_UNSAFE conditions, followed by the conditions given.
-fn agg_sigs(ctx: &mut SpendContext, count: u64, rest: Conditions) -> Result<NodePtr> {
+/// A list of `count` `AGG_SIG_UNSAFE` conditions, followed by the conditions given.
+fn agg_sigs(ctx: &mut SpendContext, count: u64, rest: &Conditions) -> Result<NodePtr> {
     let public_key = chia_bls::SecretKey::from_seed(&[1; 32]).public_key();
-    let mut list = ctx.alloc(&rest)?;
+    let mut list = ctx.alloc(rest)?;
 
     for _ in 0..count {
         let condition = ctx.alloc(&clvm_list!(
@@ -1201,7 +1203,7 @@ fn test_agg_sigs_in_asset_outputs_are_charged() -> Result<()> {
     let conditions = agg_sigs(
         &mut ctx,
         AGG_SIGS,
-        Conditions::new().create_coin(Bytes32::new([7; 32]), 1, Memos::None),
+        &Conditions::new().create_coin(Bytes32::new([7; 32]), 1, Memos::None),
     )?;
     let p2 = ctx.alloc(&clvm_quote!(conditions))?;
     let info = CatInfo::new(Bytes32::new([3; 32]), None, ctx.tree_hash(p2).into());
@@ -1230,7 +1232,7 @@ fn test_agg_sigs_in_asset_outputs_are_charged() -> Result<()> {
     let conditions = agg_sigs(
         &mut ctx,
         AGG_SIGS,
-        Conditions::new().create_coin(Bytes32::new([7; 32]), 1, Memos::None),
+        &Conditions::new().create_coin(Bytes32::new([7; 32]), 1, Memos::None),
     )?;
     let p2 = ctx.alloc(&clvm_quote!(conditions))?;
     let info = NftInfo::new(
@@ -1247,15 +1249,16 @@ fn test_agg_sigs_in_asset_outputs_are_charged() -> Result<()> {
         Proof::Lineage(lineage_proof),
         info,
     );
-    nft.spend(&mut ctx, Spend::new(p2, NodePtr::NIL))?;
+    let _ = nft.spend(&mut ctx, Spend::new(p2, NodePtr::NIL))?;
     let coin_spend = ctx.take().remove(0);
     let puzzle = ctx.alloc(&coin_spend.puzzle_reveal)?;
     let puzzle = Puzzle::parse(&ctx, puzzle);
     let solution = ctx.alloc(&coin_spend.solution)?;
 
     let cost = charged(|budget| {
-        Nft::parse_child_with_transfer(&mut ctx, coin_spend.coin, puzzle, solution, budget)?
-            .expect("the NFT is parsed");
+        let _ =
+            Nft::parse_child_with_transfer(&mut ctx, coin_spend.coin, puzzle, solution, budget)?
+                .expect("the NFT is parsed");
         Ok(())
     })?;
     assert!(cost >= AGG_SIGS * AGG_SIG_COST);
@@ -1268,7 +1271,7 @@ fn test_agg_sigs_in_memos_and_delegated_puzzles_are_charged() -> Result<()> {
     const AGG_SIGS: u64 = 10;
 
     let mut ctx = SpendContext::new();
-    let conditions = agg_sigs(&mut ctx, AGG_SIGS, Conditions::new())?;
+    let conditions = agg_sigs(&mut ctx, AGG_SIGS, &Conditions::new())?;
 
     // The fixed conditions in the memos of a coin paid to a revealed p2 conditions or singleton puzzle. The puzzle
     // hash that's looked up is the one passed in, which for a CAT is that of the inner puzzle.
