@@ -429,6 +429,10 @@ pub fn split_asserted_payments(
 ///
 /// # Errors
 ///
+/// Returns [`DriverError::UnsupportedRequestedAsset`] for a requested DID with a non-empty recovery
+/// list, even at a zero threshold. Its recovery authority cannot be shown in the payment summary.
+/// Both an absent list and the tree hash of the empty list are supported.
+///
 /// Returns [`DriverError::UnsupportedAssertedOptionPayment`] if a payment of an option contract is asserted, since an
 /// option contract can't be represented as a [`ClearSigningAsset`].
 pub fn parse_asserted_requested_payments(
@@ -554,6 +558,13 @@ pub fn parse_asserted_requested_payments(
         for output in &mut notarized_payment.payments {
             if output.amount % 2 == 0 {
                 continue;
+            }
+            // The seller could retain recovery authority despite a verified buyer p2.
+            if info
+                .recovery_list_hash
+                .is_some_and(|hash| hash != clvm_utils::tree_hash_atom(&[]).into())
+            {
+                return Err(DriverError::UnsupportedRequestedAsset);
             }
             let Memos::Some(memos) = output.memos else {
                 return Err(DriverError::MissingHint);

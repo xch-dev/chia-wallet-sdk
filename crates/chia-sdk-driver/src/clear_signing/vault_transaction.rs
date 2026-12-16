@@ -323,6 +323,9 @@ pub fn parse_vault_transaction(
 /// It cannot guarantee DID preservation and is rejected. A clawback destination describes the claim
 /// terms, not a guarantee that the receiver will obtain a spendable DID.
 ///
+/// Offers requesting a DID with a non-empty recovery list are unsupported at any threshold.
+/// Only an absent list or a commitment to the empty list is accepted for a requested DID.
+///
 /// The transaction is parsed from the point of view of the vault being signed for. If the delegated spend authorizes
 /// the spend of a revealed controlled vault, the vaults are followed down to the vault at the end, which is the one
 /// whose transaction is returned. The vaults above it only authorize it, so they're described by

@@ -357,13 +357,34 @@ fn did_melt_requires_exactly_one_marker_and_no_continuation() -> Result<()> {
 }
 
 #[rstest::rstest]
-fn did_request_without_settlement_spend(#[values(false, true)] asserted: bool) -> Result<()> {
+#[case::absent(None, 0, false)]
+#[case::empty(Some(clvm_utils::tree_hash_atom(&[]).into()),0,false)]
+#[case::seller_recovery(Some(Bytes32::new([7;32])),1,true)]
+#[case::zero_threshold(Some(Bytes32::new([7;32])),0,true)]
+fn did_request_without_settlement_spend(
+    #[values(false, true)] asserted: bool,
+    #[case] recovery_list_hash: Option<Bytes32>,
+    #[case] num_verifications_required: u64,
+    #[case] configured: bool,
+) -> Result<()> {
     use chia_protocol::{Coin, CoinSpend};
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
     let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
     let bob = TestVault::mint(&mut sim, &mut ctx, 3)?;
-    let did = create_did(&mut sim, &mut ctx, &alice)?;
+    let did = alice
+        .spend(
+            &mut sim,
+            &mut ctx,
+            &[Action::create_did(
+                recovery_list_hash,
+                num_verifications_required,
+                crate::HashedPtr::NIL,
+                1,
+            )],
+        )?
+        .outputs
+        .dids[&Id::New(0)];
     let settlement = DidInfo {
         p2_puzzle_hash: SETTLEMENT_PAYMENT_HASH.into(),
         ..did.info
@@ -410,7 +431,15 @@ fn did_request_without_settlement_spend(#[values(false, true)] asserted: bool) -
         ctx.serialize(&puzzle)?,
         ctx.serialize(&SettlementPaymentsSolution::new(vec![payment]))?,
     ));
-    let tx = parse(&mut ctx, &bob, &result)?;
+    let parsed = parse(&mut ctx, &bob, &result);
+    if asserted && configured {
+        assert!(matches!(
+            parsed,
+            Err(DriverError::UnsupportedRequestedAsset)
+        ));
+        return Ok(());
+    }
+    let tx = parsed?;
     if !asserted {
         assert!(tx.asserted_payments.is_empty());
         assert!(tx.received_payments.is_empty());
