@@ -163,14 +163,14 @@ impl SpendAction for SettleAction {
             };
 
             if let SpendKind::Settlement(spend) = &mut source.kind {
-                let mut needs_child = spend.missing_singleton_output();
+                let mut has_child = false;
                 let mut even_outputs = std::collections::HashSet::new();
                 for payment in &self.notarized_payment.payments {
                     if payment.amount % 2 == 1 {
-                        if !needs_child {
+                        if has_child || !spend.missing_singleton_output() {
                             return Err(DriverError::SingletonAmountMismatch);
                         }
-                        needs_child = false;
+                        has_child = true;
                     } else {
                         let output = Output::new(payment.puzzle_hash, payment.amount);
                         if !spend.is_allowed(&output, &source.asset.constraints())

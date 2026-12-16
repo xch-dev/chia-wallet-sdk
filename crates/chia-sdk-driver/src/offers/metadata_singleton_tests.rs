@@ -779,6 +779,26 @@ fn test_metadata_singleton_spent_without_a_child_is_invalid() -> Result<()> {
     );
     assert!(matches!(result, Err(DriverError::MissingChild)));
 
+    assert!(ctx.take().is_empty());
+
+    // Build the malformed spend directly so the offer parser also sees it.
+    let inner = crate::SpendWithConditions::spend_with_conditions(
+        &alice_p2,
+        ctx,
+        Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 0, Memos::None),
+    )?;
+    let spend = nft0.info.into_layers(inner.puzzle).construct_spend(
+        ctx,
+        chia_puzzle_types::singleton::SingletonSolution {
+            lineage_proof: nft0.proof,
+            amount: nft0.coin.amount,
+            inner_solution: chia_puzzle_types::nft::NftStateLayerSolution {
+                inner_solution: inner.solution,
+            },
+        },
+    )?;
+    ctx.spend(nft0.coin, spend)?;
+
     alice_p2.spend(
         ctx,
         alice.coin,

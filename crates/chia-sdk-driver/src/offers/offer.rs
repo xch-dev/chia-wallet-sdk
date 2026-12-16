@@ -1083,6 +1083,12 @@ mod tests {
             assert_eq!(arbitrage.offered.metadata_singletons, vec![NFT0]);
             assert!(arbitrage.offered.nfts.is_empty());
 
+            let mut matched = offer;
+            matched.extend(parse(XCH_FOR_NFT0)?)?;
+            let net = matched.arbitrage();
+            assert!(net.offered.metadata_singletons.is_empty());
+            assert!(net.requested.metadata_singletons.is_empty());
+
             let arbitrage = parse(NFT0_FOR_NFT0)?.arbitrage();
             assert_eq!(arbitrage.requested.metadata_singletons, vec![NFT0]);
             assert_eq!(arbitrage.offered.metadata_singletons, vec![OTHER_NFT0]);

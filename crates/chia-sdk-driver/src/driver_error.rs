@@ -79,6 +79,10 @@ pub enum DriverError {
     )]
     InvalidFusion,
 
+    /// The NFT state layer allows only one odd output (including a melt) and one update.
+    #[error("conflicting metadata singleton outputs or metadata updates")]
+    ConflictingMetadataSingletonConditions,
+
     /// The singleton puzzle requires an odd eve amount.
     #[error("the metadata singleton has an amount of {0}, but it must be odd")]
     InvalidMetadataSingletonAmount(u64),

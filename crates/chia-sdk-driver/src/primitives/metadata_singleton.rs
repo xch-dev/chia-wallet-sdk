@@ -133,19 +133,22 @@ impl MetadataSingletonInfo {
         let mut melted = false;
 
         for condition in conditions {
-            match condition {
+            let conflict = match condition {
                 Condition::MeltSingleton(_) => {
+                    let conflict = melted || create_coin.is_some();
                     melted = true;
+                    conflict
                 }
-                Condition::CreateCoin(condition)
-                    if condition.amount % 2 == 1 && create_coin.is_none() =>
-                {
-                    create_coin = Some(condition);
+                Condition::CreateCoin(condition) if condition.amount % 2 == 1 => {
+                    melted || create_coin.replace(condition).is_some()
                 }
-                Condition::UpdateNftMetadata(condition) if new_metadata.is_none() => {
-                    new_metadata = Some(condition);
+                Condition::UpdateNftMetadata(condition) => {
+                    new_metadata.replace(condition).is_some()
                 }
-                _ => {}
+                _ => false,
+            };
+            if conflict {
+                return Err(DriverError::ConflictingMetadataSingletonConditions);
             }
         }
 
@@ -235,12 +238,9 @@ impl MetadataSingleton {
             },
         )?;
 
+        let child = self.info.child_from_p2_spend(ctx, inner_spend)?;
         ctx.spend(self.coin, spend)?;
-
-        Ok(self
-            .info
-            .child_from_p2_spend(ctx, inner_spend)?
-            .map(|(info, create_coin)| self.child_with(info, create_coin.amount)))
+        Ok(child.map(|(info, create_coin)| self.child_with(info, create_coin.amount)))
     }
 
     /// Spends this singleton with a [`Layer`] that supports [`SpendWithConditions`].
@@ -568,6 +568,57 @@ mod tests {
         assert!(MetadataSingletonInfo::parse(ctx, puzzle)?.is_none());
         assert!(MetadataSingleton::parse_child(ctx, nft.coin, puzzle, solution)?.is_none());
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_metadata_singleton_rejects_conflicting_conditions() -> anyhow::Result<()> {
+        let ctx = &mut SpendContext::new();
+        let odd = || Conditions::new().create_coin(Bytes32::default(), 1, Memos::None);
+        let update = MetadataUpdate {
+            kind: UriKind::Data,
+            uri: "example.com".to_string(),
+        }
+        .spend(ctx)?;
+        for conditions in [
+            odd().create_coin(Bytes32::new([1; 32]), 1, Memos::None),
+            odd().melt_singleton(None),
+            Conditions::new().melt_singleton(None).melt_singleton(None),
+            odd()
+                .update_nft_metadata(update.puzzle, update.solution)
+                .update_nft_metadata(update.puzzle, update.solution),
+        ] {
+            let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+            let hash = ctx.tree_hash(puzzle).into();
+            let (_, eve) = Launcher::new(Bytes32::default(), 1).create_eve_metadata_singleton(
+                ctx,
+                HashedPtr::NIL,
+                NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+                hash,
+            )?;
+            let _ = ctx.take();
+            let inner = Spend::new(puzzle, NodePtr::NIL);
+            assert!(matches!(
+                eve.spend(ctx, inner),
+                Err(DriverError::ConflictingMetadataSingletonConditions)
+            ));
+            assert!(ctx.take().is_empty());
+            let spend = eve.info.into_layers(puzzle).construct_spend(
+                ctx,
+                SingletonSolution {
+                    lineage_proof: eve.proof,
+                    amount: 1,
+                    inner_solution: NftStateLayerSolution {
+                        inner_solution: NodePtr::NIL,
+                    },
+                },
+            )?;
+            let outer = Puzzle::parse(ctx, spend.puzzle);
+            assert!(matches!(
+                MetadataSingleton::parse_child(ctx, eve.coin, outer, spend.solution),
+                Err(DriverError::ConflictingMetadataSingletonConditions)
+            ));
+        }
         Ok(())
     }
 
