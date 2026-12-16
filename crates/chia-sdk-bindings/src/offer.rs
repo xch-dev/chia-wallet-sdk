@@ -625,7 +625,7 @@ impl Offer {
         Ok(self.inner.offered_coins().nfts.keys().copied().collect())
     }
 
-    /// The launcher ids of the offered metadata singletons, such as NFT0 NFTs and DataLayer
+    /// The launcher ids of the offered metadata singletons, such as NFT0 NFTs and data layer
     /// stores.
     pub fn offered_metadata_singleton_launcher_ids(&self) -> Result<Vec<Bytes32>> {
         Ok(self

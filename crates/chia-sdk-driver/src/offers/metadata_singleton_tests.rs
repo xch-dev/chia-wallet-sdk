@@ -157,14 +157,14 @@ fn take_offer_with(
 
     let coin_spends = ctx.take();
     let signature = sign_transaction(&coin_spends, slice::from_ref(&taker.sk))?;
-    let taken = offer.take(SpendBundle::new(coin_spends, signature));
+    let spend_bundle = offer.take(SpendBundle::new(coin_spends, signature));
 
     // Once taken, the singletons that were sent to the settlement puzzle are spent, so they're no
     // longer offered
-    let parsed = Offer::from_spend_bundle(ctx, &taken)?;
+    let parsed = Offer::from_spend_bundle(ctx, &spend_bundle)?;
     assert!(parsed.offered_coins().metadata_singletons.is_empty());
 
-    sim.new_transaction(taken)?;
+    sim.new_transaction(spend_bundle)?;
 
     Ok(outputs)
 }
@@ -568,7 +568,7 @@ fn test_offer_nft0_with_metadata_update() -> Result<()> {
 fn datalayer_offer(
     ctx: &mut SpendContext,
     maker: &BlsPair,
-    store: MetadataSingleton,
+    store: &MetadataSingleton,
     requested: &MetadataSingleton,
     new_root: Bytes32,
 ) -> Result<(Offer, MetadataSingleton)> {
@@ -634,9 +634,9 @@ fn test_datalayer_offers() -> Result<()> {
     let bob_store = create(&mut sim, ctx, bob.puzzle_hash, bob_root, acs_mu_hash)?;
 
     let (alice_offer, alice_updated) =
-        datalayer_offer(ctx, &alice, alice_store, &bob_store, Bytes32::new([3; 32]))?;
+        datalayer_offer(ctx, &alice, &alice_store, &bob_store, Bytes32::new([3; 32]))?;
     let (bob_offer, bob_updated) =
-        datalayer_offer(ctx, &bob, bob_store, &alice_store, Bytes32::new([4; 32]))?;
+        datalayer_offer(ctx, &bob, &bob_store, &alice_store, Bytes32::new([4; 32]))?;
 
     // The store being updated isn't offered, since it doesn't go to the settlement puzzle
     assert!(alice_offer.offered_coins().metadata_singletons.is_empty());
@@ -955,7 +955,7 @@ fn test_requested_nft_with_unknown_transfer_program_is_rejected() -> Result<()> 
 }
 
 #[test]
-fn test_missing_metadata_singleton_asset_info() -> Result<()> {
+fn test_missing_metadata_singleton_asset_info() {
     let mut ctx = SpendContext::new();
 
     let mut requested_payments = RequestedPayments::new();
@@ -979,8 +979,6 @@ fn test_missing_metadata_singleton_asset_info() -> Result<()> {
         offer.to_spend_bundle(&mut ctx),
         Err(DriverError::MissingAssetInfo)
     ));
-
-    Ok(())
 }
 
 /// A requested metadata singleton paid to the old settlement payments puzzle gets its own error, so
