@@ -6,7 +6,7 @@ use chia_puzzle_types::{
     singleton::SingletonSolution,
 };
 use chia_puzzles::NFT_OWNERSHIP_LAYER_HASH;
-use chia_sdk_types::{Condition, Conditions, Mod, conditions::CreateCoin, run_puzzle};
+use chia_sdk_types::{Condition, Conditions, conditions::CreateCoin, run_puzzle};
 use clvm_traits::FromClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
