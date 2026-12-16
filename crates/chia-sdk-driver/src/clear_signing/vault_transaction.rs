@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use chia_protocol::{Bytes, Bytes32, Coin};
 use chia_puzzle_types::{
-    EveProof, Proof,
+    Proof,
     cat::CatSolution,
     singleton::{SingletonArgs, SingletonStruct},
 };
@@ -1290,6 +1290,35 @@ fn verify_spend(
         return Ok(None);
     };
 
+    // The message commits to the NFT coin, but the proof comes from an unsigned solution.
+    // Check it before exposing the NFT as a minter or using its eve status for accounting.
+    if let ParsedAsset::Nft(nft) = &parsed_spend.asset {
+        let parent = match nft.proof {
+            Proof::Eve(proof) => {
+                if nft.coin.parent_coin_info != nft.info.launcher_id {
+                    return Err(DriverError::InvalidNftLineage);
+                }
+                Coin::new(
+                    proof.parent_parent_coin_info,
+                    SINGLETON_LAUNCHER_HASH.into(),
+                    proof.parent_amount,
+                )
+            }
+            Proof::Lineage(proof) => Coin::new(
+                proof.parent_parent_coin_info,
+                SingletonArgs::curry_tree_hash(
+                    nft.info.launcher_id,
+                    proof.parent_inner_puzzle_hash.into(),
+                )
+                .into(),
+                proof.parent_amount,
+            ),
+        };
+        if parent.coin_id() != nft.coin.parent_coin_info {
+            return Err(DriverError::InvalidNftLineage);
+        }
+    }
+
     let conditions = custody.conditions();
 
     // The coin id is committed to by the conditions, and therefore the message. Since the coin id
@@ -1580,7 +1609,7 @@ pub(super) fn verified_nft_mints(spends: &[VerifiedSpend]) -> Vec<VerifiedNftMin
                 && coin.puzzle_hash == SINGLETON_LAUNCHER_HASH.into()
                 && coin.parent_coin_info == parent.asset.coin().coin_id()
             {
-                launchers.insert(coin.coin_id(), (*coin, minter));
+                launchers.insert(coin.coin_id(), minter);
             }
         }
     }
@@ -1591,15 +1620,9 @@ pub(super) fn verified_nft_mints(spends: &[VerifiedSpend]) -> Vec<VerifiedNftMin
             continue;
         };
         let launcher_id = nft.info.launcher_id;
-        let Some((coin, minter)) = launchers.get(&launcher_id) else {
-            continue;
-        };
-        if nft.coin.parent_coin_info == launcher_id
-            && nft.proof
-                == Proof::Eve(EveProof {
-                    parent_parent_coin_info: coin.parent_coin_info,
-                    parent_amount: coin.amount,
-                })
+        if matches!(nft.proof, Proof::Eve(_))
+            && nft.coin.parent_coin_info == launcher_id
+            && let Some(minter) = launchers.get(&launcher_id)
         {
             mints.push(VerifiedNftMint {
                 launcher_id,
@@ -1639,13 +1662,14 @@ fn build_asset_flows(
 
     for spend in spends {
         let coin = spend.asset.coin();
-        if eves.contains(&coin.coin_id()) {
+        let coin_id = coin.coin_id();
+        if eves.contains(&coin_id) {
             let amount = u128::from(coin.amount);
             asset_flow_mut(&mut flows, asset_from_parsed(&spend.asset)).issued_amount += amount;
             asset_flow_mut(&mut flows, ClearSigningAsset::Xch).melted_amount += amount;
-        } else if !child_coin_ids.contains(&coin.coin_id()) {
+        } else if !child_coin_ids.contains(&coin_id) {
             asset_flow_mut(&mut flows, asset_from_parsed(&spend.asset)).input_amount +=
-                u128::from(spend.asset.coin().amount);
+                u128::from(coin.amount);
         }
 
         if spend.custody.is_unbound() {
@@ -1653,8 +1677,9 @@ fn build_asset_flows(
         }
 
         for child in &spend.children {
-            if !spend_by_coin_id.contains_key(&child.asset.coin().coin_id())
-                && !launchers.contains(&child.asset.coin().coin_id())
+            let child_id = child.asset.coin().coin_id();
+            if !spend_by_coin_id.contains_key(&child_id)
+                && !launchers.contains(&child_id)
                 && child.transfer_type != TransferType::Offered
             {
                 asset_flow_mut(&mut flows, asset_from_parsed(&child.asset)).output_amount +=
