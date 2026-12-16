@@ -457,7 +457,8 @@ pub fn parse_vault_transaction(
 /// - [`DriverError::WrongPartialOfferPuzzleHash`] or [`DriverError::WrongPartialOfferMaker`] for a revealed partial
 ///   offer whose terms don't match the coin, or whose maker isn't the vault, and [`DriverError::NestedPartialOffer`]
 ///   for a partial offer whose maker path is a revealed clawback or partial offer.
-/// - [`DriverError::UnsupportedAssertedOptionPayment`] for an asserted payment of an option contract.
+/// - [`DriverError::UnsupportedAssertedOptionPayment`] for an asserted payment of an option contract, and
+///   [`DriverError::UnsupportedAssertedMetadataSingletonPayment`] for one of a metadata singleton.
 /// - [`DriverError::InvalidVaultAmount`] if a vault isn't recreated with [`VAULT_AMOUNT`].
 /// - [`DriverError::MixedVaultMessageEnvelope`] or [`DriverError::VaultMessageEnvelopeChangesVault`] for a vault
 ///   message envelope that does something else.

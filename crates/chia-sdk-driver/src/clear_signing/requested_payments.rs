@@ -11,8 +11,8 @@ use clvmr::Allocator;
 use super::revocable::is_revocable;
 use super::vault_transaction::{asset_from_parsed, child_coin_ids};
 use crate::{
-    CatInfo, DriverError, Facts, HashedPtr, Issuance, IssuanceKind, NftInfo, Offer, OptionInfo,
-    ParsedAsset, Reveals, SingletonInfo, VerifiedSpend,
+    CatInfo, DriverError, Facts, HashedPtr, Issuance, IssuanceKind, MetadataSingletonInfo, NftInfo,
+    Offer, OptionInfo, ParsedAsset, Reveals, SingletonInfo, VerifiedSpend,
 };
 
 /// A revealed notarized payment of a settlement coin whose announcement is asserted, so the transaction is only
@@ -417,6 +417,8 @@ pub fn split_asserted_payments(
 ///
 /// Returns [`DriverError::UnsupportedAssertedOptionPayment`] if a payment of an option contract is asserted, since an
 /// option contract can't be represented as a [`ClearSigningAsset`].
+/// Likewise, returns [`DriverError::UnsupportedAssertedMetadataSingletonPayment`] for an asserted payment of a
+/// [`MetadataSingleton`](crate::MetadataSingleton).
 pub fn parse_asserted_requested_payments(
     reveals: &Reveals,
     facts: &Facts,
@@ -548,6 +550,30 @@ pub fn parse_asserted_requested_payments(
 
             if facts.is_puzzle_announcement_asserted(announcement_id) {
                 return Err(DriverError::UnsupportedAssertedOptionPayment);
+            }
+        }
+    }
+
+    // The same goes for metadata singletons, such as NFT0s and DataLayer stores
+    for (&launcher_id, notarized_payments) in &requested_payments.metadata_singletons {
+        let Some(info) = asset_info.metadata_singleton(launcher_id) else {
+            continue;
+        };
+
+        let puzzle_hash = MetadataSingletonInfo::new(
+            launcher_id,
+            info.metadata,
+            info.metadata_updater_puzzle_hash,
+            SETTLEMENT_PAYMENT_HASH.into(),
+        )
+        .puzzle_hash();
+
+        for notarized_payment in notarized_payments {
+            let hash = tree_hash_notarized_payment(allocator, notarized_payment);
+            let announcement_id = announcement_id(puzzle_hash.into(), hash);
+
+            if facts.is_puzzle_announcement_asserted(announcement_id) {
+                return Err(DriverError::UnsupportedAssertedMetadataSingletonPayment);
             }
         }
     }
