@@ -8,7 +8,7 @@ use chia_puzzle_types::{
 };
 use chia_sdk_driver::{OptionMetadata, RewardDistributor as SdkRewardDistributor, SpendContext};
 use chia_sdk_types::puzzles::HandleNftMetadata;
-use chia_sdk_types::{consensus_flags, default_clvm_flags, run_puzzle_with_flags};
+use chia_sdk_types::{consensus_flags, run_puzzle_with_flags};
 use chialisp::classic::clvm_tools::stages::run;
 use chialisp::classic::clvm_tools::stages::stage_0::TRunProgram;
 use chialisp::classic::clvm_tools::{
@@ -17,7 +17,7 @@ use chialisp::classic::clvm_tools::{
 use clvm_traits::{ClvmDecoder, ClvmEncoder, FromClvm};
 use clvm_utils::{TreeHash, tree_hash};
 use clvmr::{
-    ClvmFlags, MEMPOOL_MODE, NodePtr, SExp,
+    MEMPOOL_MODE, NodePtr, SExp,
     serde::{node_to_bytes, node_to_bytes_backrefs},
 };
 use num_bigint::BigInt;
@@ -60,17 +60,12 @@ impl Program {
         Ok(node_to_bytes_backrefs(&ctx, self.1)?.into())
     }
 
-    /// Runs the program with a solution, using the rules consensus runs puzzles with on mainnet
-    /// now, plus the mempool's stricter rules if `mempool_mode` is `true`.
-    pub fn run(&self, solution: Self, max_cost: u64, mempool_mode: bool) -> Result<Output> {
-        self.run_with_flags(solution, max_cost, mempool_mode, default_clvm_flags())
-    }
-
     /// Runs the program with a solution, using the rules consensus runs puzzles with on the
-    /// network described by `constants` at `height`, the previous transaction block height. With
-    /// no height, it uses the latest rules short of hard fork 2, or the hard fork 2 rules if
-    /// `constants` activates it at height `0` (see `consensus_flags` in `chia-sdk-types`).
-    pub fn run_with_constants(
+    /// network described by `constants` at `height`, the previous transaction block height, plus
+    /// the mempool's stricter rules if `mempool_mode` is `true`. With no height, it uses the
+    /// latest rules short of hard fork 2, or the hard fork 2 rules if `constants` activates it at
+    /// height `0` (see `consensus_flags` in `chia-sdk-types`).
+    pub fn run(
         &self,
         solution: Self,
         max_cost: u64,
@@ -78,17 +73,7 @@ impl Program {
         constants: ConsensusConstants,
         height: Option<u32>,
     ) -> Result<Output> {
-        let flags = consensus_flags(&constants.0, height).to_clvm_flags();
-        self.run_with_flags(solution, max_cost, mempool_mode, flags)
-    }
-
-    fn run_with_flags(
-        &self,
-        solution: Self,
-        max_cost: u64,
-        mempool_mode: bool,
-        mut flags: ClvmFlags,
-    ) -> Result<Output> {
+        let mut flags = consensus_flags(&constants.0, height).to_clvm_flags();
         let mut ctx = self.0.lock().unwrap();
 
         if mempool_mode {

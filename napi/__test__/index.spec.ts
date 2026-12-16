@@ -212,7 +212,12 @@ test("curry add function", (t) => {
 
   const addMod = clvm.deserialize(fromHex("ff10ff02ff0580"));
   const addToTen = addMod.curry([clvm.alloc(10)]);
-  const result = addToTen.run(clvm.alloc([5]), 10000000n, true);
+  const result = addToTen.run(
+    clvm.alloc([5]),
+    10000000n,
+    true,
+    ConsensusConstants.mainnet(),
+  );
 
   t.is(result.value.toBoundCheckedNumber(), 15);
   t.is(result.cost, 1082n);
@@ -232,50 +237,33 @@ test("run with consensus rules", (t) => {
   const hardFork2 = mainnet.hardFork2Height();
 
   // Before hard fork 2, keccak256 is only available inside the softfork guard.
-  t.throws(() => program.run(clvm.nil(), 0n, false));
-  t.throws(() => program.runWithConstants(clvm.nil(), 0n, false, mainnet));
-  t.throws(() =>
-    program.runWithConstants(clvm.nil(), 0n, false, mainnet, hardFork2 - 1),
-  );
+  t.throws(() => program.run(clvm.nil(), 0n, false, mainnet));
+  t.throws(() => program.run(clvm.nil(), 0n, false, mainnet, hardFork2 - 1));
 
   // From hard fork 2, it's available outside the guard too, even in mempool mode.
-  const atFork = program.runWithConstants(
-    clvm.nil(),
-    0n,
-    true,
-    mainnet,
-    hardFork2,
-  );
+  const atFork = program.run(clvm.nil(), 0n, true, mainnet, hardFork2);
   t.true(atFork.value.isNull());
 
   // With no height, a network that activates hard fork 2 at genesis uses its rules.
   const genesisFork = mainnet.withHardFork2Height(0);
-  const result = program.runWithConstants(clvm.nil(), 0n, true, genesisFork);
+  const result = program.run(clvm.nil(), 0n, true, genesisFork);
   t.true(result.value.isNull());
 
   // (0x7f00 (q . 1)) uses an unknown operator, which returns nil outside of mempool mode, and
   // fails in mempool mode.
   const unknown = clvm.deserialize(fromHex("ff827f00ffff010180"));
-  const lenient = unknown.runWithConstants(
-    clvm.nil(),
-    0n,
-    false,
-    mainnet,
-    hardFork2,
-  );
+  const lenient = unknown.run(clvm.nil(), 0n, false, mainnet, hardFork2);
   t.true(lenient.value.isNull());
-  t.throws(() =>
-    unknown.runWithConstants(clvm.nil(), 0n, true, mainnet, hardFork2),
-  );
+  t.throws(() => unknown.run(clvm.nil(), 0n, true, mainnet, hardFork2));
 
   // modpow is disabled before hard fork 2.
   const modpow = clvm.deserialize(
     fromHex("ff3cffff0102ffff010affff018203e880"),
   );
-  t.throws(() => modpow.run(clvm.nil(), 0n, false));
+  t.throws(() => modpow.run(clvm.nil(), 0n, false, mainnet));
   t.is(
     modpow
-      .runWithConstants(clvm.nil(), 0n, false, mainnet, hardFork2)
+      .run(clvm.nil(), 0n, false, mainnet, hardFork2)
       .value.toBoundCheckedNumber(),
     24,
   );
