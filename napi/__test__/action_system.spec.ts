@@ -496,6 +496,74 @@ test("create, update, send, and melt a did", (t) => {
   t.is(bob.balance(sim, Id.xch()), 1n);
 });
 
+test("create, parse, and send a metadata singleton", (t) => {
+  const sim = new Simulator();
+  const clvm = new Clvm();
+
+  const alice = new Wallet(6n);
+  const bob = new Wallet(7n);
+
+  alice.addXch(sim, 1n);
+  const [coin] = alice.fetchXch(sim);
+
+  // A DataLayer store, whose metadata is its root and whose updater is `11`
+  const root = Buffer.alloc(32, 1);
+  const updaterHash = clvm.int(11n).treeHash();
+
+  const created = clvm.createEveMetadataSingleton(
+    coin.coinId(),
+    clvm.alloc([root]),
+    updaterHash,
+    alice.puzzleHash,
+  );
+  clvm.spendStandardCoin(
+    coin,
+    alice.pair.pk,
+    clvm.delegatedSpend(created.parentConditions),
+  );
+
+  const child = clvm.spendMetadataSingleton(
+    created.metadataSingleton,
+    clvm.standardSpend(
+      alice.pair.pk,
+      clvm.delegatedSpend([
+        clvm.createCoin(alice.puzzleHash, 1n, clvm.alloc([alice.puzzleHash])),
+      ]),
+    ),
+  );
+  sim.spendCoins(clvm.coinSpends(), [alice.pair.sk]);
+
+  const parentSpend = sim.coinSpend(child.coin.parentCoinInfo);
+  if (!parentSpend) throw new Error("Parent spend not found");
+
+  const puzzle = clvm.deserialize(parentSpend.puzzleReveal).puzzle();
+  const solution = clvm.deserialize(parentSpend.solution);
+  t.is(puzzle.parseNft(parentSpend.coin, solution), null);
+  t.deepEqual(
+    puzzle.parseMetadataSingletonInfo()?.info.launcherId,
+    created.metadataSingleton.info.launcherId,
+  );
+
+  const parsed = puzzle.parseChildMetadataSingleton(parentSpend.coin, solution);
+  if (!parsed) throw new Error("Metadata singleton not parsed");
+  t.deepEqual(parsed.coin.coinId(), child.coin.coinId());
+  t.deepEqual(parsed.info.metadata.treeHash(), clvm.alloc([root]).treeHash());
+  t.deepEqual(parsed.info.metadataUpdaterPuzzleHash, updaterHash);
+
+  const id = Id.existing(parsed.info.launcherId);
+  const spends = new Spends(clvm, alice.puzzleHash);
+  spends.addMetadataSingleton(parsed);
+
+  const sent = alice.finish(sim, clvm, spends, [
+    Action.send(id, bob.puzzleHash, 1n, clvm.alloc([bob.puzzleHash])),
+  ]);
+
+  t.deepEqual(sent.metadataSingletons(), [id]);
+  const received = sent.metadataSingleton(id);
+  t.deepEqual(received.info.p2PuzzleHash, bob.puzzleHash);
+  t.is(sim.coinState(received.coin.coinId())?.spentHeight, null);
+});
+
 test("singleton amount mismatch is rejected", (t) => {
   const clvm = new Clvm();
   const alice = new Wallet(6n);

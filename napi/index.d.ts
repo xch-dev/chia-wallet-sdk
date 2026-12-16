@@ -154,6 +154,8 @@ export declare class ArbitrageSide {
   set nfts(value: Array<Uint8Array>)
   get options(): Array<Buffer>
   set options(value: Array<Uint8Array>)
+  get metadataSingletons(): Array<Buffer>
+  set metadataSingletons(value: Array<Uint8Array>)
 }
 
 export declare class AssertBeforeHeightAbsolute {
@@ -338,12 +340,15 @@ export declare class AssetInfo {
   insertCat(assetId: Uint8Array, info: CatAssetInfo): void
   insertNft(launcherId: Uint8Array, info: NftAssetInfo): void
   insertOption(launcherId: Uint8Array, info: OptionAssetInfo): void
+  insertMetadataSingleton(launcherId: Uint8Array, info: MetadataSingletonAssetInfo): void
   catAssetIds(): Array<Buffer>
   nftLauncherIds(): Array<Buffer>
   optionLauncherIds(): Array<Buffer>
   cat(assetId: Uint8Array): CatAssetInfo | null
   nft(launcherId: Uint8Array): NftAssetInfo | null
   option(launcherId: Uint8Array): OptionAssetInfo | null
+  metadataSingletonLauncherIds(): Array<Buffer>
+  metadataSingleton(launcherId: Uint8Array): MetadataSingletonAssetInfo | null
 }
 
 export declare class Auction {
@@ -1101,6 +1106,8 @@ export declare class Clvm {
   spendP2NextRewardDistributorEpoch(cat: Cat, info: P2NextRewardDistributorEpochCoinInfo, nextEpochStart: bigint, rewardDistributorInnerPuzzleHash: Uint8Array): CatSpend
   mintNfts(parentCoinId: Uint8Array, nftMints: Array<NftMint>): MintedNfts
   spendNft(nft: Nft, innerSpend: Spend): Nft
+  createEveMetadataSingleton(parentCoinId: Uint8Array, metadata: Program, metadataUpdaterPuzzleHash: Uint8Array, p2PuzzleHash: Uint8Array): CreatedMetadataSingleton
+  spendMetadataSingleton(metadataSingleton: MetadataSingleton, innerSpend: Spend): MetadataSingleton
   launchAuction(parentCoinId: Uint8Array, settings: AuctionSettings, reserve: AuctionReserve, nft: Nft): LaunchedAuction
   launchFusion(parentCoinId: Uint8Array, sideA: Array<Uint8Array>, sideB: Array<Uint8Array>): LaunchedFusion
   mintDatastore(parentCoinId: Uint8Array, metadata: DatastoreMetadata, ownerPuzzleHash: Uint8Array, delegatedPuzzles: Array<DelegatedPuzzle>): MintedDatastore
@@ -1704,6 +1711,15 @@ export declare class CreatedDid {
   constructor(did: Did, parentConditions: Array<Program>)
   get did(): Did
   set did(value: Did)
+  get parentConditions(): Array<Program>
+  set parentConditions(value: Array<Program>)
+}
+
+export declare class CreatedMetadataSingleton {
+  clone(): CreatedMetadataSingleton
+  constructor(metadataSingleton: MetadataSingleton, parentConditions: Array<Program>)
+  get metadataSingleton(): MetadataSingleton
+  set metadataSingleton(value: MetadataSingleton)
   get parentConditions(): Array<Program>
   set parentConditions(value: Array<Program>)
 }
@@ -2609,6 +2625,44 @@ export declare class MerkleProof {
   set proof(value: Array<Uint8Array>)
 }
 
+export declare class MetadataSingleton {
+  clone(): MetadataSingleton
+  childProof(): Proof
+  child(p2PuzzleHash: Uint8Array, metadata: Program): MetadataSingleton
+  childWith(info: MetadataSingletonInfo): MetadataSingleton
+  constructor(coin: Coin, proof: Proof, info: MetadataSingletonInfo)
+  get coin(): Coin
+  set coin(value: Coin)
+  get proof(): Proof
+  set proof(value: Proof)
+  get info(): MetadataSingletonInfo
+  set info(value: MetadataSingletonInfo)
+}
+
+export declare class MetadataSingletonAssetInfo {
+  clone(): MetadataSingletonAssetInfo
+  constructor(metadata: Program, metadataUpdaterPuzzleHash: Uint8Array)
+  get metadata(): Program
+  set metadata(value: Program)
+  get metadataUpdaterPuzzleHash(): Buffer
+  set metadataUpdaterPuzzleHash(value: Uint8Array)
+}
+
+export declare class MetadataSingletonInfo {
+  clone(): MetadataSingletonInfo
+  innerPuzzleHash(): Buffer
+  puzzleHash(): Buffer
+  constructor(launcherId: Uint8Array, metadata: Program, metadataUpdaterPuzzleHash: Uint8Array, p2PuzzleHash: Uint8Array)
+  get launcherId(): Buffer
+  set launcherId(value: Uint8Array)
+  get metadata(): Program
+  set metadata(value: Program)
+  get metadataUpdaterPuzzleHash(): Buffer
+  set metadataUpdaterPuzzleHash(value: Uint8Array)
+  get p2PuzzleHash(): Buffer
+  set p2PuzzleHash(value: Uint8Array)
+}
+
 export declare class MetadataUpdate {
   clone(): MetadataUpdate
   constructor(kind: UriKind, uri: string)
@@ -2834,6 +2888,7 @@ export declare class Offer {
   offeredXch(): Array<Coin>
   offeredCats(assetId: Uint8Array): Array<Cat>
   offeredNftLauncherIds(): Array<Buffer>
+  offeredMetadataSingletonLauncherIds(): Array<Buffer>
   offeredRoyalties(): Array<RoyaltyInfo>
   requestedRoyalties(): Array<RoyaltyInfo>
   offeredRoyaltyAmounts(): OfferAmounts
@@ -3006,6 +3061,8 @@ export declare class Outputs {
   did(id: Id): Did
   options(): Array<Id>
   option(id: Id): OptionContract
+  metadataSingletons(): Array<Id>
+  metadataSingleton(id: Id): MetadataSingleton
   fee(): bigint
   reservedFee(): bigint
 }
@@ -3226,6 +3283,26 @@ export declare class ParsedMemos {
   set humanReadableMemos(value: Array<string>)
   get fixedConditions(): Array<Program> | null
   set fixedConditions(value: Array<Program> | undefined | null)
+}
+
+export declare class ParsedMetadataSingleton {
+  clone(): ParsedMetadataSingleton
+  constructor(metadataSingleton: MetadataSingleton, p2Puzzle: Puzzle, p2Solution: Program)
+  get metadataSingleton(): MetadataSingleton
+  set metadataSingleton(value: MetadataSingleton)
+  get p2Puzzle(): Puzzle
+  set p2Puzzle(value: Puzzle)
+  get p2Solution(): Program
+  set p2Solution(value: Program)
+}
+
+export declare class ParsedMetadataSingletonInfo {
+  clone(): ParsedMetadataSingletonInfo
+  constructor(info: MetadataSingletonInfo, p2Puzzle: Puzzle)
+  get info(): MetadataSingletonInfo
+  set info(value: MetadataSingletonInfo)
+  get p2Puzzle(): Puzzle
+  set p2Puzzle(value: Puzzle)
 }
 
 export declare class ParsedNft {
@@ -3458,6 +3535,7 @@ export declare class PendingSpend {
   isRevocation(): boolean
   asDid(): Did | null
   asNft(): Nft | null
+  asMetadataSingleton(): MetadataSingleton | null
   asOption(): OptionContract | null
 }
 
@@ -3689,6 +3767,9 @@ export declare class Puzzle {
   parseNftInfo(): ParsedNftInfo | null
   parseNft(coin: Coin, solution: Program): ParsedNft | null
   parseChildNft(parentCoin: Coin, parentSolution: Program): Nft | null
+  parseMetadataSingletonInfo(): ParsedMetadataSingletonInfo | null
+  parseMetadataSingleton(coin: Coin, solution: Program): ParsedMetadataSingleton | null
+  parseChildMetadataSingleton(parentCoin: Coin, parentSolution: Program): MetadataSingleton | null
   parseDidInfo(): ParsedDidInfo | null
   parseDid(coin: Coin, solution: Program): ParsedDid | null
   parseChildDid(parentCoin: Coin, parentSolution: Program, coin: Coin): Did | null
@@ -3810,6 +3891,7 @@ export declare class RequestedPayments {
   addCat(assetId: Uint8Array, notarizedPayment: NotarizedPayment): void
   addNft(launcherId: Uint8Array, notarizedPayment: NotarizedPayment): void
   addOption(launcherId: Uint8Array, notarizedPayment: NotarizedPayment): void
+  addMetadataSingleton(launcherId: Uint8Array, notarizedPayment: NotarizedPayment): void
   xch(): Array<NotarizedPayment>
   catAssetIds(): Array<Buffer>
   cats(assetId: Uint8Array): Array<NotarizedPayment>
@@ -3817,6 +3899,8 @@ export declare class RequestedPayments {
   nfts(launcherId: Uint8Array): Array<NotarizedPayment>
   optionLauncherIds(): Array<Buffer>
   options(launcherId: Uint8Array): Array<NotarizedPayment>
+  metadataSingletonLauncherIds(): Array<Buffer>
+  metadataSingletons(launcherId: Uint8Array): Array<NotarizedPayment>
   amounts(): OfferAmounts
   actions(): Array<Action>
   assertions(assetInfo: AssetInfo): Array<Program>
@@ -4773,6 +4857,7 @@ export declare class Spends {
   addOfferedCoins(offer: Offer): void
   addDid(did: Did): void
   addNft(nft: Nft): void
+  addMetadataSingleton(metadataSingleton: MetadataSingleton): void
   addOption(option: OptionContract): void
   p2PuzzleHashes(): Array<Buffer>
   nonSettlementCoinIds(): Array<Buffer>

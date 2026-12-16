@@ -47,6 +47,11 @@
           "nft": "Nft"
         }
       },
+      "add_metadata_singleton": {
+        "args": {
+          "metadata_singleton": "MetadataSingleton"
+        }
+      },
       "add_option": {
         "args": {
           "option": "OptionContract"
@@ -162,6 +167,9 @@
       },
       "as_nft": {
         "return": "Option<Nft>"
+      },
+      "as_metadata_singleton": {
+        "return": "Option<MetadataSingleton>"
       },
       "as_option": {
         "return": "Option<OptionContract>"
@@ -408,6 +416,15 @@
           "id": "Id"
         },
         "return": "OptionContract"
+      },
+      "metadata_singletons": {
+        "return": "Vec<Id>"
+      },
+      "metadata_singleton": {
+        "args": {
+          "id": "Id"
+        },
+        "return": "MetadataSingleton"
       },
       "fee": {
         "return": "u64"

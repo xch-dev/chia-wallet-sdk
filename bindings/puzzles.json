@@ -43,6 +43,23 @@
         },
         "return": "Option<Nft>"
       },
+      "parse_metadata_singleton_info": {
+        "return": "Option<ParsedMetadataSingletonInfo>"
+      },
+      "parse_metadata_singleton": {
+        "args": {
+          "coin": "Coin",
+          "solution": "Program"
+        },
+        "return": "Option<ParsedMetadataSingleton>"
+      },
+      "parse_child_metadata_singleton": {
+        "args": {
+          "parent_coin": "Coin",
+          "parent_solution": "Program"
+        },
+        "return": "Option<MetadataSingleton>"
+      },
       "parse_did_info": {
         "return": "Option<ParsedDidInfo>"
       },
@@ -284,6 +301,76 @@
       "nft": "Nft",
       "p2_puzzle": "Puzzle",
       "p2_solution": "Program"
+    }
+  },
+  "MetadataSingleton": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "coin": "Coin",
+      "proof": "Proof",
+      "info": "MetadataSingletonInfo"
+    },
+    "methods": {
+      "child_proof": {
+        "return": "Proof"
+      },
+      "child": {
+        "args": {
+          "p2_puzzle_hash": "Bytes32",
+          "metadata": "Program"
+        },
+        "return": "MetadataSingleton"
+      },
+      "child_with": {
+        "args": {
+          "info": "MetadataSingletonInfo"
+        },
+        "return": "MetadataSingleton"
+      }
+    }
+  },
+  "MetadataSingletonInfo": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "launcher_id": "Bytes32",
+      "metadata": "Program",
+      "metadata_updater_puzzle_hash": "Bytes32",
+      "p2_puzzle_hash": "Bytes32"
+    },
+    "methods": {
+      "inner_puzzle_hash": {
+        "return": "TreeHash"
+      },
+      "puzzle_hash": {
+        "return": "TreeHash"
+      }
+    }
+  },
+  "ParsedMetadataSingletonInfo": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "info": "MetadataSingletonInfo",
+      "p2_puzzle": "Puzzle"
+    }
+  },
+  "ParsedMetadataSingleton": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "metadata_singleton": "MetadataSingleton",
+      "p2_puzzle": "Puzzle",
+      "p2_solution": "Program"
+    }
+  },
+  "CreatedMetadataSingleton": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "metadata_singleton": "MetadataSingleton",
+      "parent_conditions": "Vec<Program>"
     }
   },
   "NftMetadata": {

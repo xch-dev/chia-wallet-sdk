@@ -14,7 +14,8 @@ use clvm_traits::{FromClvm, ToClvm};
 use clvmr::NodePtr;
 
 use crate::{
-    AsProgram, AsPtr, Clvm, Did, Nft, NotarizedPayment, Offer, OptionContract, Program, Spend,
+    AsProgram, AsPtr, Clvm, Did, MetadataSingleton, Nft, NotarizedPayment, Offer, OptionContract,
+    Program, Spend,
 };
 
 /// Mirrors [`sdk::Relation`], but `None` is renamed since it's a reserved word in Python.
@@ -105,6 +106,14 @@ impl Spends {
         let ctx = self.clvm.lock().unwrap();
         let sdk_nft = nft.as_ptr(&ctx);
         self.spends.lock().unwrap().add(sdk_nft);
+
+        Ok(())
+    }
+
+    pub fn add_metadata_singleton(&self, metadata_singleton: MetadataSingleton) -> Result<()> {
+        let ctx = self.clvm.lock().unwrap();
+        let sdk_metadata_singleton = metadata_singleton.as_ptr(&ctx);
+        self.spends.lock().unwrap().add(sdk_metadata_singleton);
 
         Ok(())
     }
@@ -459,6 +468,15 @@ impl PendingSpend {
         }
     }
 
+    pub fn as_metadata_singleton(&self) -> Result<Option<MetadataSingleton>> {
+        match self.asset {
+            sdk::SpendableAsset::MetadataSingleton(metadata_singleton) => {
+                Ok(Some(metadata_singleton.as_program(&self.clvm)))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub fn as_option(&self) -> Result<Option<OptionContract>> {
         match self.asset {
             sdk::SpendableAsset::Option(option) => Ok(Some(option.into())),
@@ -780,6 +798,28 @@ impl Outputs {
             .copied()
             .ok_or_else(|| bindy::Error::Custom("DID not found in outputs".to_string()))?;
         Ok(sdk_did.as_program(&self.clvm))
+    }
+
+    pub fn metadata_singletons(&self) -> Result<Vec<Id>> {
+        Ok(self
+            .inner
+            .metadata_singletons
+            .keys()
+            .copied()
+            .map(Id)
+            .collect())
+    }
+
+    pub fn metadata_singleton(&self, id: Id) -> Result<MetadataSingleton> {
+        let sdk_metadata_singleton = self
+            .inner
+            .metadata_singletons
+            .get(&id.0)
+            .copied()
+            .ok_or_else(|| {
+                bindy::Error::Custom("metadata singleton not found in outputs".to_string())
+            })?;
+        Ok(sdk_metadata_singleton.as_program(&self.clvm))
     }
 
     pub fn options(&self) -> Result<Vec<Id>> {

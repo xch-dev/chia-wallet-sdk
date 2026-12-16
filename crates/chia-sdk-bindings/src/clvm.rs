@@ -32,14 +32,15 @@ use clvmr::{
 use num_bigint::BigInt;
 
 use crate::{
-    AggSigConstants, AsProgram, AsPtr, CatSpend, CreatedBulletin, CreatedDid, Did,
-    Force1of2RestrictedVariableMemo, HandleNftMetadata, InnerPuzzleMemo, MedievalVault, MemberMemo,
-    MemoKind, MintedNfts, MipsMemo, MipsSpend, MofNMemo, Nft, NftMetadata, NftMint,
-    NotarizedPayment, OfferSecurityCoinDetails, OptionContract,
-    P2NextRewardDistributorEpochCoinInfo, Payment, PlotNftMint, Program, RestrictionMemo,
-    RewardDistributor, RewardDistributorInfoFromEveCoin, RewardDistributorLaunchResult, RewardSlot,
-    SettlementNftSpendResult, Spend, SpendSettlementCatsResult, StreamedAssetParsingResult,
-    VaultMint, WrapperMemo, conditions_to_programs,
+    AggSigConstants, AsProgram, AsPtr, CatSpend, CreatedBulletin, CreatedDid,
+    CreatedMetadataSingleton, Did, Force1of2RestrictedVariableMemo, HandleNftMetadata,
+    InnerPuzzleMemo, MedievalVault, MemberMemo, MemoKind, MetadataSingleton, MintedNfts, MipsMemo,
+    MipsSpend, MofNMemo, Nft, NftMetadata, NftMint, NotarizedPayment, OfferSecurityCoinDetails,
+    OptionContract, P2NextRewardDistributorEpochCoinInfo, Payment, PlotNftMint, Program,
+    RestrictionMemo, RewardDistributor, RewardDistributorInfoFromEveCoin,
+    RewardDistributorLaunchResult, RewardSlot, SettlementNftSpendResult, Spend,
+    SpendSettlementCatsResult, StreamedAssetParsingResult, VaultMint, WrapperMemo,
+    conditions_to_programs,
 };
 
 pub const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -221,6 +222,48 @@ impl Clvm {
         let mut ctx = self.0.lock().unwrap();
 
         Ok(nft
+            .as_ptr(&ctx)
+            .spend(
+                &mut ctx,
+                chia_sdk_driver::Spend::new(inner_spend.puzzle.1, inner_spend.solution.1),
+            )?
+            .as_program(&self.0))
+    }
+
+    pub fn create_eve_metadata_singleton(
+        &self,
+        parent_coin_id: Bytes32,
+        metadata: Program,
+        metadata_updater_puzzle_hash: Bytes32,
+        p2_puzzle_hash: Bytes32,
+    ) -> Result<CreatedMetadataSingleton> {
+        let mut ctx = self.0.lock().unwrap();
+
+        let metadata = metadata.as_ptr(&ctx);
+        let (conditions, metadata_singleton) = Launcher::new(parent_coin_id, 1)
+            .create_eve_metadata_singleton(
+                &mut ctx,
+                metadata,
+                metadata_updater_puzzle_hash,
+                p2_puzzle_hash,
+            )?;
+
+        let parent_conditions = conditions_to_programs(&mut ctx, &self.0, conditions)?;
+
+        Ok(CreatedMetadataSingleton {
+            metadata_singleton: metadata_singleton.as_program(&self.0),
+            parent_conditions,
+        })
+    }
+
+    pub fn spend_metadata_singleton(
+        &self,
+        metadata_singleton: MetadataSingleton,
+        inner_spend: Spend,
+    ) -> Result<MetadataSingleton> {
+        let mut ctx = self.0.lock().unwrap();
+
+        Ok(metadata_singleton
             .as_ptr(&ctx)
             .spend(
                 &mut ctx,
