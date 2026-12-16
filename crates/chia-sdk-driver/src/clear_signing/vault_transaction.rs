@@ -1640,7 +1640,7 @@ fn mint_eves(
     })
 }
 
-fn build_asset_flows(
+pub(super) fn build_asset_flows(
     nft_mints: &[VerifiedNftMint],
     spends: &[VerifiedSpend],
     received_payments: &[AssertedPayment],

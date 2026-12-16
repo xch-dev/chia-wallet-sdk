@@ -263,10 +263,13 @@ fn test_clear_signing_mint_nft_from_nft() -> Result<()> {
 
     // Either path of the eve spends that exact coin. Only its children are uncertain.
     let spends = unbind(mint.eve_coin_id);
-    assert_eq!(
-        super::vault_transaction::verified_nft_mints(&spends).len(),
-        1
-    );
+    let mints = super::vault_transaction::verified_nft_mints(&spends);
+    assert_eq!(mints.len(), 1);
+    let mut unbound = tx.clone();
+    unbound.asset_flows =
+        super::vault_transaction::build_asset_flows(&mints, &spends, &[], &[], &[], &[], 0);
+    assert_eq!(flow(&unbound, &ClearSigningAsset::Xch), (1, 0, 0, 1, 0));
+    assert_eq!(flow(&unbound, &nft_asset(minted_child)), (0, 0, 1, 0, 1));
     assert!(
         crate::iter_final_children(&spends)
             .all(|child| child.asset == ParsedAsset::Nft(*parent_child))
@@ -469,9 +472,10 @@ fn test_clear_signing_secured_nft_minters() -> Result<()> {
         {
             let coins = bag.unroll(&mut ctx, BagCoin::Xch(root))?;
             for mint in &mints {
+                let puzzle_hash = mint.pre_launcher_puzzle_hash();
                 let coin = coins
                     .iter()
-                    .find(|c| c.p2_puzzle_hash() == mint.pre_launcher_puzzle_hash())
+                    .find(|c| c.p2_puzzle_hash() == puzzle_hash)
                     .unwrap();
                 let output = mint.mint(&mut ctx, coin.coin())?;
                 if mint.melt_public_key.is_none() {
