@@ -30,7 +30,7 @@ pub struct RequestedPayments {
     pub nfts: IndexMap<Bytes32, Vec<NotarizedPayment>>,
     /// The requested option contract payments, keyed by launcher id.
     pub options: IndexMap<Bytes32, Vec<NotarizedPayment>>,
-    /// The requested metadata singleton payments (such as for NFT0 NFTs and DataLayer stores),
+    /// The requested metadata singleton payments (such as for NFT0 NFTs and data layer stores),
     /// keyed by launcher id.
     pub metadata_singletons: IndexMap<Bytes32, Vec<NotarizedPayment>>,
 }

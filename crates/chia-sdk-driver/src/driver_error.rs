@@ -595,7 +595,7 @@ pub enum DriverError {
     UnsupportedAssertedOptionPayment,
 
     /// When clear signing, the transaction asserts a requested payment of a
-    /// [`MetadataSingleton`](crate::MetadataSingleton) (such as an NFT0 or DataLayer store),
+    /// [`MetadataSingleton`](crate::MetadataSingleton) (such as an NFT0 or data layer store),
     /// which can't be reported as a clear signing asset.
     #[error("asserted requested payment is for a metadata singleton, which can't be clear signed")]
     UnsupportedAssertedMetadataSingletonPayment,

@@ -28,10 +28,10 @@ pub type MetadataSingletonLayers<I> = SingletonLayer<NftStateLayer<HashedPtr, I>
 /// in offers:
 ///
 /// - NFT0 (v0) NFTs, which have no owner and no royalties.
-/// - DataLayer stores, whose metadata is `(root . ())` and whose metadata updater is the puzzle
+/// - Data layer stores, whose metadata is `(root . ())` and whose metadata updater is the puzzle
 ///   `11`, which returns its solution as the new metadata.
 ///
-/// The reference wallet's DataLayer offers can be parsed, but not taken by making their requested
+/// The reference wallet's data layer offers can be parsed, but not taken by making their requested
 /// payments: those are placeholders (a payment of 1 to the zero puzzle hash, with a zero nonce),
 /// and the maker's spends only become valid once the taker fills in proofs of inclusion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,7 +187,7 @@ impl SingletonInfo for MetadataSingletonInfo {
 /// A singleton with an [`NftStateLayer`] around its p2 puzzle, but no
 /// [`NftOwnershipLayer`](crate::NftOwnershipLayer). See [`MetadataSingletonInfo`].
 ///
-/// NFT0 (v0) NFTs and the reference wallet's DataLayer stores have this shape, and can be offered
+/// NFT0 (v0) NFTs and the reference wallet's data layer stores have this shape, and can be offered
 /// and requested in offers, keyed by launcher id.
 pub type MetadataSingleton = Singleton<MetadataSingletonInfo>;
 
@@ -409,7 +409,7 @@ mod tests {
 
     use super::*;
 
-    /// The DataLayer wallet's metadata updater, which returns its solution as the new metadata.
+    /// The data layer wallet's metadata updater, which returns its solution as the new metadata.
     const ACS_MU: u8 = 11;
 
     fn parse_spend(

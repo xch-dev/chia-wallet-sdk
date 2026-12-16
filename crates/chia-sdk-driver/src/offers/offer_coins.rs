@@ -32,7 +32,7 @@ pub struct OfferCoins {
     pub nfts: IndexMap<Bytes32, Nft>,
     /// The offered option contracts, keyed by launcher id.
     pub options: IndexMap<Bytes32, OptionContract>,
-    /// The offered metadata singletons (such as NFT0 NFTs and DataLayer stores), keyed by launcher
+    /// The offered metadata singletons (such as NFT0 NFTs and data layer stores), keyed by launcher
     /// id.
     pub metadata_singletons: IndexMap<Bytes32, MetadataSingleton>,
     /// The fee paid by the maker's spends. When parsed from spends, this is the total of their

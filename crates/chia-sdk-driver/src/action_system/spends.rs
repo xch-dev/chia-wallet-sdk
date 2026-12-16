@@ -35,7 +35,7 @@ pub struct Spends<S = Unfinished> {
     pub nfts: IndexMap<Id, SingletonSpends<Nft>>,
     /// The spends of each option contract, keyed by launcher id or by the action that minted it.
     pub options: IndexMap<Id, SingletonSpends<OptionContract>>,
-    /// The spends of each metadata singleton (such as an NFT0 NFT or DataLayer store), keyed by
+    /// The spends of each metadata singleton (such as an NFT0 NFT or data layer store), keyed by
     /// launcher id.
     pub metadata_singletons: IndexMap<Id, SingletonSpends<MetadataSingleton>>,
     /// The p2 puzzle hash of coins that are created and spent within the transaction, for example

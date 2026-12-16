@@ -1081,7 +1081,7 @@ mod tests {
             Ok(())
         }
 
-        /// The offers made by the reference wallet for NFT0s and DataLayer stores are parsed the
+        /// The offers made by the reference wallet for NFT0s and data layer stores are parsed the
         /// same way it parses them.
         #[test]
         fn test_metadata_singleton_arbitrage() -> anyhow::Result<()> {
@@ -1115,7 +1115,7 @@ mod tests {
             Ok(())
         }
 
-        /// The reference wallet's DataLayer offers update the maker's stores rather than offering
+        /// The reference wallet's data layer offers update the maker's stores rather than offering
         /// them, and request the taker's stores with a placeholder payment.
         #[test]
         fn test_datalayer_offers() -> anyhow::Result<()> {

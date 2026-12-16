@@ -25,7 +25,7 @@ use crate::{
     SpendContext, Spends, StandardLayer, UriKind,
 };
 
-/// The DataLayer wallet's metadata updater, which returns its solution as the new metadata.
+/// The data layer wallet's metadata updater, which returns its solution as the new metadata.
 const ACS_MU: u8 = 11;
 
 fn keys(pair: &BlsPair) -> IndexMap<Bytes32, PublicKey> {
@@ -555,7 +555,7 @@ fn test_offer_nft0_with_metadata_update() -> Result<()> {
     Ok(())
 }
 
-/// The reference wallet's DataLayer offers update the maker's store, and request the taker's store
+/// The reference wallet's data layer offers update the maker's store, and request the taker's store
 /// with a placeholder payment that's never made, since the maker's spend asserts the taker's new
 /// root instead.
 fn datalayer_offer(

@@ -17,7 +17,7 @@ pub enum SpendableAsset {
     Nft(Nft),
     /// An option contract singleton.
     Option(OptionContract),
-    /// A metadata singleton, such as an NFT0 NFT or DataLayer store.
+    /// A metadata singleton, such as an NFT0 NFT or data layer store.
     MetadataSingleton(MetadataSingleton),
 }
 
