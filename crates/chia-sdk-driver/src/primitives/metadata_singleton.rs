@@ -495,8 +495,10 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn test_datalayer_store_root_update() -> anyhow::Result<()> {
+    #[rstest::rstest]
+    fn test_datalayer_store_root_update(
+        #[values(false, true)] extra_arg: bool,
+    ) -> anyhow::Result<()> {
         let mut sim = Simulator::new();
         let ctx = &mut SpendContext::new();
 
@@ -522,13 +524,23 @@ mod tests {
         // metadata, updater puzzle hash, and conditions as the solution
         let update_solution =
             (((new_root, ()), (acs_mu_hash, ())), ((), ())).to_clvm(&mut **ctx)?;
-        let child = eve.transfer_with_metadata(
-            ctx,
-            &alice_p2,
-            alice.puzzle_hash,
-            Spend::new(acs_mu, update_solution),
-            Conditions::new(),
-        )?;
+        let child = if extra_arg {
+            let update = ctx.alloc(&clvm_traits::clvm_list!(-24, acs_mu, update_solution, ()))?;
+            eve.transfer(
+                ctx,
+                &alice_p2,
+                alice.puzzle_hash,
+                Conditions::new().with(Condition::Other(update)),
+            )?
+        } else {
+            eve.transfer_with_metadata(
+                ctx,
+                &alice_p2,
+                alice.puzzle_hash,
+                Spend::new(acs_mu, update_solution),
+                Conditions::new(),
+            )?
+        };
         sim.spend_coins(ctx.take(), &[alice.sk])?;
 
         let (puzzle, solution) = parse_spend(ctx, &sim, eve.coin)?;
