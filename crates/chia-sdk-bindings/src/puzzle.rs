@@ -4,6 +4,7 @@ mod clawback;
 mod clawback_v2;
 mod datastore;
 mod did;
+mod metadata_singleton;
 mod nft;
 mod option;
 mod p2_conditions_or_singleton;
@@ -17,6 +18,7 @@ pub use clawback::*;
 pub use clawback_v2::*;
 pub use datastore::*;
 pub use did::*;
+pub use metadata_singleton::*;
 pub use nft::*;
 pub use option::*;
 pub use p2_conditions_or_singleton::*;
@@ -163,6 +165,66 @@ impl Puzzle {
         };
 
         Ok(Some(nft.as_program(&self.program.0)))
+    }
+
+    pub fn parse_metadata_singleton_info(&self) -> Result<Option<ParsedMetadataSingletonInfo>> {
+        let ctx = self.program.0.lock().unwrap();
+        let puzzle = chia_sdk_driver::Puzzle::parse(&ctx, self.program.1);
+
+        let Some((info, p2_puzzle)) = chia_sdk_driver::MetadataSingletonInfo::parse(&ctx, puzzle)?
+        else {
+            return Ok(None);
+        };
+
+        Ok(Some(ParsedMetadataSingletonInfo {
+            info: info.as_program(&self.program.0),
+            p2_puzzle: Self::new(&self.program.0, p2_puzzle),
+        }))
+    }
+
+    pub fn parse_metadata_singleton(
+        &self,
+        coin: Coin,
+        solution: Program,
+    ) -> Result<Option<ParsedMetadataSingleton>> {
+        solution.check_context(&self.program.0)?;
+        let ctx = self.program.0.lock().unwrap();
+        let puzzle = chia_sdk_driver::Puzzle::parse(&ctx, self.program.1);
+
+        let Some((metadata_singleton, p2_puzzle, p2_solution)) =
+            chia_sdk_driver::MetadataSingleton::parse(&ctx, coin, puzzle, solution.1)?
+        else {
+            return Ok(None);
+        };
+
+        Ok(Some(ParsedMetadataSingleton {
+            metadata_singleton: metadata_singleton.as_program(&self.program.0),
+            p2_puzzle: Self::new(&self.program.0, p2_puzzle),
+            p2_solution: Program(self.program.0.clone(), p2_solution),
+        }))
+    }
+
+    pub fn parse_child_metadata_singleton(
+        &self,
+        parent_coin: Coin,
+        parent_solution: Program,
+    ) -> Result<Option<MetadataSingleton>> {
+        parent_solution.check_context(&self.program.0)?;
+        let mut ctx = self.program.0.lock().unwrap();
+
+        let parent_puzzle = chia_sdk_driver::Puzzle::parse(&ctx, self.program.1);
+
+        let Some(metadata_singleton) = chia_sdk_driver::MetadataSingleton::parse_child(
+            &mut ctx,
+            parent_coin,
+            parent_puzzle,
+            parent_solution.1,
+        )?
+        else {
+            return Ok(None);
+        };
+
+        Ok(Some(metadata_singleton.as_program(&self.program.0)))
     }
 
     pub fn parse_did_info(&self) -> Result<Option<ParsedDidInfo>> {

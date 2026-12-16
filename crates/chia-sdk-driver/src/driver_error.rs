@@ -79,6 +79,14 @@ pub enum DriverError {
     )]
     InvalidFusion,
 
+    /// The NFT state layer allows only one odd output (including a melt) and one update.
+    #[error("conflicting metadata singleton outputs or metadata updates")]
+    ConflictingMetadataSingletonConditions,
+
+    /// The singleton puzzle requires an odd eve amount.
+    #[error("the metadata singleton has an amount of {0}, but it must be odd")]
+    InvalidMetadataSingletonAmount(u64),
+
     /// A fusion is launched or parsed with an even singleton amount, which the singleton puzzle
     /// would never allow to be spent.
     #[error("the fusion singleton has an amount of {0}, but it must be odd")]
@@ -292,7 +300,7 @@ pub enum DriverError {
     #[error("two settlement coins with the same puzzle hash make the same notarized payment")]
     DuplicateSettlementPayment,
 
-    /// A send or melt action for a singleton has an amount other than the singleton's amount.
+    /// A singleton action changes its total amount or creates multiple odd children.
     #[error("the amount does not match the amount of the singleton")]
     SingletonAmountMismatch,
 
@@ -362,8 +370,9 @@ pub enum DriverError {
     #[error("error when decoding address: {0}")]
     Decode(#[from] chia_sdk_utils::Bech32Error),
 
-    /// A requested payment in an offer isn't XCH, a CAT, an NFT, or an option contract with the
-    /// settlement payments puzzle as its p2 puzzle.
+    /// A requested payment in an offer isn't XCH, a CAT, an NFT, an option contract, or a
+    /// [`MetadataSingleton`](crate::MetadataSingleton) with the settlement payments puzzle as its p2
+    /// puzzle.
     #[error("requested payment is for an unsupported asset")]
     UnsupportedRequestedAsset,
 
@@ -372,13 +381,13 @@ pub enum DriverError {
     #[error("incompatible asset info")]
     IncompatibleAssetInfo,
 
-    /// A requested CAT, NFT, or option contract has no entry in the
+    /// A requested CAT or singleton has no entry in the
     /// [`AssetInfo`](crate::AssetInfo), so its settlement puzzle hash or royalty can't be
     /// calculated.
     #[error("missing required singleton asset info")]
     MissingAssetInfo,
 
-    /// Offers being combined both offer the same coin, NFT, or option contract.
+    /// Offers being combined both offer the same coin or singleton.
     #[error("conflicting inputs in offers")]
     ConflictingOfferInputs,
 
@@ -592,6 +601,12 @@ pub enum DriverError {
     /// which can't be reported as a clear signing asset.
     #[error("asserted requested payment is for an option contract, which can't be clear signed")]
     UnsupportedAssertedOptionPayment,
+
+    /// When clear signing, the transaction asserts a requested payment of a
+    /// [`MetadataSingleton`](crate::MetadataSingleton) (such as an NFT0 or data layer store),
+    /// which can't be reported as a clear signing asset.
+    #[error("asserted requested payment is for a metadata singleton, which can't be clear signed")]
+    UnsupportedAssertedMetadataSingletonPayment,
 
     /// A coin spend requires a message from the vault, but none was sent to it.
     #[error("missing message for linked custody puzzle")]

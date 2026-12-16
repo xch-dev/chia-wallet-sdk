@@ -496,6 +496,145 @@ test("create, update, send, and melt a did", (t) => {
   t.is(bob.balance(sim, Id.xch()), 1n);
 });
 
+test("create, parse, and send a metadata singleton", (t) => {
+  const sim = new Simulator();
+  const clvm = new Clvm();
+
+  const alice = new Wallet(6n);
+  const bob = new Wallet(7n);
+
+  alice.addXch(sim, 1n);
+  const [coin] = alice.fetchXch(sim);
+
+  // A DataLayer store, whose metadata is its root and whose updater is `11`
+  const root = Buffer.alloc(32, 1);
+  const updaterHash = clvm.int(11n).treeHash();
+
+  const created = clvm.createEveMetadataSingleton(
+    coin.coinId(),
+    clvm.alloc([root]),
+    updaterHash,
+    alice.puzzleHash,
+  );
+  clvm.spendStandardCoin(
+    coin,
+    alice.pair.pk,
+    clvm.delegatedSpend(created.parentConditions),
+  );
+
+  const foreign = new Clvm().alloc([root]);
+  t.throws(() => created.metadataSingleton.child(alice.puzzleHash, foreign), {
+    message: /different CLVM/,
+  });
+  t.throws(
+    () => clvm.createEveMetadataSingleton(coin.coinId(), foreign, updaterHash, alice.puzzleHash),
+    { message: /different CLVM/ },
+  );
+
+  const child = clvm.spendMetadataSingleton(
+    created.metadataSingleton,
+    clvm.standardSpend(
+      alice.pair.pk,
+      clvm.delegatedSpend([
+        clvm.createCoin(alice.puzzleHash, 1n, clvm.alloc([alice.puzzleHash])),
+      ]),
+    ),
+  );
+  if (!child) throw new Error("Metadata singleton not created");
+  sim.spendCoins(clvm.coinSpends(), [alice.pair.sk]);
+
+  const parentSpend = sim.coinSpend(child.coin.parentCoinInfo);
+  if (!parentSpend) throw new Error("Parent spend not found");
+
+  const puzzle = clvm.deserialize(parentSpend.puzzleReveal).puzzle();
+  const solution = clvm.deserialize(parentSpend.solution);
+  t.is(puzzle.parseNft(parentSpend.coin, solution), null);
+  t.deepEqual(
+    puzzle.parseMetadataSingletonInfo()?.info.launcherId,
+    created.metadataSingleton.info.launcherId,
+  );
+
+  // Cached curry arguments are writable and can belong to another allocator.
+  const altered = puzzle.clone();
+  altered.args = new Clvm().nil();
+  t.deepEqual(altered.parseMetadataSingletonInfo()?.info.launcherId, created.metadataSingleton.info.launcherId);
+  t.deepEqual(altered.parseMetadataSingleton(parentSpend.coin, solution)?.metadataSingleton.coin.coinId(), parentSpend.coin.coinId());
+  t.deepEqual(altered.parseChildMetadataSingleton(parentSpend.coin, solution)?.coin.coinId(), child.coin.coinId());
+
+  const parent = puzzle.parseMetadataSingleton(parentSpend.coin, solution);
+  t.deepEqual(
+    parent?.metadataSingleton.coin.coinId(),
+    created.metadataSingleton.coin.coinId(),
+  );
+  t.deepEqual(parent?.p2Puzzle.puzzleHash, alice.puzzleHash);
+
+  const parsed = puzzle.parseChildMetadataSingleton(parentSpend.coin, solution);
+  if (!parsed) throw new Error("Metadata singleton not parsed");
+  t.deepEqual(parsed.coin.coinId(), child.coin.coinId());
+  t.deepEqual(parsed.info.puzzleHash(), parsed.coin.puzzleHash);
+  t.deepEqual(
+    created.metadataSingleton.child(alice.puzzleHash, clvm.alloc([root])).coin.coinId(),
+    child.coin.coinId(),
+  );
+  t.deepEqual(
+    created.metadataSingleton.childWith(parsed.info).coin.coinId(),
+    child.coin.coinId(),
+  );
+  const larger = parsed.clone();
+  larger.coin = new Coin(parsed.coin.parentCoinInfo, parsed.coin.puzzleHash, 3n);
+  const expected = new Coin(larger.coin.coinId(), parsed.info.puzzleHash(), 1n);
+  t.deepEqual(larger.childWith(parsed.info, 1n).coin.coinId(), expected.coinId());
+  t.deepEqual(
+    larger.child(alice.puzzleHash, parsed.info.metadata, 1n).coin.coinId(),
+    expected.coinId(),
+  );
+  t.deepEqual(parsed.info.metadata.treeHash(), clvm.alloc([root]).treeHash());
+  t.deepEqual(parsed.info.metadataUpdaterPuzzleHash, updaterHash);
+
+  const id = Id.existing(parsed.info.launcherId);
+  const spends = new Spends(clvm, alice.puzzleHash);
+  spends.addMetadataSingleton(parsed);
+  t.deepEqual(spends.p2PuzzleHashes(), [alice.puzzleHash, parsed.info.p2PuzzleHash]);
+  t.deepEqual(spends.nonSettlementCoinIds(), [parsed.coin.coinId()]);
+
+  const proof = created.metadataSingleton.childProof();
+  t.deepEqual(proof.parentParentCoinInfo, parsed.proof.parentParentCoinInfo);
+  t.deepEqual(proof.parentInnerPuzzleHash, parsed.proof.parentInnerPuzzleHash);
+  t.is(proof.parentAmount, parsed.proof.parentAmount);
+
+  const finished = spends.prepare(spends.apply([
+    Action.send(id, bob.puzzleHash, 1n, clvm.alloc([bob.puzzleHash])),
+  ]));
+  const [pending] = finished.pendingSpends();
+  const singleton = pending.asMetadataSingleton();
+  t.deepEqual(singleton?.coin.coinId(), parsed.coin.coinId());
+  t.deepEqual(singleton?.info.metadata.treeHash(), parsed.info.metadata.treeHash());
+  const local = clvm.standardSpend(alice.pair.pk, clvm.delegatedSpend(pending.conditions()));
+  const coinId = pending.coin().coinId();
+  t.throws(() => finished.insert(coinId, new Spend(foreign, local.solution)), {
+    message: /different CLVM/,
+  });
+  t.throws(() => finished.insert(coinId, new Spend(local.puzzle, foreign)), {
+    message: /different CLVM/,
+  });
+  finished.insert(coinId, local);
+  const sent = finished.spend();
+  sim.spendCoins(clvm.coinSpends(), [alice.pair.sk]);
+
+  t.deepEqual(sent.metadataSingletons(), [id]);
+  const received = sent.metadataSingleton(id);
+  t.deepEqual(received.info.p2PuzzleHash, bob.puzzleHash);
+  t.is(sim.coinState(received.coin.coinId())?.spentHeight, null);
+
+  const melt = clvm.standardSpend(bob.pair.pk, clvm.delegatedSpend([clvm.meltSingleton()]));
+  t.is(clvm.spendMetadataSingleton(received, melt), null);
+  sim.spendCoins(clvm.coinSpends(), [bob.pair.sk]);
+  const melted = sim.coinSpend(received.coin.coinId());
+  if (!melted) throw new Error("Missing melt spend");
+  const reveal = clvm.deserialize(melted.puzzleReveal).puzzle();
+  t.is(reveal.parseChildMetadataSingleton(melted.coin, clvm.deserialize(melted.solution)), null);
+});
+
 test("singleton amount mismatch is rejected", (t) => {
   const clvm = new Clvm();
   const alice = new Wallet(6n);
@@ -814,6 +953,24 @@ test("partial offer cat for xch", (t) => {
   t.is(fill.offeredAmount, 40n);
   t.is(fill.requiredFee, 1n);
   t.is(fill.child?.coin.amount, 60n);
+
+  // A replaced offer can carry metadata singleton memos from another allocator.
+  const other = new Clvm();
+  const foreignRequests = new RequestedPayments(other);
+  foreignRequests.addMetadataSingleton(
+    assetId,
+    new NotarizedPayment(assetId, [new Payment(bob.puzzleHash, 1n, other.alloc([assetId]))]),
+  );
+  const alteredFill = fill.clone();
+  alteredFill.offer = Offer.fromInputSpendBundle(
+    other,
+    new SpendBundle([], Signature.infinity()),
+    foreignRequests,
+    new AssetInfo(other),
+  );
+  t.throws(() => new Spends(clvm, bob.puzzleHash).apply(alteredFill.actions()), {
+    message: /different CLVM/,
+  });
 
   const takerSpends = new Spends(clvm, bob.puzzleHash);
   takerSpends.addOfferedCoins(fill.offer);

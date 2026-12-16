@@ -591,6 +591,7 @@ impl Fusion {
         if !requested_payments.xch.is_empty()
             || !requested_payments.cats.is_empty()
             || !requested_payments.options.is_empty()
+            || !requested_payments.metadata_singletons.is_empty()
         {
             return Err(DriverError::FusionOfferMismatch);
         }
@@ -601,6 +602,7 @@ impl Fusion {
         if !offered_coins.xch.is_empty()
             || !offered_coins.cats.is_empty()
             || !offered_coins.options.is_empty()
+            || !offered_coins.metadata_singletons.is_empty()
         {
             return Err(DriverError::FusionOfferMismatch);
         }

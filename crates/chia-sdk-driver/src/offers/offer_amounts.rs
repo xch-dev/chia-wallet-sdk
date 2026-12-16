@@ -37,6 +37,8 @@ pub struct ArbitrageSide {
     pub nfts: Vec<Bytes32>,
     /// The launcher ids of the option contracts.
     pub options: Vec<Bytes32>,
+    /// The launcher ids of the metadata singletons, such as NFT0 NFTs and data layer stores.
+    pub metadata_singletons: Vec<Bytes32>,
 }
 
 impl ArbitrageSide {

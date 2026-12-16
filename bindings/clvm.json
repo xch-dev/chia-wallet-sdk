@@ -166,6 +166,22 @@
         },
         "return": "Nft"
       },
+      "create_eve_metadata_singleton": {
+        "args": {
+          "parent_coin_id": "Bytes32",
+          "metadata": "Program",
+          "metadata_updater_puzzle_hash": "Bytes32",
+          "p2_puzzle_hash": "Bytes32"
+        },
+        "return": "CreatedMetadataSingleton"
+      },
+      "spend_metadata_singleton": {
+        "args": {
+          "metadata_singleton": "MetadataSingleton",
+          "inner_spend": "Spend"
+        },
+        "return": "Option<MetadataSingleton>"
+      },
       "launch_auction": {
         "args": {
           "parent_coin_id": "Bytes32",

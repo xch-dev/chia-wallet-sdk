@@ -1,7 +1,7 @@
 use chia_protocol::{Bytes32, Coin};
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 
-use crate::{Cat, Did, Nft, OptionContract, OutputConstraints};
+use crate::{Cat, Did, MetadataSingleton, Nft, OptionContract, OutputConstraints};
 
 /// A coin that can be spent by the action system, along with the puzzle that controls it.
 pub trait Asset {
@@ -100,6 +100,23 @@ impl Asset for Nft {
 }
 
 impl Asset for OptionContract {
+    fn coin(&self) -> Coin {
+        self.coin
+    }
+
+    fn p2_puzzle_hash(&self) -> Bytes32 {
+        self.info.p2_puzzle_hash
+    }
+
+    fn constraints(&self) -> OutputConstraints {
+        OutputConstraints {
+            singleton: true,
+            settlement: self.info.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into(),
+        }
+    }
+}
+
+impl Asset for MetadataSingleton {
     fn coin(&self) -> Coin {
         self.coin
     }

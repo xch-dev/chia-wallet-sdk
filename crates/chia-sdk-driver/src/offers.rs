@@ -12,6 +12,9 @@ pub use offer_coins::*;
 pub use requested_payments::*;
 pub use royalty::*;
 
+#[cfg(test)]
+mod metadata_singleton_tests;
+
 #[cfg(feature = "offer-compression")]
 mod compress;
 

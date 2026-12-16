@@ -2,7 +2,10 @@ use chia_protocol::Coin;
 use chia_puzzle_types::offer::NotarizedPayment;
 use chia_sdk_types::{payment_assertion, tree_hash_notarized_payment};
 
-use crate::{Delta, Deltas, DriverError, Id, SpendAction, SpendContext, SpendKind, Spends};
+use crate::{
+    Asset, Delta, Deltas, DriverError, Id, Output, OutputSet, SpendAction, SpendContext, SpendKind,
+    Spends,
+};
 
 /// Created by [`Action::settle`](crate::Action::settle) or
 /// [`Action::settle_royalty`](crate::Action::settle_royalty).
@@ -142,6 +145,72 @@ impl SpendAction for SettleAction {
 
                 let option = source.asset.child(payment.puzzle_hash, payment.amount);
                 spends.outputs.options.insert(self.id, option);
+            }
+        } else if let Some(singleton) = spends.metadata_singletons.get_mut(&self.id) {
+            if singleton.last()?.child_info.destination.is_some() {
+                return Err(DriverError::NoSourceForOutput);
+            }
+            // A settlement may be split over multiple nonces. Even XCH outputs can
+            // follow the odd child, so reuse the settlement spend in either order.
+            let source = if singleton.last()?.kind.is_settlement() {
+                singleton
+                    .lineage
+                    .last_mut()
+                    .ok_or(DriverError::NoSourceForOutput)?
+            } else {
+                let index = singleton.last_or_create_settlement(ctx)?;
+                &mut singleton.lineage[index]
+            };
+
+            if let SpendKind::Settlement(spend) = &mut source.kind {
+                let mut has_child = false;
+                let mut even_outputs = std::collections::HashSet::new();
+                for payment in &self.notarized_payment.payments {
+                    if payment.amount % 2 == 1 {
+                        if has_child || !spend.missing_singleton_output() {
+                            return Err(DriverError::SingletonAmountMismatch);
+                        }
+                        has_child = true;
+                    } else {
+                        let output = Output::new(payment.puzzle_hash, payment.amount);
+                        if !spend.is_allowed(&output, &source.asset.constraints())
+                            || !even_outputs.insert(output)
+                        {
+                            return Err(DriverError::NoSourceForOutput);
+                        }
+                    }
+                }
+
+                source.payment_assertions.push(payment_assertion(
+                    source.asset.coin.puzzle_hash,
+                    tree_hash_notarized_payment(ctx, &self.notarized_payment),
+                ));
+
+                spend.add_notarized_payment(self.notarized_payment.clone());
+            } else {
+                return Err(DriverError::CannotSettleFromSpend);
+            }
+
+            for payment in &self.notarized_payment.payments {
+                if payment.amount % 2 == 0 {
+                    let coin = Coin::new(
+                        source.asset.coin.coin_id(),
+                        payment.puzzle_hash,
+                        payment.amount,
+                    );
+                    spends.outputs.xch.push(coin);
+                    continue;
+                }
+
+                let singleton = source.asset.child(
+                    payment.puzzle_hash,
+                    source.asset.info.metadata,
+                    payment.amount,
+                );
+                spends
+                    .outputs
+                    .metadata_singletons
+                    .insert(self.id, singleton);
             }
         } else {
             return Err(DriverError::InvalidAssetId);

@@ -95,6 +95,13 @@ impl SpendAction for SendAction {
             let source = option.last_mut()?;
             check_singleton_amount(source.asset.coin.amount, self.amount)?;
             source.child_info.destination = Some(SingletonDestination::CreateCoin(create_coin));
+        } else if let Some(singleton) = spends.metadata_singletons.get_mut(&self.id) {
+            if singleton.last()?.child_info.destination.is_some() {
+                return Err(DriverError::NoSourceForOutput);
+            }
+            let source = singleton.last_mut()?;
+            check_singleton_amount(source.asset.coin.amount, self.amount)?;
+            source.child_info.destination = Some(create_coin);
         } else {
             return Err(DriverError::InvalidAssetId);
         }

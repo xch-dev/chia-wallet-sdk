@@ -49,12 +49,13 @@ pub use chia_sdk_client::{Peer, PeerOptions};
 pub use chia_sdk_coinset::*;
 pub use chia_sdk_driver::{
     Action, Arbitrage, ArbitrageSide, AssetInfo, Cat, CatAssetInfo, CatInfo, CatSpend, ClawbackV2,
-    CurriedPuzzle, Delta, Deltas, Did, DidInfo, DriverError, HashedPtr, Id, Launcher, Layer, Nft,
-    NftAssetInfo, NftInfo, NftMint, Offer, OfferAmounts, OfferCoins, OptionAssetInfo,
-    OptionContract, OptionInfo, OptionLauncher, OptionLauncherInfo, OptionMetadata, OptionType,
-    OptionUnderlying, Outputs, Puzzle, RawPuzzle, Relation, RequestedPayments, RoyaltyInfo,
-    SettlementLayer, Singleton, SingletonInfo, Spend, SpendAction, SpendContext,
-    SpendWithConditions, Spends, StandardLayer, Vault, VaultInfo,
+    CurriedPuzzle, Delta, Deltas, Did, DidInfo, DriverError, HashedPtr, Id, Launcher, Layer,
+    MetadataSingleton, MetadataSingletonAssetInfo, MetadataSingletonInfo, Nft, NftAssetInfo,
+    NftInfo, NftMint, Offer, OfferAmounts, OfferCoins, OptionAssetInfo, OptionContract, OptionInfo,
+    OptionLauncher, OptionLauncherInfo, OptionMetadata, OptionType, OptionUnderlying, Outputs,
+    Puzzle, RawPuzzle, Relation, RequestedPayments, RoyaltyInfo, SettlementLayer, Singleton,
+    SingletonInfo, Spend, SpendAction, SpendContext, SpendWithConditions, Spends, StandardLayer,
+    Vault, VaultInfo,
 };
 pub use chia_sdk_signer::{
     AggSigConstants, RequiredBlsSignature, RequiredSecpSignature, RequiredSignature,

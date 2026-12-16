@@ -16,8 +16,8 @@ use hex_literal::hex;
 use rstest::rstest;
 
 use crate::{
-    AssetInfo, NftAssetInfo, NftMint, OfferCoins, OptionContract, OptionInfo, RequestedPayments,
-    StandardLayer,
+    AssetInfo, HashedPtr, MetadataSingleton, MetadataSingletonInfo, NftAssetInfo, NftMint,
+    OfferCoins, OptionContract, OptionInfo, RequestedPayments, StandardLayer,
 };
 
 use super::*;
@@ -1172,6 +1172,12 @@ fn test_parse_child_of_altered_solution(
 #[case::offered_options(|_: &mut RequestedPayments, o: &mut OfferCoins, id: Bytes32| {
     o.options.insert(id, offered_option(id));
 })]
+#[case::requested_metadata_singletons(|p: &mut RequestedPayments, _: &mut OfferCoins, id: Bytes32| {
+    p.metadata_singletons.insert(id, Vec::new());
+})]
+#[case::offered_metadata_singletons(|_: &mut RequestedPayments, o: &mut OfferCoins, id: Bytes32| {
+    o.metadata_singletons.insert(id, offered_metadata_singleton(id));
+})]
 fn test_take_offer_rejects_altered_offer(
     #[case] alter: impl FnOnce(&mut RequestedPayments, &mut OfferCoins, Bytes32),
 ) -> Result<()> {
@@ -1819,4 +1825,20 @@ fn test_mainnet_swap() -> Result<()> {
     }));
 
     Ok(())
+}
+
+fn offered_metadata_singleton(launcher_id: Bytes32) -> MetadataSingleton {
+    MetadataSingleton::new(
+        Coin::new(Bytes32::default(), Bytes32::default(), 1),
+        Proof::Eve(EveProof {
+            parent_parent_coin_info: Bytes32::default(),
+            parent_amount: 1,
+        }),
+        MetadataSingletonInfo::new(
+            launcher_id,
+            HashedPtr::NIL,
+            Bytes32::default(),
+            SETTLEMENT_PAYMENT_HASH.into(),
+        ),
+    )
 }

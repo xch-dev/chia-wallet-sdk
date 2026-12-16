@@ -417,6 +417,8 @@ pub fn split_asserted_payments(
 ///
 /// Returns [`DriverError::UnsupportedAssertedOptionPayment`] if a payment of an option contract is asserted, since an
 /// option contract can't be represented as a [`ClearSigningAsset`].
+/// Likewise, returns [`DriverError::UnsupportedAssertedMetadataSingletonPayment`] for an asserted payment of a
+/// [`MetadataSingleton`](crate::MetadataSingleton).
 pub fn parse_asserted_requested_payments(
     reveals: &Reveals,
     facts: &Facts,
@@ -549,6 +551,12 @@ pub fn parse_asserted_requested_payments(
             if facts.is_puzzle_announcement_asserted(announcement_id) {
                 return Err(DriverError::UnsupportedAssertedOptionPayment);
             }
+        }
+    }
+
+    for &id in &reveals.metadata_singleton_announcements {
+        if facts.is_puzzle_announcement_asserted(id) {
+            return Err(DriverError::UnsupportedAssertedMetadataSingletonPayment);
         }
     }
 

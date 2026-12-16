@@ -14,7 +14,8 @@ use clvm_traits::{FromClvm, ToClvm};
 use clvmr::NodePtr;
 
 use crate::{
-    AsProgram, AsPtr, Clvm, Did, Nft, NotarizedPayment, Offer, OptionContract, Program, Spend,
+    AsProgram, AsPtr, Clvm, Did, MetadataSingleton, Nft, NotarizedPayment, Offer, OptionContract,
+    Program, Spend,
 };
 
 /// Mirrors [`sdk::Relation`], but `None` is renamed since it's a reserved word in Python.
@@ -85,6 +86,9 @@ impl Spends {
 
     /// Adds the settlement coins offered by the maker, for the taker of an offer.
     pub fn add_offered_coins(&self, offer: Offer) -> Result<()> {
+        if !offer.inner.offered_coins().metadata_singletons.is_empty() {
+            crate::program::check_context(&offer.clvm, &self.clvm)?;
+        }
         self.spends
             .lock()
             .unwrap()
@@ -105,6 +109,15 @@ impl Spends {
         let ctx = self.clvm.lock().unwrap();
         let sdk_nft = nft.as_ptr(&ctx);
         self.spends.lock().unwrap().add(sdk_nft);
+
+        Ok(())
+    }
+
+    pub fn add_metadata_singleton(&self, metadata_singleton: MetadataSingleton) -> Result<()> {
+        metadata_singleton.info.metadata.check_context(&self.clvm)?;
+        let ctx = self.clvm.lock().unwrap();
+        let sdk_metadata_singleton = metadata_singleton.as_ptr(&ctx);
+        self.spends.lock().unwrap().add(sdk_metadata_singleton);
 
         Ok(())
     }
@@ -221,7 +234,10 @@ impl Spends {
 
         let deltas = self.spends.lock().unwrap().apply(
             &mut ctx,
-            &actions.into_iter().map(|a| a.0).collect::<Vec<_>>(),
+            &actions
+                .into_iter()
+                .map(|a| a.into_sdk(&self.clvm))
+                .collect::<Result<Vec<_>>>()?,
         )?;
 
         Ok(Deltas(deltas))
@@ -278,7 +294,10 @@ impl Spends {
         let mut ctx = self.clvm.lock().unwrap();
         let spends = self.spends.lock().unwrap();
 
-        let actions: Vec<sdk::Action> = actions.into_iter().map(|a| a.0).collect();
+        let actions = actions
+            .into_iter()
+            .map(|a| a.into_sdk(&self.clvm))
+            .collect::<Result<Vec<_>>>()?;
 
         let (spends, finished) = spends.apply_with_fee(
             &mut ctx,
@@ -369,10 +388,8 @@ impl FinishedSpends {
     }
 
     pub fn insert(&self, coin_id: Bytes32, spend: Spend) -> Result<()> {
-        self.finished
-            .lock()
-            .unwrap()
-            .insert(coin_id, sdk::Spend::new(spend.puzzle.1, spend.solution.1));
+        let spend = spend.into_sdk_in(&self.clvm)?;
+        self.finished.lock().unwrap().insert(coin_id, spend);
 
         Ok(())
     }
@@ -459,6 +476,15 @@ impl PendingSpend {
         }
     }
 
+    pub fn as_metadata_singleton(&self) -> Result<Option<MetadataSingleton>> {
+        match self.asset {
+            sdk::SpendableAsset::MetadataSingleton(metadata_singleton) => {
+                Ok(Some(metadata_singleton.as_program(&self.clvm)))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub fn as_option(&self) -> Result<Option<OptionContract>> {
         match self.asset {
             sdk::SpendableAsset::Option(option) => Ok(Some(option.into())),
@@ -468,34 +494,70 @@ impl PendingSpend {
 }
 
 #[derive(Clone)]
-pub struct Action(sdk::Action);
+pub struct Action(sdk::Action, Option<Arc<Mutex<SpendContext>>>);
 
 impl From<sdk::Action> for Action {
     fn from(action: sdk::Action) -> Self {
-        Self(action)
+        Self(action, None)
     }
 }
 
 impl Action {
+    // The SDK action only holds raw memo pointers. Keep their allocator alive until
+    // the action is applied, and check it before mutating any spends.
+    pub(crate) fn with_memo_context(action: sdk::Action, clvm: &Arc<Mutex<SpendContext>>) -> Self {
+        let has_memos = matches!(&action, sdk::Action::Settle(settle)
+            if settle.notarized_payment.payments.iter().any(|payment| matches!(payment.memos, Memos::Some(_))));
+        Self(action, has_memos.then(|| clvm.clone()))
+    }
+
+    fn into_sdk(self, clvm: &Arc<Mutex<SpendContext>>) -> Result<sdk::Action> {
+        if let Some(origin) = &self.1 {
+            crate::program::check_context(origin, clvm)?;
+        }
+        Ok(self.0)
+    }
+
     pub fn send(id: Id, puzzle_hash: Bytes32, amount: u64, memos: Option<Program>) -> Result<Self> {
-        Ok(Self(sdk::Action::send(
-            id.0,
-            puzzle_hash,
-            amount,
-            memos.map_or(Memos::None, |memos| Memos::Some(memos.1)),
-        )))
+        let origin = memos.as_ref().map(|program| program.0.clone());
+        Ok(Self(
+            sdk::Action::send(
+                id.0,
+                puzzle_hash,
+                amount,
+                memos.map_or(Memos::None, |memos| Memos::Some(memos.1)),
+            ),
+            origin,
+        ))
     }
 
     pub fn burn(id: Id, amount: u64, memos: Option<Program>) -> Result<Self> {
-        Ok(Self(sdk::Action::burn(
-            id.0,
-            amount,
-            memos.map_or(Memos::None, |memos| Memos::Some(memos.1)),
-        )))
+        let origin = memos.as_ref().map(|program| program.0.clone());
+        Ok(Self(
+            sdk::Action::burn(
+                id.0,
+                amount,
+                memos.map_or(Memos::None, |memos| Memos::Some(memos.1)),
+            ),
+            origin,
+        ))
     }
 
     pub fn settle(id: Id, notarized_payment: NotarizedPayment) -> Result<Self> {
-        Ok(Self(sdk::Action::settle(id.0, notarized_payment.into())))
+        let mut memos = notarized_payment
+            .payments
+            .iter()
+            .filter_map(|p| p.memos.as_ref());
+        let origin = memos.next().map(|program| program.0.clone());
+        if let Some(clvm) = &origin {
+            for memo in memos {
+                memo.check_context(clvm)?;
+            }
+        }
+        Ok(Self(
+            sdk::Action::settle(id.0, notarized_payment.into()),
+            origin,
+        ))
     }
 
     pub fn settle_royalty(
@@ -507,13 +569,16 @@ impl Action {
     ) -> Result<Self> {
         let mut ctx = clvm.0.lock().unwrap();
 
-        Ok(Self(sdk::Action::settle_royalty(
-            &mut ctx,
-            id.0,
-            launcher_id,
-            royalty_puzzle_hash,
-            royalty_amount,
-        )?))
+        Ok(Self::with_memo_context(
+            sdk::Action::settle_royalty(
+                &mut ctx,
+                id.0,
+                launcher_id,
+                royalty_puzzle_hash,
+                royalty_amount,
+            )?,
+            &clvm.0,
+        ))
     }
 
     pub fn create_did(
@@ -524,7 +589,7 @@ impl Action {
     ) -> Result<Self> {
         let ctx = metadata.0.lock().unwrap();
 
-        Ok(Self(sdk::Action::create_did(
+        Ok(Self::from(sdk::Action::create_did(
             recovery_list_hash,
             num_verifications_required,
             metadata.as_ptr(&ctx),
@@ -533,7 +598,7 @@ impl Action {
     }
 
     pub fn create_empty_did() -> Result<Self> {
-        Ok(Self(sdk::Action::create_empty_did()))
+        Ok(Self::from(sdk::Action::create_empty_did()))
     }
 
     /// Fields that are `None` are left unchanged. The recovery list hash can't be set and removed
@@ -564,7 +629,7 @@ impl Action {
             metadata.as_ptr(&ctx)
         });
 
-        Ok(Self(sdk::Action::update_did(
+        Ok(Self::from(sdk::Action::update_did(
             id.0,
             new_recovery_list_hash,
             new_num_verifications_required,
@@ -580,7 +645,7 @@ impl Action {
         strike_type: OptionType,
         amount: u64,
     ) -> Result<Self> {
-        Ok(Self(sdk::Action::mint_option(
+        Ok(Self::from(sdk::Action::mint_option(
             creator_puzzle_hash,
             seconds,
             underlying_id.0,
@@ -591,7 +656,7 @@ impl Action {
     }
 
     pub fn melt_singleton(id: Id, amount: u64) -> Result<Self> {
-        Ok(Self(sdk::Action::melt_singleton(id.0, amount)))
+        Ok(Self::from(sdk::Action::melt_singleton(id.0, amount)))
     }
 
     pub fn issue_cat(
@@ -599,7 +664,7 @@ impl Action {
         hidden_puzzle_hash: Option<Bytes32>,
         amount: u64,
     ) -> Result<Self> {
-        Ok(Self(sdk::Action::issue_cat(
+        Ok(Self::from(sdk::Action::issue_cat(
             tail_spend.into(),
             hidden_puzzle_hash,
             amount,
@@ -607,14 +672,14 @@ impl Action {
     }
 
     pub fn single_issue_cat(hidden_puzzle_hash: Option<Bytes32>, amount: u64) -> Result<Self> {
-        Ok(Self(sdk::Action::single_issue_cat(
+        Ok(Self::from(sdk::Action::single_issue_cat(
             hidden_puzzle_hash,
             amount,
         )))
     }
 
     pub fn run_tail(id: Id, tail_spend: Spend, supply_delta: Delta) -> Result<Self> {
-        Ok(Self(sdk::Action::run_tail(
+        Ok(Self::from(sdk::Action::run_tail(
             id.0,
             tail_spend.into(),
             supply_delta,
@@ -622,7 +687,7 @@ impl Action {
     }
 
     pub fn fee(amount: u64) -> Result<Self> {
-        Ok(Self(sdk::Action::fee(amount)))
+        Ok(Self::from(sdk::Action::fee(amount)))
     }
 
     pub fn mint_nft(
@@ -655,7 +720,7 @@ impl Action {
             ),
         };
 
-        Ok(Self(sdk_action))
+        Ok(Self::from(sdk_action))
     }
 
     pub fn update_nft(
@@ -669,7 +734,9 @@ impl Action {
         let transfer =
             transfer.map(|t| sdk::TransferNftById::new(t.owner_id.map(|o| o.0), t.trade_prices));
 
-        Ok(Self(sdk::Action::update_nft(id.0, sdk_spends, transfer)))
+        Ok(Self::from(sdk::Action::update_nft(
+            id.0, sdk_spends, transfer,
+        )))
     }
 }
 
@@ -780,6 +847,28 @@ impl Outputs {
             .copied()
             .ok_or_else(|| bindy::Error::Custom("DID not found in outputs".to_string()))?;
         Ok(sdk_did.as_program(&self.clvm))
+    }
+
+    pub fn metadata_singletons(&self) -> Result<Vec<Id>> {
+        Ok(self
+            .inner
+            .metadata_singletons
+            .keys()
+            .copied()
+            .map(Id)
+            .collect())
+    }
+
+    pub fn metadata_singleton(&self, id: Id) -> Result<MetadataSingleton> {
+        let sdk_metadata_singleton = self
+            .inner
+            .metadata_singletons
+            .get(&id.0)
+            .copied()
+            .ok_or_else(|| {
+                bindy::Error::Custom("metadata singleton not found in outputs".to_string())
+            })?;
+        Ok(sdk_metadata_singleton.as_program(&self.clvm))
     }
 
     pub fn options(&self) -> Result<Vec<Id>> {

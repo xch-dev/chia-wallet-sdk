@@ -12,9 +12,9 @@ use clvmr::{Allocator, NodePtr};
 use indexmap::IndexMap;
 
 use crate::{
-    AddAsset, AssetInfo, Cat, CatAssetInfo, DriverError, Layer, Nft, NftAssetInfo,
-    OLD_SETTLEMENT_PAYMENT_HASH, OfferAmounts, OptionAssetInfo, OptionContract, Outputs, Puzzle,
-    RequestedPayments, SettlementLayer, Spends,
+    AddAsset, AssetInfo, Cat, CatAssetInfo, DriverError, Layer, MetadataSingleton,
+    MetadataSingletonAssetInfo, Nft, NftAssetInfo, OLD_SETTLEMENT_PAYMENT_HASH, OfferAmounts,
+    OptionAssetInfo, OptionContract, Outputs, Puzzle, RequestedPayments, SettlementLayer, Spends,
 };
 
 /// The coins offered by the maker of an offer.
@@ -32,6 +32,9 @@ pub struct OfferCoins {
     pub nfts: IndexMap<Bytes32, Nft>,
     /// The offered option contracts, keyed by launcher id.
     pub options: IndexMap<Bytes32, OptionContract>,
+    /// The offered metadata singletons (such as NFT0 NFTs and data layer stores), keyed by launcher
+    /// id.
+    pub metadata_singletons: IndexMap<Bytes32, MetadataSingleton>,
     /// The fee paid by the maker's spends. When parsed from spends, this is the total of their
     /// `RESERVE_FEE` conditions.
     pub fee: u64,
@@ -85,6 +88,14 @@ impl OfferCoins {
             }
         }
 
+        for singleton in outputs.metadata_singletons.values() {
+            if singleton.info.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into() {
+                coins
+                    .metadata_singletons
+                    .insert(singleton.info.launcher_id, *singleton);
+            }
+        }
+
         coins.fee = outputs.fee;
 
         coins
@@ -125,15 +136,19 @@ impl OfferCoins {
             coins.push(option.coin);
         }
 
+        for singleton in self.metadata_singletons.values() {
+            coins.push(singleton.coin);
+        }
+
         coins
     }
 
     /// Adds the coins, fee, NFT trade prices, and prepaid royalties from another [`OfferCoins`], for
     /// example when combining offers.
     ///
-    /// Returns [`DriverError::ConflictingOfferInputs`] if a coin, NFT, or option contract is in
-    /// both, [`DriverError::IncompatibleAssetInfo`] if revocable and non-revocable CATs with the
-    /// same asset id are combined, or [`DriverError::FeeOverflow`] if the total fee overflows.
+    /// Returns [`DriverError::ConflictingOfferInputs`] if a coin or singleton is in both,
+    /// [`DriverError::IncompatibleAssetInfo`] if revocable and non-revocable CATs with the same
+    /// asset id are combined, or [`DriverError::FeeOverflow`] if the total fee overflows.
     pub fn extend(&mut self, other: Self) -> Result<(), DriverError> {
         for coin in other.xch {
             if self.xch.iter().any(|c| c.coin_id() == coin.coin_id()) {
@@ -182,6 +197,16 @@ impl OfferCoins {
             }
         }
 
+        for (launcher_id, singleton) in other.metadata_singletons {
+            if self
+                .metadata_singletons
+                .insert(launcher_id, singleton)
+                .is_some()
+            {
+                return Err(DriverError::ConflictingOfferInputs);
+            }
+        }
+
         self.fee = self
             .fee
             .checked_add(other.fee)
@@ -192,11 +217,12 @@ impl OfferCoins {
 
     /// Adds the settlement coins that the spend creates, which aren't spent in the same bundle.
     ///
-    /// The asset info of the CATs, NFTs, and option contracts that are created is added to the
-    /// [`AssetInfo`], and the `RESERVE_FEE` conditions are added to the fee. The trade prices that
-    /// an offered NFT reveals are added to [`nft_trade_prices`](Self::nft_trade_prices), and if the
-    /// spend is of an XCH or CAT settlement coin, the notarized payments in its solution that look
-    /// like royalties (a single payment, hinted to its own puzzle hash) are added to
+    /// The asset info of the CATs, NFTs, option contracts, and metadata singletons that are
+    /// created is added to the [`AssetInfo`], and the `RESERVE_FEE` conditions are added to the
+    /// fee. The trade prices that an offered NFT reveals are added to
+    /// [`nft_trade_prices`](Self::nft_trade_prices), and if the spend is of an XCH or CAT
+    /// settlement coin, the notarized payments in its solution that look like royalties (a single
+    /// payment, hinted to its own puzzle hash) are added to
     /// [`prepaid_royalties`](Self::prepaid_royalties).
     ///
     /// Fails with [`DriverError::OldSettlementPayment`] if the spend creates a coin with the old
@@ -273,6 +299,27 @@ impl OfferCoins {
                 option.info.underlying_delegated_puzzle_hash,
             );
             asset_info.insert_option(option.info.launcher_id, info)?;
+        }
+
+        let singleton =
+            MetadataSingleton::parse_child(allocator, parent_coin, parent_puzzle, parent_solution)?;
+
+        if let Some(singleton) = singleton {
+            check_not_old_settlement(singleton.info.p2_puzzle_hash)?;
+        }
+
+        if let Some(singleton) = singleton
+            && !spent_coin_ids.contains(&singleton.coin.coin_id())
+            && singleton.info.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
+        {
+            self.metadata_singletons
+                .insert(singleton.info.launcher_id, singleton);
+
+            let info = MetadataSingletonAssetInfo::new(
+                singleton.info.metadata,
+                singleton.info.metadata_updater_puzzle_hash,
+            );
+            asset_info.insert_metadata_singleton(singleton.info.launcher_id, info)?;
         }
 
         // Prepaid royalties are informational, so unparseable settlement solutions are ignored
@@ -380,6 +427,10 @@ impl AddAsset for OfferCoins {
 
         for option in self.options.into_values() {
             spends.add(option);
+        }
+
+        for singleton in self.metadata_singletons.into_values() {
+            spends.add(singleton);
         }
     }
 }

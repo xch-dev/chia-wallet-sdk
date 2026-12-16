@@ -157,6 +157,26 @@ impl RequestedPayments {
         Ok(())
     }
 
+    pub fn add_metadata_singleton(
+        &self,
+        launcher_id: Bytes32,
+        notarized_payment: NotarizedPayment,
+    ) -> Result<()> {
+        for payment in &notarized_payment.payments {
+            if let Some(memos) = &payment.memos {
+                memos.check_context(&self.clvm)?;
+            }
+        }
+        self.inner
+            .lock()
+            .unwrap()
+            .metadata_singletons
+            .entry(launcher_id)
+            .or_default()
+            .push(notarized_payment.into());
+        Ok(())
+    }
+
     pub fn xch(&self) -> Result<Vec<NotarizedPayment>> {
         Ok(self
             .inner
@@ -219,6 +239,30 @@ impl RequestedPayments {
             .collect())
     }
 
+    pub fn metadata_singleton_launcher_ids(&self) -> Result<Vec<Bytes32>> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .metadata_singletons
+            .keys()
+            .copied()
+            .collect())
+    }
+
+    pub fn metadata_singletons(&self, launcher_id: Bytes32) -> Result<Vec<NotarizedPayment>> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .metadata_singletons
+            .get(&launcher_id)
+            .into_iter()
+            .flatten()
+            .map(|np| np.as_program(&self.clvm))
+            .collect())
+    }
+
     pub fn amounts(&self) -> Result<OfferAmounts> {
         Ok(OfferAmounts::from_sdk(self.inner.lock().unwrap().amounts()))
     }
@@ -231,7 +275,7 @@ impl RequestedPayments {
             .unwrap()
             .actions()
             .into_iter()
-            .map(Action::from)
+            .map(|action| Action::with_memo_context(action, &self.clvm))
             .collect())
     }
 
@@ -239,7 +283,7 @@ impl RequestedPayments {
     /// These should be added as required conditions of the maker's spends.
     pub fn assertions(&self, asset_info: AssetInfo) -> Result<Vec<Program>> {
         let requested_payments = self.to_sdk();
-        let asset_info = asset_info.to_sdk();
+        let asset_info = asset_info.to_sdk_in(&self.clvm)?;
         let mut ctx = self.clvm.lock().unwrap();
 
         let mut conditions = Vec::new();
@@ -270,6 +314,14 @@ impl AssetInfo {
         }
     }
 
+    fn to_sdk_in(&self, clvm: &Arc<Mutex<SpendContext>>) -> Result<sdk::AssetInfo> {
+        let info = self.to_sdk();
+        if info.metadata_singletons().next().is_some() {
+            crate::program::check_context(&self.clvm, clvm)?;
+        }
+        Ok(info)
+    }
+
     pub(crate) fn to_sdk(&self) -> sdk::AssetInfo {
         self.inner.lock().unwrap().clone()
     }
@@ -290,6 +342,20 @@ impl AssetInfo {
             .lock()
             .unwrap()
             .insert_option(launcher_id, info)?;
+        Ok(())
+    }
+
+    pub fn insert_metadata_singleton(
+        &self,
+        launcher_id: Bytes32,
+        info: MetadataSingletonAssetInfo,
+    ) -> Result<()> {
+        info.metadata.check_context(&self.clvm)?;
+        let info = info.as_ptr(&self.clvm.lock().unwrap());
+        self.inner
+            .lock()
+            .unwrap()
+            .insert_metadata_singleton(launcher_id, info)?;
         Ok(())
     }
 
@@ -320,6 +386,56 @@ impl AssetInfo {
 
     pub fn option(&self, launcher_id: Bytes32) -> Result<Option<OptionAssetInfo>> {
         Ok(self.inner.lock().unwrap().option(launcher_id).copied())
+    }
+
+    pub fn metadata_singleton_launcher_ids(&self) -> Result<Vec<Bytes32>> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .metadata_singletons()
+            .copied()
+            .collect())
+    }
+
+    pub fn metadata_singleton(
+        &self,
+        launcher_id: Bytes32,
+    ) -> Result<Option<MetadataSingletonAssetInfo>> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .metadata_singleton(launcher_id)
+            .map(|info| info.as_program(&self.clvm)))
+    }
+}
+
+#[derive(Clone)]
+pub struct MetadataSingletonAssetInfo {
+    pub metadata: Program,
+    pub metadata_updater_puzzle_hash: Bytes32,
+}
+
+impl AsProgram for sdk::MetadataSingletonAssetInfo {
+    type AsProgram = MetadataSingletonAssetInfo;
+
+    fn as_program(&self, clvm: &Arc<Mutex<SpendContext>>) -> Self::AsProgram {
+        MetadataSingletonAssetInfo {
+            metadata: self.metadata.as_program(clvm),
+            metadata_updater_puzzle_hash: self.metadata_updater_puzzle_hash,
+        }
+    }
+}
+
+impl AsPtr for MetadataSingletonAssetInfo {
+    type AsPtr = sdk::MetadataSingletonAssetInfo;
+
+    fn as_ptr(&self, allocator: &Allocator) -> Self::AsPtr {
+        sdk::MetadataSingletonAssetInfo::new(
+            self.metadata.as_ptr(allocator),
+            self.metadata_updater_puzzle_hash,
+        )
     }
 }
 
@@ -418,14 +534,14 @@ impl Offer {
         requested_payments: RequestedPayments,
         asset_info: AssetInfo,
     ) -> Result<Self> {
+        let payments = requested_payments.to_sdk();
+        if !payments.metadata_singletons.is_empty() {
+            crate::program::check_context(&requested_payments.clvm, &clvm.0)?;
+        }
+        let info = asset_info.to_sdk_in(&clvm.0)?;
         let mut ctx = clvm.0.lock().unwrap();
 
-        let inner = sdk::Offer::from_input_spend_bundle(
-            &mut ctx,
-            spend_bundle,
-            requested_payments.to_sdk(),
-            asset_info.to_sdk(),
-        )?;
+        let inner = sdk::Offer::from_input_spend_bundle(&mut ctx, spend_bundle, payments, info)?;
 
         Ok(Self {
             inner,
@@ -523,6 +639,18 @@ impl Offer {
         Ok(self.inner.offered_coins().nfts.keys().copied().collect())
     }
 
+    /// The launcher ids of the offered metadata singletons, such as NFT0 NFTs and data layer
+    /// stores.
+    pub fn offered_metadata_singleton_launcher_ids(&self) -> Result<Vec<Bytes32>> {
+        Ok(self
+            .inner
+            .offered_coins()
+            .metadata_singletons
+            .keys()
+            .copied()
+            .collect())
+    }
+
     /// The royalties of the requested NFTs, which are paid by the maker.
     pub fn offered_royalties(&self) -> Result<Vec<RoyaltyInfo>> {
         Ok(self.inner.offered_royalties()?)
@@ -570,6 +698,7 @@ pub struct ArbitrageSide {
     pub amounts: OfferAmounts,
     pub nfts: Vec<Bytes32>,
     pub options: Vec<Bytes32>,
+    pub metadata_singletons: Vec<Bytes32>,
 }
 
 impl ArbitrageSide {
@@ -578,6 +707,7 @@ impl ArbitrageSide {
             amounts: OfferAmounts::from_sdk(side.amounts()),
             nfts: side.nfts,
             options: side.options,
+            metadata_singletons: side.metadata_singletons,
         }
     }
 }

@@ -72,6 +72,12 @@
           "notarized_payment": "NotarizedPayment"
         }
       },
+      "add_metadata_singleton": {
+        "args": {
+          "launcher_id": "Bytes32",
+          "notarized_payment": "NotarizedPayment"
+        }
+      },
       "xch": {
         "return": "Vec<NotarizedPayment>"
       },
@@ -97,6 +103,15 @@
         "return": "Vec<Bytes32>"
       },
       "options": {
+        "args": {
+          "launcher_id": "Bytes32"
+        },
+        "return": "Vec<NotarizedPayment>"
+      },
+      "metadata_singleton_launcher_ids": {
+        "return": "Vec<Bytes32>"
+      },
+      "metadata_singletons": {
         "args": {
           "launcher_id": "Bytes32"
         },
@@ -143,6 +158,12 @@
           "info": "OptionAssetInfo"
         }
       },
+      "insert_metadata_singleton": {
+        "args": {
+          "launcher_id": "Bytes32",
+          "info": "MetadataSingletonAssetInfo"
+        }
+      },
       "cat_asset_ids": {
         "return": "Vec<Bytes32>"
       },
@@ -169,6 +190,15 @@
           "launcher_id": "Bytes32"
         },
         "return": "Option<OptionAssetInfo>"
+      },
+      "metadata_singleton_launcher_ids": {
+        "return": "Vec<Bytes32>"
+      },
+      "metadata_singleton": {
+        "args": {
+          "launcher_id": "Bytes32"
+        },
+        "return": "Option<MetadataSingletonAssetInfo>"
       }
     }
   },
@@ -197,6 +227,14 @@
     "fields": {
       "underlying_coin_id": "Bytes32",
       "underlying_delegated_puzzle_hash": "Bytes32"
+    }
+  },
+  "MetadataSingletonAssetInfo": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "metadata": "Program",
+      "metadata_updater_puzzle_hash": "Bytes32"
     }
   },
   "OfferAmounts": {
@@ -298,6 +336,9 @@
       "offered_nft_launcher_ids": {
         "return": "Vec<Bytes32>"
       },
+      "offered_metadata_singleton_launcher_ids": {
+        "return": "Vec<Bytes32>"
+      },
       "offered_royalties": {
         "return": "Vec<RoyaltyInfo>"
       },
@@ -333,7 +374,8 @@
     "fields": {
       "amounts": "OfferAmounts",
       "nfts": "Vec<Bytes32>",
-      "options": "Vec<Bytes32>"
+      "options": "Vec<Bytes32>",
+      "metadata_singletons": "Vec<Bytes32>"
     }
   },
   "calculate_trade_price_amounts": {

@@ -143,7 +143,7 @@ const CAT_PUZZLE_V1: [u8; 1420] = hex!(
     "
 );
 
-const SETTLEMENT_PAYMENT_V1: [u8; 267] = hex!(
+pub(crate) const SETTLEMENT_PAYMENT_V1: [u8; 267] = hex!(
     "
     ff02ffff01ff02ff0affff04ff02ffff04ff03ff80808080ffff04ffff01ffff
     333effff02ffff03ff05ffff01ff04ffff04ff0cffff04ffff02ff1effff04ff

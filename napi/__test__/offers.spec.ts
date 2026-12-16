@@ -1,12 +1,33 @@
 import test from "ava";
+import { readFileSync } from "node:fs";
 
 import {
+  Action,
+  Id,
   AssetInfo,
   CatAssetInfo,
   Clvm,
+  MetadataSingletonAssetInfo,
   NftAssetInfo,
+  NotarizedPayment,
+  Offer,
   OptionAssetInfo,
+  Payment,
+  RequestedPayments,
+  Signature,
+  SpendBundle,
+  Spends,
+  decodeOffer,
 } from "../index.js";
+
+const testData = (name: string) =>
+  readFileSync(
+    new URL(
+      `../../crates/chia-sdk-driver/src/offers/test_data/${name}.offer`,
+      import.meta.url,
+    ),
+    "utf8",
+  ).trim();
 
 test("round trips asset info", (t) => {
   const clvm = new Clvm();
@@ -50,4 +71,105 @@ test("round trips asset info", (t) => {
   t.is(assetInfo.cat(launcherId), null);
   t.is(assetInfo.nft(assetId), null);
   t.is(assetInfo.option(assetId), null);
+});
+
+test("round trips metadata singleton asset info and payments", (t) => {
+  const clvm = new Clvm();
+  const assetInfo = new AssetInfo(clvm);
+  const requestedPayments = new RequestedPayments(clvm);
+
+  const launcherId = Buffer.alloc(32, 1);
+  const metadata = clvm.pair(clvm.atom(Buffer.alloc(32, 2)), clvm.nil());
+
+  assetInfo.insertMetadataSingleton(
+    launcherId,
+    new MetadataSingletonAssetInfo(metadata, Buffer.alloc(32, 3)),
+  );
+  requestedPayments.addMetadataSingleton(
+    launcherId,
+    new NotarizedPayment(Buffer.alloc(32, 4), [
+      new Payment(Buffer.alloc(32, 5), 1n),
+    ]),
+  );
+
+  const other = new Clvm();
+  const empty = new SpendBundle([], Signature.infinity());
+  const foreign = { message: /different CLVM/ };
+  t.throws(
+    () => Offer.fromInputSpendBundle(other, empty, new RequestedPayments(other), assetInfo),
+    foreign,
+  );
+  t.throws(
+    () => Offer.fromInputSpendBundle(other, empty, requestedPayments, new AssetInfo(other)),
+    foreign,
+  );
+  t.throws(() => new RequestedPayments(other).assertions(assetInfo), foreign);
+
+  t.deepEqual(assetInfo.metadataSingletonLauncherIds(), [launcherId]);
+  t.deepEqual(assetInfo.nftLauncherIds(), []);
+
+  const info = assetInfo.metadataSingleton(launcherId);
+  t.deepEqual(info?.metadata.treeHash(), metadata.treeHash());
+  t.deepEqual(info?.metadataUpdaterPuzzleHash, Buffer.alloc(32, 3));
+  t.is(assetInfo.metadataSingleton(Buffer.alloc(32, 9)), null);
+
+  t.deepEqual(requestedPayments.metadataSingletonLauncherIds(), [launcherId]);
+  const payments = requestedPayments.metadataSingletons(launcherId);
+  t.is(payments.length, 1);
+  t.deepEqual(payments[0].payments[0].puzzleHash, Buffer.alloc(32, 5));
+
+  // The payment can be asserted, since the asset info has the singleton's puzzle
+  t.is(requestedPayments.assertions(assetInfo).length, 1);
+});
+
+test("parses the reference wallet's NFT0 and DataLayer offers", (t) => {
+  const clvm = new Clvm();
+
+  const nft0 = Buffer.from(
+    "7f4ebb4bc798bad38da9fe663447920a5695e9718b1cc80ad41340d3478a583f",
+    "hex",
+  );
+  const nft0ForXch = Offer.fromSpendBundle(
+    clvm,
+    decodeOffer(testData("nft0_for_xch")),
+  );
+  const foreignSpends = new Spends(new Clvm(), Buffer.alloc(32));
+  t.throws(() => foreignSpends.addOfferedCoins(nft0ForXch), { message: /different CLVM/ });
+  const localSpends = new Spends(clvm, Buffer.alloc(32));
+  localSpends.addOfferedCoins(nft0ForXch);
+  t.deepEqual(localSpends.p2PuzzleHashes(), [Buffer.alloc(32), clvm.settlementPayment().treeHash()]);
+  t.deepEqual(localSpends.nonSettlementCoinIds(), []);
+  const other = new Clvm();
+  const requests = new RequestedPayments(other);
+  const memo = other.alloc([nft0]);
+  const payment = new NotarizedPayment(nft0, [new Payment(nft0, 1n, memo)]);
+  requests.addMetadataSingleton(nft0, payment);
+  for (const actions of [
+    requests.actions(),
+    [Action.settle(Id.existing(nft0), payment)],
+    [Action.send(Id.existing(nft0), nft0, 1n, memo)],
+  ]) {
+    t.throws(() => localSpends.apply(actions), { message: /different CLVM/ });
+    t.throws(() => localSpends.applyWithFee(actions, [], 0n), { message: /different CLVM/ });
+  }
+  t.deepEqual(nft0ForXch.offeredMetadataSingletonLauncherIds(), [nft0]);
+  t.deepEqual(nft0ForXch.offeredNftLauncherIds(), []);
+  t.deepEqual(nft0ForXch.arbitrage().requested.metadataSingletons, [nft0]);
+  t.is(nft0ForXch.arbitrage().offered.amounts.xch(), 100n);
+
+  const store = Buffer.from(
+    "7df7c527a4ef48a3fb1cb9913caf7dbabce75a9109cc2ae0dcb7a78f55699f60",
+    "hex",
+  );
+  const dlForDl = Offer.fromSpendBundle(
+    clvm,
+    decodeOffer(testData("dl_for_dl")),
+  );
+  t.deepEqual(dlForDl.offeredMetadataSingletonLauncherIds(), []);
+  t.deepEqual(dlForDl.arbitrage().offered.metadataSingletons, [store]);
+  t.deepEqual(
+    dlForDl.requestedPayments().metadataSingletonLauncherIds(),
+    [store],
+  );
+  t.deepEqual(dlForDl.assetInfo().metadataSingletonLauncherIds(), [store]);
 });

@@ -30,13 +30,13 @@ use crate::{
     Action, AssetFlow, BURN_PUZZLE_HASH, BagAsset, BagCoin, BagFormat, BagPayment, Bulletin,
     BulletinMessage, Cat, CatInfo, CatSpend, ClawbackInfo, ClawbackPath, ClawbackV2,
     ClearSigningAsset, ClearSigningOptions, CustodyInfo, Delta, Deltas, DriverError, DropCoin,
-    FeeAction, HashedPtr, Id, IssuanceKind, Layer, LinkedOffer, Nft, NftInfo, Offer,
-    OfferPreSplitInfo, OptionInfo, P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion,
-    ParsedAsset, ParsedBagPayment, ParsedChild, Puzzle, RevealedP2Puzzle, Reveals, SecureTheBag,
-    SecureTheBagInfo, SingleCatSpend, Spend, SpendContext, SpendKind, Spends, TestP2Puzzle,
-    TestVault, TransactionData, TransferNftById, TransferType, VaultOutput, VaultTransaction,
-    get_extra_delta_message, iter_final_children, parse_delegated_spend, parse_vault_transaction,
-    parse_vault_transaction_with_options,
+    FeeAction, HashedPtr, Id, IssuanceKind, Layer, LinkedOffer, MetadataSingletonInfo, Nft,
+    NftInfo, Offer, OfferPreSplitInfo, OptionInfo, P2ConditionsOrSingleton,
+    P2ConditionsOrSingletonVersion, ParsedAsset, ParsedBagPayment, ParsedChild, Puzzle,
+    RevealedP2Puzzle, Reveals, SecureTheBag, SecureTheBagInfo, SingleCatSpend, Spend, SpendContext,
+    SpendKind, Spends, TestP2Puzzle, TestVault, TransactionData, TransferNftById, TransferType,
+    VaultOutput, VaultTransaction, get_extra_delta_message, iter_final_children,
+    parse_delegated_spend, parse_vault_transaction, parse_vault_transaction_with_options,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4989,6 +4989,22 @@ fn parse_asserted_settlement_payments(
     ]))?;
     let payment_hash = tree_hash_notarized_payment(ctx, &notarized_payment);
 
+    parse_revealed_payments(
+        ctx,
+        vault,
+        settlement_puzzles,
+        settlement_solution,
+        Some(payment_hash),
+    )
+}
+
+fn parse_revealed_payments(
+    ctx: &mut SpendContext,
+    vault: &TestVault,
+    settlement_puzzles: &[NodePtr],
+    settlement_solution: NodePtr,
+    asserted_hash: Option<TreeHash>,
+) -> Result<Result<VaultTransaction, DriverError>> {
     let mut coin_spends = Vec::new();
     let mut conditions = Conditions::new();
 
@@ -5002,8 +5018,10 @@ fn parse_asserted_settlement_payments(
             ctx.serialize(&settlement_solution)?,
         ));
 
-        conditions = conditions
-            .assert_puzzle_announcement(announcement_id(settlement_puzzle_hash, payment_hash));
+        if let Some(hash) = asserted_hash {
+            conditions = conditions
+                .assert_puzzle_announcement(announcement_id(settlement_puzzle_hash, hash));
+        }
     }
 
     let delegated_spend = ctx.delegated_spend(conditions.create_coin(
@@ -5629,6 +5647,94 @@ fn test_clear_signing_asserted_nft_payment_with_two_owners() -> Result<()> {
     assert_eq!(tx.asserted_payments.len(), 1);
     assert_eq!(tx.received_payments.len(), 1);
 
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_asserted_metadata_singleton_payment() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+
+    let settlement = ctx.alloc_mod::<SettlementPayment>()?;
+    let info = MetadataSingletonInfo::new(
+        Bytes32::new([1; 32]),
+        HashedPtr::NIL,
+        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        SETTLEMENT_PAYMENT_HASH.into(),
+    );
+    let puzzle = info.into_layers(settlement).construct_puzzle(&mut ctx)?;
+
+    // Metadata singletons (such as NFT0s and DataLayer stores) can't be represented as a clear
+    // signing asset, so an asserted payment of one can't be reported, and isn't silently left out
+    assert!(matches!(
+        parse_asserted_settlement_payment(&mut ctx, &alice, puzzle)?,
+        Err(DriverError::UnsupportedAssertedMetadataSingletonPayment)
+    ));
+
+    // The settlement announcement commits to the entire payment, including
+    // fields beyond the memos that are ignored by the typed payment decoder.
+    let raw = ctx.alloc(&clvm_list!(
+        Bytes32::new([9; 32]),
+        clvm_list!(alice.p2_puzzle_hash, 1, (), 42)
+    ))?;
+    let solution = ctx.alloc(&clvm_list!(raw))?;
+    let hash = ctx.tree_hash(raw);
+    assert!(matches!(
+        parse_revealed_payments(&mut ctx, &alice, &[puzzle], solution, Some(hash))?,
+        Err(DriverError::UnsupportedAssertedMetadataSingletonPayment)
+    ));
+    let unasserted = parse_revealed_payments(&mut ctx, &alice, &[puzzle], solution, None)??;
+    assert!(unasserted.asserted_payments.is_empty());
+
+    Ok(())
+}
+
+#[rstest]
+fn test_clear_signing_spent_metadata_singleton_payment(
+    #[values(false, true)] asserted: bool,
+) -> Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = TestVault::mint(&mut sim, ctx, 0)?;
+    let minter = sim.bls(1);
+    let (launch, eve) = crate::Launcher::new(minter.coin.coin_id(), 1)
+        .create_eve_metadata_singleton(
+            ctx,
+            HashedPtr::NIL,
+            NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+            SETTLEMENT_PAYMENT_HASH.into(),
+        )?;
+    crate::StandardLayer::new(minter.pk).spend(ctx, minter.coin, launch)?;
+    sim.spend_coins(ctx.take(), &[minter.sk])?;
+
+    let payment = NotarizedPayment::new(
+        Bytes32::new([9; 32]),
+        vec![Payment::new(alice.p2_puzzle_hash, 1, Memos::None)],
+    );
+    let hash = tree_hash_notarized_payment(ctx, &payment);
+    let child = eve.unlock_settlement(ctx, vec![payment])?;
+    assert_eq!(child.info.p2_puzzle_hash, alice.p2_puzzle_hash);
+    let spends = ctx.take();
+    let reveals = Reveals::from_coin_spends(ctx, &spends)?;
+    sim.spend_coins(spends, &[])?;
+    let mut conditions =
+        Conditions::new().create_coin(alice.info.custody_hash.into(), 1, Memos::None);
+    if asserted {
+        conditions =
+            conditions.assert_puzzle_announcement(announcement_id(eve.coin.puzzle_hash, hash));
+    }
+    let delegated = ctx.delegated_spend(conditions)?;
+    let tx = parse_vault_transaction(reveals, ctx, alice.info.launcher_id, delegated);
+    if asserted {
+        assert!(matches!(
+            tx,
+            Err(DriverError::UnsupportedAssertedMetadataSingletonPayment)
+        ));
+    } else {
+        assert!(tx?.asserted_payments.is_empty());
+    }
     Ok(())
 }
 

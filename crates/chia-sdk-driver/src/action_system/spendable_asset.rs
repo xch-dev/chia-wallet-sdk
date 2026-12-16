@@ -1,6 +1,6 @@
 use chia_protocol::{Bytes32, Coin};
 
-use crate::{Cat, Did, Nft, OptionContract};
+use crate::{Cat, Did, MetadataSingleton, Nft, OptionContract};
 
 /// A coin that needs to be spent by the caller, as returned by [`Spends::unspent`](crate::Spends::unspent).
 #[derive(Debug, Clone, Copy)]
@@ -17,6 +17,8 @@ pub enum SpendableAsset {
     Nft(Nft),
     /// An option contract singleton.
     Option(OptionContract),
+    /// A metadata singleton, such as an NFT0 NFT or data layer store.
+    MetadataSingleton(MetadataSingleton),
 }
 
 impl SpendableAsset {
@@ -33,6 +35,7 @@ impl SpendableAsset {
             Self::Did(did) => did.info.p2_puzzle_hash,
             Self::Nft(nft) => nft.info.p2_puzzle_hash,
             Self::Option(option) => option.info.p2_puzzle_hash,
+            Self::MetadataSingleton(singleton) => singleton.info.p2_puzzle_hash,
         }
     }
 
@@ -44,6 +47,7 @@ impl SpendableAsset {
             Self::Did(did) => did.coin,
             Self::Nft(nft) => nft.coin,
             Self::Option(option) => option.coin,
+            Self::MetadataSingleton(singleton) => singleton.coin,
         }
     }
 }

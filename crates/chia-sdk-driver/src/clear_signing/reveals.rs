@@ -5,8 +5,9 @@ use std::{
 
 use chia_protocol::{Bytes32, Coin, CoinSpend};
 use chia_puzzle_types::singleton::SingletonArgs;
-use clvm_traits::ToClvm;
-use clvm_utils::{ToTreeHash, TreeHash};
+use chia_sdk_types::announcement_id;
+use clvm_traits::{FromClvm, ToClvm};
+use clvm_utils::{ToTreeHash, TreeHash, tree_hash};
 use clvmr::{Allocator, NodePtr};
 use indexmap::{IndexMap, IndexSet};
 
@@ -14,8 +15,8 @@ use indexmap::{IndexMap, IndexSet};
 use crate::PartialOfferInfo;
 use crate::{
     AssetInfo, BagAsset, ClawbackV2, DriverError, P2ConditionsOrSingleton,
-    P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, SecureTheBag, Spend, VAULT_AMOUNT,
-    VaultVersion,
+    P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, SecureTheBag, SettlementReveal,
+    Spend, VAULT_AMOUNT, VaultVersion,
 };
 
 /// The current custody hash and coin of the vault being signed for, which are revealed with
@@ -126,6 +127,7 @@ pub struct Reveals {
     p2_puzzles: HashMap<TreeHash, RevealedP2Puzzle>,
     bags: HashMap<(Bytes32, BagAsset), Arc<SecureTheBag>>,
     requested_payments: RequestedPayments,
+    pub(super) metadata_singleton_announcements: IndexSet<Bytes32>,
     asset_info: AssetInfo,
     nft_owners: HashMap<Bytes32, IndexSet<Option<Bytes32>>>,
     vault_nonces: BTreeSet<usize>,
@@ -144,6 +146,7 @@ impl Default for Reveals {
             p2_puzzles: HashMap::new(),
             bags: HashMap::new(),
             requested_payments: RequestedPayments::default(),
+            metadata_singleton_announcements: IndexSet::new(),
             asset_info: AssetInfo::default(),
             nft_owners: HashMap::new(),
             vault_nonces,
@@ -183,7 +186,7 @@ impl Reveals {
     /// This also records requested payments (i.e., coin spends with a parent coin id of 32 zeros), which are
     /// used to determine what would be paid to us if the announcement from the settlement puzzle were to be
     /// asserted. Note that requested payments are ignored if they aren't asserted. These must be settlement
-    /// payments of XCH, a CAT, an NFT, or an option contract, or [`DriverError::UnsupportedRequestedAsset`] is
+    /// payments of XCH, a CAT, an NFT, an option contract, or a metadata singleton, or [`DriverError::UnsupportedRequestedAsset`] is
     /// returned.
     pub fn reveal_coin_spend(
         &mut self,
@@ -228,18 +231,43 @@ impl Reveals {
         outer_puzzle: Puzzle,
         inner_settlement_solution: NodePtr,
     ) -> Result<(), DriverError> {
-        if let Some((launcher_id, current_owner)) = self.requested_payments.parse_settlement(
+        match self.requested_payments.parse_settlement(
             allocator,
             &mut self.asset_info,
             outer_puzzle,
             inner_settlement_solution,
         )? {
-            self.nft_owners
-                .entry(launcher_id)
-                .or_default()
-                .insert(current_owner);
+            SettlementReveal::Nft(launcher_id, current_owner) => {
+                self.nft_owners
+                    .entry(launcher_id)
+                    .or_default()
+                    .insert(current_owner);
+            }
+            SettlementReveal::MetadataSingleton => {
+                self.record_metadata_singleton_announcements(
+                    allocator,
+                    outer_puzzle.curried_puzzle_hash().into(),
+                    inner_settlement_solution,
+                )?;
+            }
+            SettlementReveal::Other => {}
         }
 
+        Ok(())
+    }
+
+    // Settlement commits to the entire notarized payment, including trailing
+    // arguments that aren't preserved by the typed payment decoder.
+    pub(super) fn record_metadata_singleton_announcements(
+        &mut self,
+        allocator: &Allocator,
+        puzzle_hash: Bytes32,
+        solution: NodePtr,
+    ) -> Result<(), DriverError> {
+        for raw in Vec::<NodePtr>::from_clvm(allocator, solution)? {
+            self.metadata_singleton_announcements
+                .insert(announcement_id(puzzle_hash, tree_hash(allocator, raw)));
+        }
         Ok(())
     }
 

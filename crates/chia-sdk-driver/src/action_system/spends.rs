@@ -11,9 +11,9 @@ use indexmap::IndexMap;
 
 use crate::{
     Action, Asset, Cat, CatSpend, ConditionsSpend, Delta, Deltas, Did, DriverError, FungibleSpend,
-    FungibleSpends, Id, Layer, Nft, OptionContract, Relation, SettlementLayer, SingletonSpends,
-    Spend, SpendAction, SpendContext, SpendKind, SpendWithConditions, SpendableAsset,
-    StandardLayer,
+    FungibleSpends, Id, Layer, MetadataSingleton, Nft, OptionContract, Relation, SettlementLayer,
+    SingletonSpends, Spend, SpendAction, SpendContext, SpendKind, SpendWithConditions,
+    SpendableAsset, StandardLayer,
 };
 
 /// The coins being spent in a transaction, and what each of them will output.
@@ -35,6 +35,9 @@ pub struct Spends<S = Unfinished> {
     pub nfts: IndexMap<Id, SingletonSpends<Nft>>,
     /// The spends of each option contract, keyed by launcher id or by the action that minted it.
     pub options: IndexMap<Id, SingletonSpends<OptionContract>>,
+    /// The spends of each metadata singleton (such as an NFT0 NFT or data layer store), keyed by
+    /// launcher id.
+    pub metadata_singletons: IndexMap<Id, SingletonSpends<MetadataSingleton>>,
     /// The p2 puzzle hash of coins that are created and spent within the transaction, for example
     /// to emit conditions when no other spend can. The caller must be able to spend it.
     pub intermediate_puzzle_hash: Bytes32,
@@ -107,6 +110,8 @@ pub struct Outputs {
     pub nfts: IndexMap<Id, Nft>,
     /// The final coin of each option contract that wasn't exercised.
     pub options: IndexMap<Id, OptionContract>,
+    /// The final coin of each metadata singleton.
+    pub metadata_singletons: IndexMap<Id, MetadataSingleton>,
     /// The total fee paid by [`Action::fee`](crate::Action::fee).
     pub fee: u64,
     /// The part of the fee that is asserted with a `RESERVE_FEE` condition.
@@ -140,6 +145,7 @@ impl Spends<Unfinished> {
             dids: IndexMap::new(),
             nfts: IndexMap::new(),
             options: IndexMap::new(),
+            metadata_singletons: IndexMap::new(),
             intermediate_puzzle_hash,
             change_puzzle_hash,
             outputs: Outputs::default(),
@@ -265,6 +271,24 @@ impl Spends<Unfinished> {
             }
         }
 
+        for (&id, singleton) in &mut self.metadata_singletons {
+            if let Some(change) =
+                singleton.finalize(ctx, self.intermediate_puzzle_hash, self.change_puzzle_hash)?
+            {
+                self.outputs.metadata_singletons.insert(id, change);
+            }
+
+            // Settlement can also pay even amounts in XCH. Singleton deltas don't
+            // contribute to XCH change, so any shortfall would become a fee.
+            for item in &singleton.lineage {
+                if let SpendKind::Settlement(spend) = &item.kind
+                    && spend.payment_amount() != u128::from(item.asset.coin.amount)
+                {
+                    return Err(DriverError::SingletonAmountMismatch);
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -289,6 +313,12 @@ impl Spends<Unfinished> {
 
         for option in self.options.values() {
             for item in &option.lineage {
+                payment_assertions.extend_from_slice(&item.payment_assertions);
+            }
+        }
+
+        for singleton in self.metadata_singletons.values() {
+            for item in &singleton.lineage {
                 payment_assertions.extend_from_slice(&item.payment_assertions);
             }
         }
@@ -353,6 +383,23 @@ impl Spends<Unfinished> {
                     })
                     .last()
             }))
+            .chain(
+                self.metadata_singletons
+                    .values_mut()
+                    .filter_map(|singleton| {
+                        singleton
+                            .lineage
+                            .iter_mut()
+                            .filter_map(|item| {
+                                if let SpendKind::Conditions(spend) = &mut item.kind {
+                                    Some((item.asset.coin, spend))
+                                } else {
+                                    None
+                                }
+                            })
+                            .last()
+                    }),
+            )
     }
 
     /// Attaches the transaction-wide conditions (required and optional conditions, settlement
@@ -465,6 +512,18 @@ impl Spends<Unfinished> {
             }
         }
 
+        for singleton in self.metadata_singletons.values_mut() {
+            if let Some(mut item) =
+                singleton.intermediate_fungible_xch_spend(ctx, intermediate_puzzle_hash)?
+            {
+                let emitted = try_add_conditions(&mut item.kind, &mut conditions);
+                self.xch.items.push(item);
+                if emitted {
+                    return Ok(());
+                }
+            }
+        }
+
         Err(DriverError::CannotEmitConditions)
     }
 
@@ -567,6 +626,12 @@ impl Spends<Unfinished> {
             }
         }
 
+        for (_, singleton) in &self.metadata_singletons {
+            for item in &singleton.lineage {
+                p2_puzzle_hashes.push(item.asset.p2_puzzle_hash());
+            }
+        }
+
         p2_puzzle_hashes
     }
 
@@ -612,6 +677,14 @@ impl Spends<Unfinished> {
             }
         }
 
+        for (_, singleton) in &self.metadata_singletons {
+            for item in &singleton.lineage {
+                if item.kind.is_conditions() {
+                    coin_ids.push(item.asset.coin_id());
+                }
+            }
+        }
+
         coin_ids
     }
 
@@ -644,6 +717,7 @@ impl Spends<Unfinished> {
             dids: self.dids,
             nfts: self.nfts,
             options: self.options,
+            metadata_singletons: self.metadata_singletons,
             intermediate_puzzle_hash: self.intermediate_puzzle_hash,
             change_puzzle_hash: self.change_puzzle_hash,
             outputs: self.outputs,
@@ -740,6 +814,15 @@ impl Spends<Finished> {
             }
         }
 
+        for singleton in self.metadata_singletons.values() {
+            for item in &singleton.lineage {
+                result.push((
+                    SpendableAsset::MetadataSingleton(item.asset),
+                    item.kind.clone(),
+                ));
+            }
+        }
+
         result
     }
 
@@ -802,7 +885,31 @@ impl Spends<Finished> {
             }
         }
 
-        Ok(self.outputs)
+        let mut outputs = self.outputs;
+        for (id, singleton) in self.metadata_singletons {
+            let mut lineage = singleton.lineage.into_iter().peekable();
+            while let Some(item) = lineage.next() {
+                let spend = coin_spends
+                    .remove(&item.asset.coin_id())
+                    .ok_or(DriverError::MissingSpend)?;
+                let child = item
+                    .asset
+                    .spend(ctx, spend)?
+                    .ok_or(DriverError::MissingChild)?;
+
+                // Transaction-wide conditions can update metadata after preparation.
+                // The actual child must fund the next spend, or be the reported output.
+                if let Some(next) = lineage.peek() {
+                    if child.coin != next.asset.coin {
+                        return Err(DriverError::WrongPuzzleHash);
+                    }
+                } else {
+                    outputs.metadata_singletons.insert(id, child);
+                }
+            }
+        }
+
+        Ok(outputs)
     }
 }
 
@@ -861,6 +968,15 @@ impl AddAsset for Nft {
 impl AddAsset for OptionContract {
     fn add(self, spends: &mut Spends) {
         spends.options.insert(
+            Id::Existing(self.info.launcher_id),
+            SingletonSpends::new(self, false),
+        );
+    }
+}
+
+impl AddAsset for MetadataSingleton {
+    fn add(self, spends: &mut Spends) {
+        spends.metadata_singletons.insert(
             Id::Existing(self.info.launcher_id),
             SingletonSpends::new(self, false),
         );

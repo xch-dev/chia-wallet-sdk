@@ -9,10 +9,17 @@ use clvmr::{Allocator, NodePtr};
 use indexmap::IndexMap;
 
 use crate::{
-    Action, AssetInfo, CatAssetInfo, CatInfo, DriverError, Id, Layer, NftAssetInfo, NftInfo,
-    OfferAmounts, OptionAssetInfo, OptionInfo, Puzzle, SettlementLayer, SingletonInfo,
-    SpendContext,
+    Action, AssetInfo, CatAssetInfo, CatInfo, DriverError, Id, Layer, MetadataSingletonAssetInfo,
+    MetadataSingletonInfo, NftAssetInfo, NftInfo, OfferAmounts, OptionAssetInfo, OptionInfo,
+    Puzzle, SettlementLayer, SingletonInfo, SpendContext,
 };
+
+/// Extra settlement information needed to recognize assertions during clear signing.
+pub(crate) enum SettlementReveal {
+    Nft(Bytes32, Option<Bytes32>),
+    MetadataSingleton,
+    Other,
+}
 
 /// The payments that the maker of an offer requests in return.
 ///
@@ -30,6 +37,9 @@ pub struct RequestedPayments {
     pub nfts: IndexMap<Bytes32, Vec<NotarizedPayment>>,
     /// The requested option contract payments, keyed by launcher id.
     pub options: IndexMap<Bytes32, Vec<NotarizedPayment>>,
+    /// The requested metadata singleton payments (such as for NFT0 NFTs and data layer stores),
+    /// keyed by launcher id.
+    pub metadata_singletons: IndexMap<Bytes32, Vec<NotarizedPayment>>,
 }
 
 impl RequestedPayments {
@@ -80,8 +90,7 @@ impl RequestedPayments {
     /// The `ASSERT_PUZZLE_ANNOUNCEMENT` conditions that the maker's spends must output, so that the
     /// offer can only be taken if the requested payments are made.
     ///
-    /// Returns [`DriverError::MissingAssetInfo`] if a requested CAT, NFT, or option contract has no
-    /// asset info, since the puzzle hash of its settlement coin can't be calculated.
+    /// Returns [`DriverError::MissingAssetInfo`] if a requested CAT or singleton has no asset info, since the puzzle hash of its settlement coin can't be calculated.
     pub fn assertions(
         &self,
         ctx: &mut SpendContext,
@@ -154,6 +163,21 @@ impl RequestedPayments {
             }
         }
 
+        for (&launcher_id, notarized_payments) in &self.metadata_singletons {
+            let info = asset_info
+                .metadata_singleton(launcher_id)
+                .ok_or(DriverError::MissingAssetInfo)?;
+
+            let puzzle_hash = info.settlement_info(launcher_id).puzzle_hash().into();
+
+            for notarized_payment in notarized_payments {
+                assertions.push(payment_assertion(
+                    puzzle_hash,
+                    tree_hash_notarized_payment(ctx, notarized_payment),
+                ));
+            }
+        }
+
         Ok(assertions)
     }
 
@@ -193,6 +217,15 @@ impl RequestedPayments {
             }
         }
 
+        for (&launcher_id, notarized_payments) in &self.metadata_singletons {
+            for notarized_payment in notarized_payments {
+                actions.push(Action::settle(
+                    Id::Existing(launcher_id),
+                    notarized_payment.clone(),
+                ));
+            }
+        }
+
         actions
     }
 
@@ -216,13 +249,20 @@ impl RequestedPayments {
                 .or_default()
                 .extend(payments);
         }
+
+        for (launcher_id, payments) in other.metadata_singletons {
+            self.metadata_singletons
+                .entry(launcher_id)
+                .or_default()
+                .extend(payments);
+        }
     }
 
     /// Parses the notarized payments of a settlement coin spend from an offer, and adds them.
     ///
-    /// The asset info of requested CATs, NFTs, and option contracts is added to the [`AssetInfo`].
-    /// Returns [`DriverError::UnsupportedRequestedAsset`] if the puzzle isn't the settlement
-    /// payments puzzle, or a CAT, NFT, or option contract with it as the p2 puzzle.
+    /// The asset info of requested CATs and singletons is added to the [`AssetInfo`]. Returns
+    /// [`DriverError::UnsupportedRequestedAsset`] if the puzzle isn't the settlement payments
+    /// puzzle, or a CAT, NFT, option contract, or metadata singleton with it as the p2 puzzle.
     pub fn parse(
         &mut self,
         allocator: &Allocator,
@@ -234,16 +274,15 @@ impl RequestedPayments {
         Ok(())
     }
 
-    /// The same as [`RequestedPayments::parse`], but if the settlement coin is an NFT, also
-    /// returns its launcher id and current owner, which its puzzle hash commits to.
+    /// Parses requested payments and identifies settlements needing extra clear-signing data.
     pub(crate) fn parse_settlement(
         &mut self,
         allocator: &Allocator,
         asset_info: &mut AssetInfo,
         puzzle: Puzzle,
         solution: NodePtr,
-    ) -> Result<Option<(Bytes32, Option<Bytes32>)>, DriverError> {
-        let mut nft_owner = None;
+    ) -> Result<SettlementReveal, DriverError> {
+        let mut reveal = SettlementReveal::Other;
 
         let notarized_payments =
             SettlementPaymentsSolution::from_clvm(allocator, solution)?.notarized_payments;
@@ -276,7 +315,7 @@ impl RequestedPayments {
             );
             asset_info.insert_nft(nft.launcher_id, info)?;
 
-            nft_owner = Some((nft.launcher_id, nft.current_owner));
+            reveal = SettlementReveal::Nft(nft.launcher_id, nft.current_owner);
         } else if let Some((option, _)) = OptionInfo::parse(allocator, puzzle)?
             && option.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
         {
@@ -290,11 +329,25 @@ impl RequestedPayments {
                 option.underlying_delegated_puzzle_hash,
             );
             asset_info.insert_option(option.launcher_id, info)?;
+        } else if let Some((singleton, _)) = MetadataSingletonInfo::parse(allocator, puzzle)?
+            && singleton.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
+        {
+            self.metadata_singletons
+                .entry(singleton.launcher_id)
+                .or_default()
+                .extend(notarized_payments);
+
+            let info = MetadataSingletonAssetInfo::new(
+                singleton.metadata,
+                singleton.metadata_updater_puzzle_hash,
+            );
+            asset_info.insert_metadata_singleton(singleton.launcher_id, info)?;
+            reveal = SettlementReveal::MetadataSingleton;
         } else {
             return Err(DriverError::UnsupportedRequestedAsset);
         }
 
-        Ok(nft_owner)
+        Ok(reveal)
     }
 }
 
