@@ -86,6 +86,9 @@ impl Spends {
 
     /// Adds the settlement coins offered by the maker, for the taker of an offer.
     pub fn add_offered_coins(&self, offer: Offer) -> Result<()> {
+        if !offer.inner.offered_coins().metadata_singletons.is_empty() {
+            crate::program::check_context(&offer.clvm, &self.clvm)?;
+        }
         self.spends
             .lock()
             .unwrap()

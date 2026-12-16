@@ -2628,8 +2628,8 @@ export declare class MerkleProof {
 export declare class MetadataSingleton {
   clone(): MetadataSingleton
   childProof(): Proof
-  child(p2PuzzleHash: Uint8Array, metadata: Program): MetadataSingleton
-  childWith(info: MetadataSingletonInfo): MetadataSingleton
+  child(p2PuzzleHash: Uint8Array, metadata: Program, amount?: bigint | undefined | null): MetadataSingleton
+  childWith(info: MetadataSingletonInfo, amount?: bigint | undefined | null): MetadataSingleton
   constructor(coin: Coin, proof: Proof, info: MetadataSingletonInfo)
   get coin(): Coin
   set coin(value: Coin)

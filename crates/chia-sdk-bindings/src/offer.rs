@@ -283,7 +283,7 @@ impl RequestedPayments {
     /// These should be added as required conditions of the maker's spends.
     pub fn assertions(&self, asset_info: AssetInfo) -> Result<Vec<Program>> {
         let requested_payments = self.to_sdk();
-        let asset_info = asset_info.to_sdk();
+        let asset_info = asset_info.to_sdk_in(&self.clvm)?;
         let mut ctx = self.clvm.lock().unwrap();
 
         let mut conditions = Vec::new();
@@ -312,6 +312,14 @@ impl AssetInfo {
             inner: Arc::new(Mutex::new(asset_info)),
             clvm: clvm.clone(),
         }
+    }
+
+    fn to_sdk_in(&self, clvm: &Arc<Mutex<SpendContext>>) -> Result<sdk::AssetInfo> {
+        let info = self.to_sdk();
+        if info.metadata_singletons().next().is_some() {
+            crate::program::check_context(&self.clvm, clvm)?;
+        }
+        Ok(info)
     }
 
     pub(crate) fn to_sdk(&self) -> sdk::AssetInfo {
@@ -526,14 +534,14 @@ impl Offer {
         requested_payments: RequestedPayments,
         asset_info: AssetInfo,
     ) -> Result<Self> {
+        let payments = requested_payments.to_sdk();
+        if !payments.metadata_singletons.is_empty() {
+            crate::program::check_context(&requested_payments.clvm, &clvm.0)?;
+        }
+        let info = asset_info.to_sdk_in(&clvm.0)?;
         let mut ctx = clvm.0.lock().unwrap();
 
-        let inner = sdk::Offer::from_input_spend_bundle(
-            &mut ctx,
-            spend_bundle,
-            requested_payments.to_sdk(),
-            asset_info.to_sdk(),
-        )?;
+        let inner = sdk::Offer::from_input_spend_bundle(&mut ctx, spend_bundle, payments, info)?;
 
         Ok(Self {
             inner,

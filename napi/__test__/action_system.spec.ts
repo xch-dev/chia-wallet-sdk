@@ -573,6 +573,14 @@ test("create, parse, and send a metadata singleton", (t) => {
     created.metadataSingleton.childWith(parsed.info).coin.coinId(),
     child.coin.coinId(),
   );
+  const larger = parsed.clone();
+  larger.coin = new Coin(parsed.coin.parentCoinInfo, parsed.coin.puzzleHash, 3n);
+  const expected = new Coin(larger.coin.coinId(), parsed.info.puzzleHash(), 1n);
+  t.deepEqual(larger.childWith(parsed.info, 1n).coin.coinId(), expected.coinId());
+  t.deepEqual(
+    larger.child(alice.puzzleHash, parsed.info.metadata, 1n).coin.coinId(),
+    expected.coinId(),
+  );
   t.deepEqual(parsed.info.metadata.treeHash(), clvm.alloc([root]).treeHash());
   t.deepEqual(parsed.info.metadataUpdaterPuzzleHash, updaterHash);
 

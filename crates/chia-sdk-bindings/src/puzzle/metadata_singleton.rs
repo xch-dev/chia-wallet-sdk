@@ -26,21 +26,30 @@ impl MetadataSingleton {
         Ok(self.as_ptr(&ctx).child_lineage_proof().into())
     }
 
-    pub fn child(&self, p2_puzzle_hash: Bytes32, metadata: Program) -> Result<Self> {
+    pub fn child(
+        &self,
+        p2_puzzle_hash: Bytes32,
+        metadata: Program,
+        amount: Option<u64>,
+    ) -> Result<Self> {
         metadata.check_context(&self.info.metadata.0)?;
         let ctx = metadata.0.lock().unwrap();
         Ok(self
             .as_ptr(&ctx)
-            .child(p2_puzzle_hash, metadata.as_ptr(&ctx), self.coin.amount)
+            .child(
+                p2_puzzle_hash,
+                metadata.as_ptr(&ctx),
+                amount.unwrap_or(self.coin.amount),
+            )
             .as_program(&metadata.0))
     }
 
-    pub fn child_with(&self, info: MetadataSingletonInfo) -> Result<Self> {
+    pub fn child_with(&self, info: MetadataSingletonInfo, amount: Option<u64>) -> Result<Self> {
         info.metadata.check_context(&self.info.metadata.0)?;
         let ctx = self.info.metadata.0.lock().unwrap();
         Ok(self
             .as_ptr(&ctx)
-            .child_with(info.as_ptr(&ctx), self.coin.amount)
+            .child_with(info.as_ptr(&ctx), amount.unwrap_or(self.coin.amount))
             .as_program(&self.info.metadata.0))
     }
 }

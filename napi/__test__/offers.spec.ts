@@ -12,6 +12,9 @@ import {
   OptionAssetInfo,
   Payment,
   RequestedPayments,
+  Signature,
+  SpendBundle,
+  Spends,
   decodeOffer,
 } from "../index.js";
 
@@ -87,6 +90,19 @@ test("round trips metadata singleton asset info and payments", (t) => {
     ]),
   );
 
+  const other = new Clvm();
+  const empty = new SpendBundle([], Signature.infinity());
+  const foreign = { message: /different CLVM/ };
+  t.throws(
+    () => Offer.fromInputSpendBundle(other, empty, new RequestedPayments(other), assetInfo),
+    foreign,
+  );
+  t.throws(
+    () => Offer.fromInputSpendBundle(other, empty, requestedPayments, new AssetInfo(other)),
+    foreign,
+  );
+  t.throws(() => new RequestedPayments(other).assertions(assetInfo), foreign);
+
   t.deepEqual(assetInfo.metadataSingletonLauncherIds(), [launcherId]);
   t.deepEqual(assetInfo.nftLauncherIds(), []);
 
@@ -115,6 +131,8 @@ test("parses the reference wallet's NFT0 and DataLayer offers", (t) => {
     clvm,
     decodeOffer(testData("nft0_for_xch")),
   );
+  const foreignSpends = new Spends(new Clvm(), Buffer.alloc(32));
+  t.throws(() => foreignSpends.addOfferedCoins(nft0ForXch), { message: /different CLVM/ });
   t.deepEqual(nft0ForXch.offeredMetadataSingletonLauncherIds(), [nft0]);
   t.deepEqual(nft0ForXch.offeredNftLauncherIds(), []);
   t.deepEqual(nft0ForXch.arbitrage().requested.metadataSingletons, [nft0]);

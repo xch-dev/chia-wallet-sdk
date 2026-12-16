@@ -318,13 +318,15 @@
       "child": {
         "args": {
           "p2_puzzle_hash": "Bytes32",
-          "metadata": "Program"
+          "metadata": "Program",
+          "amount": "Option<u64>"
         },
         "return": "MetadataSingleton"
       },
       "child_with": {
         "args": {
-          "info": "MetadataSingletonInfo"
+          "info": "MetadataSingletonInfo",
+          "amount": "Option<u64>"
         },
         "return": "MetadataSingleton"
       }
