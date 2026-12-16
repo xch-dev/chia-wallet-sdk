@@ -1096,38 +1096,47 @@ fn test_metadata_singleton_settlement_amounts() -> Result<()> {
         3,
     )?;
     let id = Id::Existing(singleton.info.launcher_id);
-    let settle = |ctx: &mut SpendContext, amounts: &[u64]| {
+    let settle = |ctx: &mut SpendContext, groups: &[&[u64]]| {
         let mut spends = Spends::new(alice.puzzle_hash);
         spends.add(singleton);
         spends.add(alice.coin);
-        let payments = amounts
+        let actions = groups
             .iter()
-            .map(|&amount| Payment::new(alice.puzzle_hash, amount, Memos::None))
-            .collect();
-        let deltas = spends.apply(
-            ctx,
-            &[Action::settle(
-                id,
-                NotarizedPayment::new(Bytes32::default(), payments),
-            )],
-        )?;
+            .zip(0_u8..)
+            .map(|(amounts, nonce)| {
+                let payments = amounts
+                    .iter()
+                    .map(|&amount| Payment::new(alice.puzzle_hash, amount, Memos::None))
+                    .collect();
+                Action::settle(
+                    id,
+                    NotarizedPayment::new(Bytes32::new([nonce; 32]), payments),
+                )
+            })
+            .collect::<Vec<_>>();
+        let deltas = spends.apply(ctx, &actions)?;
         Ok::<_, DriverError>((spends, deltas))
+    };
+    let prepare = |ctx: &mut SpendContext, groups: &[&[u64]]| {
+        let (spends, deltas) = settle(ctx, groups)?;
+        spends.prepare(ctx, &deltas, Relation::None)
     };
     for amounts in [&[1][..], &[5], &[1, 1, 1], &[2]] {
         assert!(
             matches!(
-                settle(ctx, amounts).and_then(|(spends, deltas)| spends.prepare(
-                    ctx,
-                    &deltas,
-                    Relation::None
-                )),
+                prepare(ctx, &[amounts]),
                 Err(DriverError::SingletonAmountMismatch)
             ),
             "{amounts:?}"
         );
     }
-
-    let (spends, deltas) = settle(ctx, &[1, 2])?;
+    assert!(settle(ctx, &[&[3, 0]]).is_err());
+    assert!(settle(ctx, &[&[1, 2, 2]]).is_err());
+    assert!(settle(ctx, &[&[2], &[2, 1]]).is_err());
+    assert!(settle(ctx, &[&[1], &[1]]).is_err());
+    let _ = prepare(ctx, &[&[2], &[1]])?;
+    let _ = prepare(ctx, &[&[1, 2]])?;
+    let (spends, deltas) = settle(ctx, &[&[1], &[2]])?;
     let outputs = spends.finish_with_keys(ctx, &deltas, Relation::None, &keys(&alice))?;
     sim.spend_coins(ctx.take(), &[alice.sk])?;
     let child = outputs.metadata_singletons[&id];
