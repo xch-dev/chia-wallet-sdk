@@ -595,9 +595,29 @@ test("create, parse, and send a metadata singleton", (t) => {
   const spends = new Spends(clvm, alice.puzzleHash);
   spends.addMetadataSingleton(parsed);
 
-  const sent = alice.finish(sim, clvm, spends, [
+  const proof = created.metadataSingleton.childProof();
+  t.deepEqual(proof.parentParentCoinInfo, parsed.proof.parentParentCoinInfo);
+  t.deepEqual(proof.parentInnerPuzzleHash, parsed.proof.parentInnerPuzzleHash);
+  t.is(proof.parentAmount, parsed.proof.parentAmount);
+
+  const finished = spends.prepare(spends.apply([
     Action.send(id, bob.puzzleHash, 1n, clvm.alloc([bob.puzzleHash])),
-  ]);
+  ]));
+  const [pending] = finished.pendingSpends();
+  const singleton = pending.asMetadataSingleton();
+  t.deepEqual(singleton?.coin.coinId(), parsed.coin.coinId());
+  t.deepEqual(singleton?.info.metadata.treeHash(), parsed.info.metadata.treeHash());
+  const local = clvm.standardSpend(alice.pair.pk, clvm.delegatedSpend(pending.conditions()));
+  const coinId = pending.coin().coinId();
+  t.throws(() => finished.insert(coinId, new Spend(foreign, local.solution)), {
+    message: /different CLVM/,
+  });
+  t.throws(() => finished.insert(coinId, new Spend(local.puzzle, foreign)), {
+    message: /different CLVM/,
+  });
+  finished.insert(coinId, local);
+  const sent = finished.spend();
+  sim.spendCoins(clvm.coinSpends(), [alice.pair.sk]);
 
   t.deepEqual(sent.metadataSingletons(), [id]);
   const received = sent.metadataSingleton(id);

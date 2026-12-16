@@ -388,6 +388,8 @@ impl FinishedSpends {
     }
 
     pub fn insert(&self, coin_id: Bytes32, spend: Spend) -> Result<()> {
+        spend.puzzle.check_context(&self.clvm)?;
+        spend.solution.check_context(&self.clvm)?;
         self.finished
             .lock()
             .unwrap()
