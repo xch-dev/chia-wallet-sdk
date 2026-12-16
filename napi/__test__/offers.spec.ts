@@ -2,6 +2,8 @@ import test from "ava";
 import { readFileSync } from "node:fs";
 
 import {
+  Action,
+  Id,
   AssetInfo,
   CatAssetInfo,
   Clvm,
@@ -133,6 +135,21 @@ test("parses the reference wallet's NFT0 and DataLayer offers", (t) => {
   );
   const foreignSpends = new Spends(new Clvm(), Buffer.alloc(32));
   t.throws(() => foreignSpends.addOfferedCoins(nft0ForXch), { message: /different CLVM/ });
+  const localSpends = new Spends(clvm, Buffer.alloc(32));
+  localSpends.addOfferedCoins(nft0ForXch);
+  const other = new Clvm();
+  const requests = new RequestedPayments(other);
+  const memo = other.alloc([nft0]);
+  const payment = new NotarizedPayment(nft0, [new Payment(nft0, 1n, memo)]);
+  requests.addMetadataSingleton(nft0, payment);
+  for (const actions of [
+    requests.actions(),
+    [Action.settle(Id.existing(nft0), payment)],
+    [Action.send(Id.existing(nft0), nft0, 1n, memo)],
+  ]) {
+    t.throws(() => localSpends.apply(actions), { message: /different CLVM/ });
+    t.throws(() => localSpends.applyWithFee(actions, [], 0n), { message: /different CLVM/ });
+  }
   t.deepEqual(nft0ForXch.offeredMetadataSingletonLauncherIds(), [nft0]);
   t.deepEqual(nft0ForXch.offeredNftLauncherIds(), []);
   t.deepEqual(nft0ForXch.arbitrage().requested.metadataSingletons, [nft0]);

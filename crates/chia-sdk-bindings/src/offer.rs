@@ -275,7 +275,7 @@ impl RequestedPayments {
             .unwrap()
             .actions()
             .into_iter()
-            .map(Action::from)
+            .map(|action| Action::with_memo_context(action, &self.clvm))
             .collect())
     }
 
