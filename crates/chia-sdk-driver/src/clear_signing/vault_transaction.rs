@@ -1518,19 +1518,7 @@ fn build_asset_flows(
         .map(|child| child.asset.coin().coin_id())
         .collect();
 
-    // A verified eve DID proves its launcher is spent. The launcher may itself
-    // carry value (e.g. the second launcher from a single XCH input). Count the
-    // conversion into the DID below, without also counting the launcher as change.
-    let did_launchers: HashSet<_> = spends
-        .iter()
-        .filter_map(|spend| match &spend.asset {
-            ParsedAsset::Did(did) if did.coin.parent_coin_info == did.info.launcher_id => {
-                Some(did.info.launcher_id)
-            }
-            _ => None,
-        })
-        .collect();
-
+    let did_launchers: HashSet<_> = spent_did_launchers(spends).collect();
     let mut flows = IndexMap::<Option<Bytes32>, AssetFlowTotals>::new();
 
     for spend in spends {
@@ -1740,6 +1728,18 @@ pub(super) fn child_coin_ids(spends: &[VerifiedSpend]) -> HashSet<Bytes32> {
         .collect()
 }
 
+// A verified eve DID proves the launcher was spent even though its own spend
+// isn't message-bound. Launchers can carry value, so counting them as outputs
+// as well as counting their conversion to DIDs would hide unaccounted XCH.
+fn spent_did_launchers(spends: &[VerifiedSpend]) -> impl Iterator<Item = Bytes32> {
+    spends.iter().filter_map(|spend| match &spend.asset {
+        ParsedAsset::Did(did) if did.coin.parent_coin_info == did.info.launcher_id => {
+            Some(did.info.launcher_id)
+        }
+        _ => None,
+    })
+}
+
 /// The children of the spends that aren't spent again by another spend in the list, which are the coins that remain
 /// at the end of the transaction (as far as the verified spends are concerned). The children of a spend that isn't
 /// bound to the vault's message (see [`CustodyInfo::is_unbound`]) are left out, since they may not be created.
@@ -1747,6 +1747,7 @@ pub fn iter_final_children(spends: &[VerifiedSpend]) -> impl Iterator<Item = &Pa
     let spent_coin_ids: HashSet<Bytes32> = spends
         .iter()
         .map(|spend| spend.asset.coin().coin_id())
+        .chain(spent_did_launchers(spends))
         .collect();
 
     bound_spends(spends)

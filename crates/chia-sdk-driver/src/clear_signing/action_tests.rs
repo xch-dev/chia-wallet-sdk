@@ -122,6 +122,13 @@ fn test_clear_signing_multiple_did_launchers() -> Result<()> {
     )?;
     let tx = parse(&mut ctx, &alice, &result)?;
     assert_eq!(result.outputs.dids.len(), 2);
+    let children: Vec<_> = crate::iter_final_children(&tx.spends).collect();
+    assert_eq!(children.len(), 2);
+    assert!(
+        children
+            .iter()
+            .all(|child| matches!(child.asset, ParsedAsset::Did(_)))
+    );
     assert_eq!(flow(&tx, &ClearSigningAsset::Xch), (2, 0, 0, 2, 0));
     Ok(())
 }
@@ -144,23 +151,34 @@ fn test_clear_signing_did_forged_lineage() -> Result<()> {
         None,
     )];
     let mut result = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
-    let spend = result
+    let index = result
         .spend_bundle
         .coin_spends
-        .iter_mut()
-        .find(|s| s.coin == did.coin)
+        .iter()
+        .position(|s| s.coin == did.coin)
         .unwrap();
-    let ptr = spend.solution.to_clvm(&mut *ctx)?;
+    let ptr = result.spend_bundle.coin_spends[index]
+        .solution
+        .to_clvm(&mut *ctx)?;
     let mut solution: SingletonSolution<NodePtr> = ctx.extract(ptr)?;
-    solution.lineage_proof = Proof::Eve(EveProof {
-        parent_parent_coin_info: Bytes32::default(),
-        parent_amount: 1,
-    });
-    spend.solution = ctx.serialize(&solution)?;
-    assert!(matches!(
-        parse(&mut ctx, &alice, &result),
-        Err(DriverError::InvalidSingletonStruct)
-    ));
+    let Proof::Lineage(mut lineage) = solution.lineage_proof else {
+        panic!("expected a non-eve spend")
+    };
+    lineage.parent_inner_puzzle_hash = Bytes32::default();
+    for proof in [
+        Proof::Lineage(lineage),
+        Proof::Eve(EveProof {
+            parent_parent_coin_info: Bytes32::default(),
+            parent_amount: 1,
+        }),
+    ] {
+        solution.lineage_proof = proof;
+        result.spend_bundle.coin_spends[index].solution = ctx.serialize(&solution)?;
+        assert!(matches!(
+            parse(&mut ctx, &alice, &result),
+            Err(DriverError::InvalidSingletonStruct)
+        ));
+    }
     Ok(())
 }
 
