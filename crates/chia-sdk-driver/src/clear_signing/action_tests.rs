@@ -1,7 +1,7 @@
 //! Clear signing of the transactions that each action builds when it's run by a vault, for the actions that the other
 //! clear signing tests don't use.
 //!
-//! DIDs and option contracts aren't assets that clear signing recognises, so the transactions that spend them are
+//! Option contracts aren't assets that clear signing recognises, so the transactions that spend them are
 //! rejected for now. Those tests pin the current behaviour, so that it's a deliberate change when support is added.
 
 use anyhow::Result;
@@ -64,7 +64,20 @@ fn child_nfts(tx: &VaultTransaction) -> Vec<Nft> {
         .collect()
 }
 
-/// Creates a DID in the vault, which can't be clear signed, and returns it.
+fn final_did(tx: &VaultTransaction) -> Did {
+    let mut dids = crate::iter_final_children(&tx.spends).filter_map(|child| {
+        let ParsedAsset::Did(did) = child.asset else {
+            return None;
+        };
+        assert_eq!(child.memos.p2_puzzle_hash, did.info.p2_puzzle_hash);
+        Some(did)
+    });
+    let did = dids.next().unwrap();
+    assert!(dids.next().is_none());
+    did
+}
+
+/// Creates a DID in the vault.
 fn create_did(sim: &mut Simulator, ctx: &mut SpendContext, alice: &TestVault) -> Result<Did> {
     let result = alice.spend(sim, ctx, &[Action::create_empty_did()])?;
     Ok(result.outputs.dids[&Id::New(0)])
@@ -81,12 +94,18 @@ fn test_clear_signing_create_did() -> Result<()> {
     let did = result.outputs.dids[&Id::New(0)];
     assert_eq!(did.info.p2_puzzle_hash, alice.p2_puzzle_hash);
 
-    // The vault sends a message to the eve DID's spend, but clear signing doesn't recognise DIDs, so it treats the
-    // coin as XCH with an unknown custody puzzle.
-    assert!(matches!(
-        parse(&mut ctx, &alice, &result),
-        Err(DriverError::InvalidLinkedCustody)
-    ));
+    let tx = parse(&mut ctx, &alice, &result)?;
+    assert_eq!(final_did(&tx), did);
+    assert_eq!(
+        flow(
+            &tx,
+            &ClearSigningAsset::Did {
+                launcher_id: did.info.launcher_id
+            }
+        ),
+        (1, 1, 0, 0, 0)
+    );
+    assert_eq!(flow(&tx, &ClearSigningAsset::Xch).4, 0);
 
     Ok(())
 }
@@ -115,11 +134,208 @@ fn test_clear_signing_update_did() -> Result<()> {
     assert_eq!(did.info.recovery_list_hash, Some(Bytes32::new([1; 32])));
     assert_eq!(did.info.metadata, metadata);
 
+    let tx = parse(&mut ctx, &alice, &result)?;
+    assert_eq!(
+        tx.spends
+            .iter()
+            .filter(|s| matches!(s.asset, ParsedAsset::Did(_)))
+            .count(),
+        2
+    );
+    assert_eq!(final_did(&tx), did);
+
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_did_transitions() -> Result<()> {
+    use clvm_utils::ToTreeHash;
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
+    let mut did = create_did(&mut sim, &mut ctx, &alice)?;
+    let id = Id::Existing(did.info.launcher_id);
+    let recovery = Bytes32::new([7; 32]);
+    let metadata = ctx.alloc_hashed(&"first")?;
+    let updated = ctx.alloc_hashed(&"second")?;
+    let destination = crate::P2Singleton::new(alice.info.launcher_id, 42)
+        .tree_hash()
+        .into();
+    let hint = ctx.hint(destination)?;
+    for actions in [
+        vec![Action::update_did(id, None, None, Some(metadata))],
+        vec![Action::update_did(id, Some(Some(recovery)), Some(1), None)],
+        // An approval can use the normal path even with recovery enabled.
+        vec![Action::update_did(id, None, None, None)],
+        vec![
+            Action::update_did(id, Some(None), Some(0), Some(updated)),
+            Action::send(id, destination, 1, hint),
+        ],
+    ] {
+        let mut spends = Spends::new(alice.p2_puzzle_hash);
+        spends.add(did);
+        let result = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+        let mut reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+        reveals.reveal_vault_nonce(42);
+        let tx = parse_vault_transaction(
+            reveals,
+            &mut ctx,
+            alice.info.launcher_id,
+            result.delegated_spend,
+        )?;
+        assert!(tx.spends.iter().any(|s| s.asset == ParsedAsset::Did(did)));
+        did = result.outputs.dids[&id];
+        assert_eq!(final_did(&tx), did);
+        assert!(tx.p2_puzzle_hashes.contains(&did.info.p2_puzzle_hash));
+        assert_eq!(
+            flow(
+                &tx,
+                &ClearSigningAsset::Did {
+                    launcher_id: did.info.launcher_id
+                }
+            ),
+            (1, 1, 0, 0, 0)
+        );
+    }
+    assert_eq!(did.info.metadata, updated);
+    assert_eq!(did.info.p2_puzzle_hash, destination);
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_did_transfer_hint() -> Result<()> {
+    for forged in [false, true] {
+        let mut sim = Simulator::new();
+        let mut ctx = SpendContext::new();
+        let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
+        let did = create_did(&mut sim, &mut ctx, &alice)?;
+        let mut spends = Spends::new(alice.p2_puzzle_hash);
+        spends.add(did);
+        let destination = sim.bls(0).puzzle_hash;
+        let hint = ctx.hint(if forged {
+            alice.p2_puzzle_hash
+        } else {
+            destination
+        })?;
+        let actions = [Action::send(
+            Id::Existing(did.info.launcher_id),
+            destination,
+            1,
+            hint,
+        )];
+        let result = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+        let tx = parse(&mut ctx, &alice, &result);
+        if forged {
+            assert!(matches!(tx, Err(DriverError::MissingChild)));
+        } else {
+            let tx = tx?;
+            assert_eq!(final_did(&tx).info.p2_puzzle_hash, destination);
+            assert!(!tx.p2_puzzle_hashes.contains(&destination));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_did_requires_bound_normal_spend() -> Result<()> {
+    use chia_puzzle_types::{
+        did::{DidRecoverySolution, DidSolution},
+        singleton::SingletonSolution,
+    };
+    use clvmr::NodePtr;
+
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
+    let did = create_did(&mut sim, &mut ctx, &alice)?;
+    let id = Id::Existing(did.info.launcher_id);
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    spends.add(did);
+    let actions = [Action::update_did(
+        id,
+        None,
+        None,
+        Some(ctx.alloc_hashed(&"new")?),
+    )];
+    // A valid recreation of the same coin is not authorized by the update message.
+    let mut alternative = Spends::new(alice.p2_puzzle_hash);
+    alternative.add(did);
+    let recreation = alice.partial_custom_spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::update_did(id, None, None, None)],
+        alternative,
+        Conditions::new(),
+    )?;
+    let mut result = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let intermediate_id = result.outputs.dids[&id].coin.parent_coin_info;
+
+    // The true p2 hint alone can't explain the change of state.
+    let parent = result
+        .spend_bundle
+        .coin_spends
+        .iter()
+        .find(|s| s.coin == did.coin)
+        .unwrap();
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, std::slice::from_ref(parent))?;
+    let spend = *reveals.coin_spend(did.coin.coin_id()).unwrap();
+    let parsed = crate::parse_spend(&mut reveals, &mut ctx, &spend)?;
+    assert!(matches!(
+        crate::parse_children(
+            &mut reveals,
+            &mut ctx,
+            &parsed.asset,
+            spend,
+            parsed.custody.unwrap().conditions()
+        ),
+        Err(DriverError::MissingChild)
+    ));
+
+    let mut substituted = result.spend_bundle.coin_spends.clone();
+    let alternative = recreation
+        .spend_bundle
+        .coin_spends
+        .iter()
+        .find(|s| s.coin == did.coin)
+        .unwrap();
+    substituted
+        .iter_mut()
+        .find(|s| s.coin == did.coin)
+        .unwrap()
+        .solution = alternative.solution.clone();
+    let reveals = Reveals::from_coin_spends(&mut ctx, &substituted)?;
+    assert!(matches!(
+        parse_vault_transaction(
+            reveals,
+            &mut ctx,
+            alice.info.launcher_id,
+            result.delegated_spend
+        ),
+        Err(DriverError::UnmatchedVaultMessage)
+    ));
+
+    let intermediate = result
+        .spend_bundle
+        .coin_spends
+        .iter_mut()
+        .find(|s| s.coin.coin_id() == intermediate_id)
+        .unwrap();
+    let solution = ctx.alloc(&SingletonSolution {
+        lineage_proof: did.proof,
+        amount: did.coin.amount,
+        inner_solution: DidSolution::<NodePtr>::Recover(Box::new(DidRecoverySolution {
+            amount: did.coin.amount,
+            new_inner_puzzle_hash: alice.p2_puzzle_hash,
+            recovery_coins: vec![],
+            public_key: sim.bls(0).pk,
+            recovery_list_reveal: vec![],
+        })),
+    })?;
+    intermediate.solution = ctx.serialize(&solution)?;
     assert!(matches!(
         parse(&mut ctx, &alice, &result),
         Err(DriverError::InvalidLinkedCustody)
     ));
-
     Ok(())
 }
 
@@ -148,12 +364,9 @@ fn test_clear_signing_mint_nft_from_did() -> Result<()> {
     let nft = result.outputs.nfts[&Id::New(0)];
     assert_eq!(nft.info.p2_puzzle_hash, alice.p2_puzzle_hash);
 
-    // The DID that the NFT is minted from is the parent of the launcher, so it has to be spent too, and clear signing
-    // doesn't recognise it.
-    assert!(matches!(
-        parse(&mut ctx, &alice, &result),
-        Err(DriverError::InvalidLinkedCustody)
-    ));
+    let tx = parse(&mut ctx, &alice, &result)?;
+    assert_eq!(final_did(&tx).info, did.info);
+    assert!(child_nfts(&tx).contains(&nft));
 
     Ok(())
 }
@@ -382,7 +595,7 @@ fn test_clear_signing_melt_singleton() -> Result<()> {
     )?;
     assert!(result.outputs.dids.is_empty());
 
-    // Only DIDs and option contracts can be melted, and clear signing recognises neither.
+    // No continuing DID child.
     assert!(matches!(
         parse(&mut ctx, &alice, &result),
         Err(DriverError::InvalidLinkedCustody)

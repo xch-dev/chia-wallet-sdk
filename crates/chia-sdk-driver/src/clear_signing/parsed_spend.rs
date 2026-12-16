@@ -5,8 +5,8 @@ use clvmr::Allocator;
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
-    Bulletin, Cat, ClawbackInfo, ClawbackPath, CustodyInfo, DriverError, Nft, RevealedCoinSpend,
-    Reveals, parse_inner_spend,
+    Bulletin, Cat, ClawbackInfo, ClawbackPath, CustodyInfo, Did, DriverError, Nft,
+    RevealedCoinSpend, Reveals, SingletonInfo, parse_inner_spend,
 };
 
 /// A revealed coin spend, parsed into its asset and custody, before it's known whether the vault authorizes it.
@@ -35,6 +35,8 @@ pub struct ParsedSpend {
 pub enum ParsedAsset {
     /// A CAT.
     Cat(Cat),
+    /// A DID, including its recovery settings and tree-hashed metadata.
+    Did(Did),
     /// An NFT.
     Nft(Nft),
     /// XCH, which is also used for any coin whose outer puzzle isn't recognized as another asset.
@@ -48,6 +50,7 @@ impl ParsedAsset {
     pub fn coin(&self) -> Coin {
         match self {
             Self::Cat(cat) => cat.coin,
+            Self::Did(did) => did.coin,
             Self::Nft(nft) => nft.coin,
             Self::Xch(coin) => *coin,
             Self::Bulletin(bulletin) => bulletin.coin,
@@ -81,6 +84,18 @@ pub fn parse_spend(
         asset = ParsedAsset::Nft(nft);
         inner_puzzle = parsed_inner_puzzle;
         inner_solution = parsed_inner_solution;
+    } else if let Some((did, inner)) =
+        Did::parse(allocator, spend.coin, spend.puzzle, spend.solution)?
+    {
+        let Some((puzzle, solution)) = inner else {
+            return Err(DriverError::InvalidLinkedCustody);
+        };
+        if did.info.puzzle_hash() != spend.coin.puzzle_hash.into() {
+            return Err(DriverError::WrongPuzzleHash);
+        }
+        asset = ParsedAsset::Did(did);
+        inner_puzzle = puzzle;
+        inner_solution = solution;
     } else if let Some((bulletin, parsed_inner_puzzle, parsed_inner_solution)) =
         Bulletin::parse(allocator, spend.coin, spend.puzzle, spend.solution)?
     {

@@ -1,21 +1,25 @@
 use std::collections::VecDeque;
 
 use chia_protocol::{Bytes32, Coin};
+use chia_puzzle_types::{Memos, singleton::SingletonArgs};
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use chia_sdk_types::{Condition, conditions::CreateCoin};
+use clvm_traits::FromClvm;
+use clvmr::NodePtr;
 
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
-    BURN_PUZZLE_HASH, BagAsset, BagFormat, BagPayment, Cat, DriverError, Nft, ParsedAsset,
-    ParsedMemos, RevealedCoinSpend, RevealedP2Puzzle, Reveals, SpendContext, parse_memos,
+    BURN_PUZZLE_HASH, BagAsset, BagFormat, BagPayment, Cat, Did, DidInfo, DriverError, Nft,
+    ParsedAsset, ParsedMemos, RevealedCoinSpend, RevealedP2Puzzle, Reveals, SpendContext,
+    parse_memos,
 };
 
 /// A coin created by a verified spend.
 #[derive(Debug, Clone)]
 pub struct ParsedChild {
-    /// The coin and the asset it holds. CAT and NFT children inherit the parent's asset, and every other child
-    /// (including even amount children of an NFT) is XCH. A bulletin coin that is created and spent in the same
+    /// The coin and the asset it holds. CAT and singleton children inherit the parent's asset, and every other child
+    /// (including even amount children of a singleton) is XCH. A bulletin coin that is created and spent in the same
     /// transaction by a verified spend is reported as [`ParsedAsset::Bulletin`].
     pub asset: ParsedAsset,
     /// The destination and memos of the coin.
@@ -102,7 +106,8 @@ pub struct ParsedBagPayment {
 /// Parses the coins created by the `CREATE_COIN` conditions of a verified spend, whose asset is `asset`.
 ///
 /// CAT children are parsed from the spend, and each must have the same revocation layer as the parent, or
-/// [`DriverError::RevocableChild`] is returned. A missing CAT or NFT child returns [`DriverError::MissingChild`]. Each
+/// [`DriverError::RevocableChild`] is returned. A DID must have one continuing child of the same amount.
+/// Its state must be revealed by the child puzzle or reconstructible from the parent state and destination. Each
 /// child's [`TransferType`] is calculated from its memos and the [`Reveals`] (such as revealed bags and
 /// [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) puzzles). The spend's other conditions aren't recorded
 /// here.
@@ -127,12 +132,20 @@ pub fn parse_children(
         VecDeque::new()
     };
 
+    let mut did_created = false;
     for condition in conditions {
         if let Condition::CreateCoin(condition) = condition {
             match &asset {
-                // All XCH and bulletin children are considered to be XCH.
+                ParsedAsset::Did(parent) if condition.amount % 2 == 1 => {
+                    if did_created || condition.amount != parent.coin.amount {
+                        return Err(DriverError::MissingChild);
+                    }
+                    children.push(did_child(reveals, ctx, parent, *condition)?);
+                    did_created = true;
+                }
+                // Even singleton outputs, XCH and bulletin children are XCH.
                 // However, ephemeral bulletin children are hydrated later based on the spend.
-                ParsedAsset::Xch(_) | ParsedAsset::Bulletin(_) => {
+                ParsedAsset::Did(_) | ParsedAsset::Xch(_) | ParsedAsset::Bulletin(_) => {
                     let memos = parse_memos(reveals, ctx, *condition, false);
                     let transfer_type = calculate_transfer_type(
                         reveals,
@@ -236,6 +249,9 @@ pub fn parse_children(
         }
     }
 
+    if matches!(asset, ParsedAsset::Did(_)) && !did_created {
+        return Err(DriverError::InvalidLinkedCustody);
+    }
     if !cats.is_empty() {
         return Err(DriverError::MissingChild);
     }
@@ -243,7 +259,59 @@ pub fn parse_children(
     Ok(children)
 }
 
-/// The bag asset is the asset of the child coin, or [`None`] if the child is an NFT, which can't be a bag.
+// Unlike the NFT layer, the DID p2 emits a complete DID inner hash. An intermediate
+// spend can reveal its preimage even if its solution isn't trusted. Only the vault
+// message verification of that spend can establish its own outputs.
+fn did_child(
+    reveals: &Reveals,
+    ctx: &SpendContext,
+    parent: &Did,
+    condition: CreateCoin<NodePtr>,
+) -> Result<ParsedChild, DriverError> {
+    let launcher_id = parent.info.launcher_id;
+    let puzzle_hash = SingletonArgs::curry_tree_hash(launcher_id, condition.puzzle_hash.into());
+    let coin = Coin::new(parent.coin.coin_id(), puzzle_hash.into(), condition.amount);
+    let info = if let Some(reveal) = reveals.coin_spend(coin.coin_id()) {
+        DidInfo::parse(ctx, reveal.puzzle)?
+            .ok_or(DriverError::MissingChild)?
+            .0
+    } else {
+        // A terminal send carries the same state. A hint only supplies a candidate
+        // p2 hash, which must reproduce the entire committed puzzle below.
+        let p2_puzzle_hash = match condition.memos {
+            Memos::Some(memos) => <(Bytes32, NodePtr)>::from_clvm(ctx, memos)
+                .ok()
+                .map(|pair| pair.0),
+            Memos::None => None,
+        }
+        .unwrap_or(parent.info.p2_puzzle_hash);
+        DidInfo {
+            p2_puzzle_hash,
+            ..parent.info
+        }
+    };
+    let child = parent.child_with(info, condition.amount);
+    if info.launcher_id != launcher_id || child.coin != coin {
+        return Err(DriverError::MissingChild);
+    }
+    let memos = parse_memos(
+        reveals,
+        ctx,
+        CreateCoin::new(info.p2_puzzle_hash, condition.amount, condition.memos),
+        true,
+    );
+    let transfer_type = calculate_transfer_type(reveals, &memos, None, condition.amount)?;
+    if memos.p2_puzzle_hash != info.p2_puzzle_hash || transfer_type != TransferType::Sent {
+        return Err(DriverError::InvalidLinkedCustody);
+    }
+    Ok(ParsedChild {
+        asset: ParsedAsset::Did(child),
+        memos,
+        transfer_type,
+    })
+}
+
+/// The bag asset is the asset of the child coin, or [`None`] for singleton children.
 fn calculate_transfer_type(
     reveals: &Reveals,
     memos: &ParsedMemos,

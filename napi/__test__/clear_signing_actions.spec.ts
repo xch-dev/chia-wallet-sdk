@@ -519,32 +519,46 @@ test("clear signs minting nfts, from xch and from an nft, and updating their met
   });
 });
 
-test("clear signing rejects dids", (t) => {
+test("clear signing verifies DID state and rejects a melt", (t) => {
   const sim = new Simulator();
   const clvm = new Clvm();
 
   const alice = new TestVault(sim, clvm, 3n);
 
-  // DIDs aren't an asset that clear signing recognises, so the vault's message to a DID spend has an unknown custody.
-  const created = alice.spendUnsupported(sim, clvm, [Action.createEmptyDid()]);
-  t.regex(created.error.message, /unknown custody puzzle/);
+  const created = alice.spend(sim, clvm, [Action.createEmptyDid()]);
 
   const did: Did = created.outputs.did(Id.new(0n));
   const id = Id.existing(did.info.launcherId);
 
+  t.true(
+    created.tx.assetFlows.some((f) =>
+      f.asset.asDid()?.equals(did.info.launcherId),
+    ),
+  );
   const updateSpends = alice.spends(clvm);
   updateSpends.addDid(did);
-  const updated = alice.spendUnsupported(
+  const updated = alice.spend(
     sim,
     clvm,
     [Action.updateDid(id, clvm.string("updated"), null, 1n)],
     updateSpends,
   );
-  t.regex(updated.error.message, /unknown custody puzzle/);
+  const didSpends = updated.tx.spends.filter((s) => s.asset.asDid());
+  t.is(didSpends.length, 2);
+  const output = updated.outputs.did(id);
+  const child = didSpends
+    .flatMap((s) => s.children)
+    .find((c) => c.asset.coin().coinId().equals(output.coin.coinId()));
+  t.deepEqual(child?.memos.p2PuzzleHash, alice.p2PuzzleHash);
+  t.deepEqual(
+    child?.asset.asDid()?.info.metadata.treeHash(),
+    clvm.string("updated").treeHash(),
+  );
+  t.is(child?.asset.asDid()?.info.numVerificationsRequired, 1n);
 
   const mintSpends = alice.spends(clvm);
   mintSpends.addDid(updated.outputs.did(id));
-  const minted = alice.spendUnsupported(
+  const minted = alice.spend(
     sim,
     clvm,
     [
@@ -560,7 +574,7 @@ test("clear signing rejects dids", (t) => {
     ],
     mintSpends,
   );
-  t.regex(minted.error.message, /unknown custody puzzle/);
+  t.true(minted.tx.spends.some((s) => !!s.asset.asDid()));
 
   const meltSpends = alice.spends(clvm);
   meltSpends.addDid(minted.outputs.did(id));

@@ -362,6 +362,9 @@
       "as_cat": {
         "return": "Option<Cat>"
       },
+      "as_did": {
+        "return": "Option<Did>"
+      },
       "as_nft": {
         "return": "Option<Nft>"
       },
@@ -531,6 +534,9 @@
       },
       "as_cat": {
         "return": "Option<ClearSigningCat>"
+      },
+      "as_did": {
+        "return": "Option<Bytes32>"
       },
       "as_nft": {
         "return": "Option<ClearSigningNft>"
