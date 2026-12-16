@@ -885,16 +885,31 @@ impl Spends<Finished> {
             }
         }
 
-        for singleton in self.metadata_singletons.into_values() {
-            for item in singleton.lineage {
+        let mut outputs = self.outputs;
+        for (id, singleton) in self.metadata_singletons {
+            let mut lineage = singleton.lineage.into_iter().peekable();
+            while let Some(item) = lineage.next() {
                 let spend = coin_spends
                     .remove(&item.asset.coin_id())
                     .ok_or(DriverError::MissingSpend)?;
-                let _singleton = item.asset.spend(ctx, spend)?;
+                let child = item
+                    .asset
+                    .spend(ctx, spend)?
+                    .ok_or(DriverError::MissingChild)?;
+
+                // Transaction-wide conditions can update metadata after preparation.
+                // The actual child must fund the next spend, or be the reported output.
+                if let Some(next) = lineage.peek() {
+                    if child.coin != next.asset.coin {
+                        return Err(DriverError::WrongPuzzleHash);
+                    }
+                } else {
+                    outputs.metadata_singletons.insert(id, child);
+                }
             }
         }
 
-        Ok(self.outputs)
+        Ok(outputs)
     }
 }
 

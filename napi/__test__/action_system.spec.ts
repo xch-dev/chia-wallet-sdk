@@ -625,6 +625,14 @@ test("create, parse, and send a metadata singleton", (t) => {
   const received = sent.metadataSingleton(id);
   t.deepEqual(received.info.p2PuzzleHash, bob.puzzleHash);
   t.is(sim.coinState(received.coin.coinId())?.spentHeight, null);
+
+  const melt = clvm.standardSpend(bob.pair.pk, clvm.delegatedSpend([clvm.meltSingleton()]));
+  t.is(clvm.spendMetadataSingleton(received, melt), null);
+  sim.spendCoins(clvm.coinSpends(), [bob.pair.sk]);
+  const melted = sim.coinSpend(received.coin.coinId());
+  if (!melted) throw new Error("Missing melt spend");
+  const reveal = clvm.deserialize(melted.puzzleReveal).puzzle();
+  t.is(reveal.parseChildMetadataSingleton(melted.coin, clvm.deserialize(melted.solution)), null);
 });
 
 test("singleton amount mismatch is rejected", (t) => {

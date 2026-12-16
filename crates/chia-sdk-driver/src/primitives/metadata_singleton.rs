@@ -421,7 +421,8 @@ mod tests {
     use chia_puzzle_types::{Memos, nft::NftMetadata};
     use chia_puzzles::NFT_METADATA_UPDATER_DEFAULT_HASH;
     use chia_sdk_test::Simulator;
-    use clvm_traits::{ToClvm, clvm_quote};
+    use chia_sdk_types::conditions::{NewMetadataInfo, NewMetadataOutput};
+    use clvm_traits::clvm_quote;
 
     use crate::{MetadataUpdate, NftInfo, NftMint, StandardLayer, UriKind};
 
@@ -541,8 +542,13 @@ mod tests {
         } else {
             acs_mu_hash
         };
-        let update_solution =
-            (((new_root, ()), (next_updater, ())), ((), ())).to_clvm(&mut **ctx)?;
+        let update_solution = ctx.alloc(&NewMetadataOutput {
+            metadata_info: NewMetadataInfo {
+                new_metadata: (new_root, ()),
+                new_updater_puzzle_hash: next_updater,
+            },
+            conditions: (),
+        })?;
         let child = if extra_arg {
             let update = ctx.alloc(&clvm_traits::clvm_list!(-24, acs_mu, update_solution, ()))?;
             eve.transfer(

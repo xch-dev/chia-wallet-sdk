@@ -15,8 +15,9 @@ use chia_puzzles::{
     SETTLEMENT_PAYMENT_HASH,
 };
 use chia_sdk_test::{BlsPairWithCoin as BlsPair, Simulator, SimulatorError, sign_transaction};
+use chia_sdk_types::conditions::{NewMetadataInfo, NewMetadataOutput};
 use chia_sdk_types::{Conditions, puzzles::SettlementPayment};
-use clvm_traits::{FromClvm, ToClvm};
+use clvm_traits::FromClvm;
 use indexmap::{IndexMap, indexmap};
 
 use crate::{
@@ -594,14 +595,13 @@ fn datalayer_offer(
     let maker_p2 = StandardLayer::new(maker.pk);
 
     let acs_mu = ctx.alloc(&ACS_MU)?;
-    let update_solution = (
-        (
-            (new_root, ()),
-            (store.info.metadata_updater_puzzle_hash, ()),
-        ),
-        ((), ()),
-    )
-        .to_clvm(&mut **ctx)?;
+    let update_solution = ctx.alloc(&NewMetadataOutput {
+        metadata_info: NewMetadataInfo {
+            new_metadata: (new_root, ()),
+            new_updater_puzzle_hash: store.info.metadata_updater_puzzle_hash,
+        },
+        conditions: (),
+    })?;
     let updated = store.transfer_with_metadata(
         ctx,
         &maker_p2,
@@ -1261,6 +1261,47 @@ fn test_metadata_singleton_unlock_settlement() -> Result<()> {
     assert_eq!(
         MetadataSingleton::parse_child(ctx, singleton.coin, puzzle, solution)?,
         Some(child)
+    );
+    Ok(())
+}
+
+#[test]
+fn test_metadata_singleton_action_returns_updated_settlement_child() -> Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let updater = ctx.alloc(&ACS_MU)?;
+    let updater_hash = ctx.tree_hash(updater).into();
+    let root = ctx.alloc_hashed(&(Bytes32::new([1; 32]), ()))?;
+    let store = create(&mut sim, ctx, alice.puzzle_hash, root, updater_hash)?;
+    let id = store.info.launcher_id;
+    let new_root = (Bytes32::new([2; 32]), ());
+    let solution = ctx.alloc(&NewMetadataOutput {
+        metadata_info: NewMetadataInfo {
+            new_metadata: new_root,
+            new_updater_puzzle_hash: updater_hash,
+        },
+        conditions: (),
+    })?;
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(store);
+    spends.conditions.required = Conditions::new().update_nft_metadata(updater, solution);
+    let deltas = spends.apply(ctx, &[send_to_settlement(id)])?;
+    let outputs = spends.finish_with_keys(ctx, &deltas, Relation::None, &keys(&alice))?;
+    sim.spend_coins(ctx.take(), &[alice.sk])?;
+    let offered = OfferCoins::from_outputs(&outputs).metadata_singletons[&id];
+    assert!(sim.coin_state(offered.coin.coin_id()).is_some());
+    assert_eq!(
+        offered.info.metadata.tree_hash(),
+        ctx.alloc_hashed(&new_root)?.tree_hash()
+    );
+    let parent = sim.coin_spend(store.coin.coin_id()).unwrap();
+    let puzzle = ctx.alloc(&parent.puzzle_reveal)?;
+    let solution = ctx.alloc(&parent.solution)?;
+    let puzzle = crate::Puzzle::parse(ctx, puzzle);
+    assert_eq!(
+        MetadataSingleton::parse_child(ctx, store.coin, puzzle, solution)?,
+        Some(offered)
     );
     Ok(())
 }
