@@ -1063,7 +1063,7 @@ fn test_requested_metadata_singleton_with_old_settlement() -> Result<()> {
 /// The NFT state layer treats the melt condition's amount of -113 as odd, so a metadata singleton
 /// can be melted. A melted singleton isn't offered, and doesn't stop the offer from parsing.
 #[rstest::rstest]
-fn test_melted_metadata_singleton_is_not_offered(#[values(0, 1, 2)] extra_args: u8) -> Result<()> {
+fn test_melted_metadata_singleton_is_not_offered(#[values(0, 1, 2, 3)] encoding: u8) -> Result<()> {
     let mut sim = Simulator::new();
     let ctx = &mut SpendContext::new();
 
@@ -1072,12 +1072,15 @@ fn test_melted_metadata_singleton_is_not_offered(#[values(0, 1, 2)] extra_args: 
 
     let nft0 = create_nft0(&mut sim, ctx, alice.puzzle_hash)?;
 
-    let conditions = match extra_args {
+    let conditions = match encoding {
         0 => Conditions::new().melt_singleton(None),
         1 => Conditions::new().with(chia_sdk_types::Condition::Other(
             ctx.alloc(&clvm_traits::clvm_list!(51, (), -113, ()))?,
         )),
-        _ => Conditions::new().run_cat_tail(None, clvmr::NodePtr::NIL, clvmr::NodePtr::NIL),
+        2 => Conditions::new().run_cat_tail(None, clvmr::NodePtr::NIL, clvmr::NodePtr::NIL),
+        _ => Conditions::new().with(chia_sdk_types::Condition::Other(
+            ctx.alloc(&clvm_traits::clvm_list!(51, 1, -113))?,
+        )),
     };
     let child = nft0.spend_with(ctx, &alice_p2, conditions)?;
     assert!(child.is_none());

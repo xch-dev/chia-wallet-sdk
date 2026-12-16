@@ -7,7 +7,7 @@ use chia_puzzle_types::{
 };
 use chia_puzzles::NFT_OWNERSHIP_LAYER_HASH;
 use chia_sdk_types::{Condition, Conditions, conditions::CreateCoin, run_puzzle};
-use clvm_traits::FromClvm;
+use clvm_traits::{ClvmDecoder, FromClvm, MatchByte};
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
@@ -132,7 +132,21 @@ impl MetadataSingletonInfo {
         let mut new_metadata = None;
         let mut melted = false;
 
-        for condition in conditions {
+        for mut condition in conditions {
+            // The state layer hashes the destination atom, but the singleton
+            // discards it on melt. It needn't be a 32-byte puzzle hash.
+            if let Condition::Other(raw) = condition
+                && let Ok((_, (destination, (amount, _)))) =
+                    <(MatchByte<51>, (NodePtr, (NodePtr, NodePtr)))>::from_clvm(allocator, raw)
+                && allocator.decode_atom(&destination).is_ok()
+                && allocator
+                    .decode_atom(&amount)
+                    .is_ok_and(|atom| atom.as_ref() == (-113_i8).to_be_bytes())
+            {
+                condition =
+                    Condition::MeltSingleton(chia_sdk_types::conditions::MeltSingleton::new(None));
+            }
+
             let conflict = match condition {
                 Condition::MeltSingleton(_) | Condition::RunCatTail(_) => {
                     let conflict = melted || create_coin.is_some();
@@ -522,8 +536,13 @@ mod tests {
 
         // The reference wallet updates a store's root by revealing the updater with its new
         // metadata, updater puzzle hash, and conditions as the solution
+        let next_updater = if extra_arg {
+            NFT_METADATA_UPDATER_DEFAULT_HASH.into()
+        } else {
+            acs_mu_hash
+        };
         let update_solution =
-            (((new_root, ()), (acs_mu_hash, ())), ((), ())).to_clvm(&mut **ctx)?;
+            (((new_root, ()), (next_updater, ())), ((), ())).to_clvm(&mut **ctx)?;
         let child = if extra_arg {
             let update = ctx.alloc(&clvm_traits::clvm_list!(-24, acs_mu, update_solution, ()))?;
             eve.transfer(
@@ -547,7 +566,7 @@ mod tests {
         let parsed = MetadataSingleton::parse_child(ctx, eve.coin, puzzle, solution)?
             .expect("the parent is a metadata singleton");
         assert_eq!(parsed, child);
-        assert_eq!(parsed.info.metadata_updater_puzzle_hash, acs_mu_hash);
+        assert_eq!(parsed.info.metadata_updater_puzzle_hash, next_updater);
         assert_eq!(
             <(Bytes32, ())>::from_clvm(&**ctx, parsed.info.metadata.ptr())?,
             (new_root, ())
