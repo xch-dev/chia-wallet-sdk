@@ -17,6 +17,8 @@ use crate::{
     TransferType, UriKind, VaultTransaction, parse_vault_transaction,
 };
 
+mod did;
+
 /// Clear signs the vault's transaction, from all of its coin spends.
 fn parse(
     ctx: &mut SpendContext,
@@ -809,11 +811,22 @@ fn test_clear_signing_melt_singleton() -> Result<()> {
     )?;
     assert!(result.outputs.dids.is_empty());
 
-    // No continuing DID child.
-    assert!(matches!(
-        parse(&mut ctx, &alice, &result),
-        Err(DriverError::InvalidLinkedCustody)
-    ));
+    let tx = parse(&mut ctx, &alice, &result)?;
+    let melted = tx.spends.iter().find(|s| s.melts_did()).unwrap();
+    let ParsedAsset::Did(did) = melted.asset else {
+        unreachable!()
+    };
+    assert!(melted.children.is_empty());
+    assert_eq!(
+        flow(
+            &tx,
+            &ClearSigningAsset::Did {
+                launcher_id: did.info.launcher_id
+            }
+        ),
+        (1, 0, 0, 1, 0)
+    );
+    assert_eq!(flow(&tx, &ClearSigningAsset::Xch), (1, 1, 1, 1, 0));
 
     Ok(())
 }

@@ -5,6 +5,7 @@ import {
   blsMemberHash,
   calculateVaultCoinMessage,
   Cat,
+  ClawbackV2,
   Clvm,
   CoinSpend,
   Constants,
@@ -519,7 +520,43 @@ test("clear signs minting nfts, from xch and from an nft, and updating their met
   });
 });
 
-test("clear signing verifies DID state and rejects a melt", (t) => {
+test("clear signing distinguishes a DID clawback from a settlement output", (t) => {
+  const sim = new Simulator();
+  const clvm = new Clvm();
+  const alice = new TestVault(sim, clvm, 4n);
+  const receiver = Buffer.alloc(32, 7);
+  const lock = new ClawbackV2(alice.p2PuzzleHash, receiver, 1000n, 1n, true);
+
+  for (const offered of [false, true]) {
+    const did = alice
+      .spend(sim, clvm, [Action.createEmptyDid()])
+      .outputs.did(Id.new(0n));
+    const spends = alice.spends(clvm);
+    spends.addDid(did);
+    const destination = offered
+      ? Constants.settlementPaymentHash()
+      : lock.puzzleHash();
+    const memos = offered ? null : clvm.alloc([receiver, lock.memo(clvm)]);
+    const { tx } = alice.spend(
+      sim,
+      clvm,
+      [Action.send(Id.existing(did.info.launcherId), destination, 1n, memos)],
+      spends,
+    );
+    const child = tx.spends
+      .flatMap((s) => s.children)
+      .find((c) => c.asset.asDid());
+    t.is(child?.transferType.isOffered(), offered);
+    t.deepEqual(child?.asset.asDid()?.info.p2PuzzleHash, destination);
+    if (!offered) {
+      t.deepEqual(child?.memos.clawback?.senderPuzzleHash, alice.p2PuzzleHash);
+      t.deepEqual(child?.memos.clawback?.receiverPuzzleHash, receiver);
+      t.is(child?.memos.clawback?.seconds, 1000n);
+    }
+  }
+});
+
+test("clear signing verifies DID state and a melt", (t) => {
   const sim = new Simulator();
   const clvm = new Clvm();
 
@@ -580,13 +617,21 @@ test("clear signing verifies DID state and rejects a melt", (t) => {
 
   const meltSpends = alice.spends(clvm);
   meltSpends.addDid(minted.outputs.did(id));
-  const melted = alice.spendUnsupported(
+  const melted = alice.spend(
     sim,
     clvm,
     [Action.meltSingleton(id, 1n)],
     meltSpends,
   );
-  t.regex(melted.error.message, /unknown custody puzzle/);
+  const melt = melted.tx.spends.find((s) => s.meltsDid());
+  t.deepEqual(melt?.asset.asDid()?.info.launcherId, did.info.launcherId);
+  t.deepEqual(melt?.children, []);
+  const didFlow = flow(melted.tx, (asset) =>
+    asset.asDid()?.equals(did.info.launcherId),
+  );
+  t.is(didFlow.melted, 1n);
+  t.is(didFlow.output, 0n);
+  t.is(xchFlow(melted.tx).issued, 1n);
   t.deepEqual(melted.outputs.dids(), []);
 });
 

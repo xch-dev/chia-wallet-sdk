@@ -5154,6 +5154,7 @@ export type VDFProof = VdfProof
 
 export declare class VerifiedSpend {
   clone(): VerifiedSpend
+  meltsDid(): boolean
   constructor(asset: ParsedAsset, clawback: ClawbackInfo | undefined | null, custody: CustodyInfo, children: Array<ParsedChild>, revoked: boolean, partialOffer?: PartialOfferInfo | undefined | null)
   get asset(): ParsedAsset
   set asset(value: ParsedAsset)

@@ -340,6 +340,11 @@
   },
   "VerifiedSpend": {
     "type": "class",
+    "methods": {
+      "melts_did": {
+        "return": "bool"
+      }
+    },
     "new": true,
     "fields": {
       "asset": "ParsedAsset",

@@ -202,9 +202,9 @@ pub struct AssetFlow {
     /// plus drop coins for XCH. Children sent to the settlement payments puzzle are left out, since they're paid
     /// out by asserted payments instead.
     pub output_amount: u128,
-    /// The amount created by issuances: CATs issued with a TAIL, or for XCH, the value of CATs melted back into XCH.
+    /// The amount created by issuances: CATs issued with a TAIL, or for XCH, the value of CATs or DIDs melted back into XCH.
     pub issued_amount: u128,
-    /// The amount destroyed by issuances: CATs melted with a TAIL, or for XCH, the value that was turned into CATs
+    /// The amount destroyed by issuances: CATs melted with a TAIL, DIDs melted, or for XCH, the value that was turned into CATs
     /// or singletons (for example, by issuing a CAT or minting an NFT from an XCH coin).
     pub melted_amount: u128,
     /// The total amount of asserted payments to the vault's [known p2 puzzle hashes](VaultTransaction::p2_puzzle_hashes).
@@ -259,6 +259,18 @@ pub struct VerifiedSpend {
     pub partial_offer: Option<PartialOfferInfo>,
 }
 
+impl VerifiedSpend {
+    /// Whether this spend melts a DID, releasing its amount as XCH. The singleton must have
+    /// exactly one odd output, either a continuing DID or the melt marker.
+    pub fn melts_did(&self) -> bool {
+        matches!(self.asset, ParsedAsset::Did(_))
+            && !self
+                .children
+                .iter()
+                .any(|child| matches!(child.asset, ParsedAsset::Did(_)))
+    }
+}
+
 /// Options for [`parse_vault_transaction_with_options`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClearSigningOptions {
@@ -305,6 +317,11 @@ pub fn parse_vault_transaction(
 /// Intermediate puzzles reveal changes to the recovery configuration and metadata. Compare metadata by
 /// tree hash and check the final p2 against [`VaultTransaction::p2_puzzle_hashes`] to identify vault addresses.
 /// A terminal transfer hint is only accepted if the resulting DID matches the committed child puzzle.
+/// A DID can be melted (see [`VerifiedSpend::melts_did`]) or locked in [`ClawbackV2`]. A sender can
+/// recover it before expiry and a receiver can claim it after expiry with a message-bound spend.
+/// The permissionless push-through outputs the bare receiver hash instead of a DID inner puzzle hash.
+/// It cannot guarantee DID preservation and is rejected. A clawback destination describes the claim
+/// terms, not a guarantee that the receiver will obtain a spendable DID.
 ///
 /// The transaction is parsed from the point of view of the vault being signed for. If the delegated spend authorizes
 /// the spend of a revealed controlled vault, the vaults are followed down to the vault at the end, which is the one
@@ -1292,7 +1309,22 @@ fn verify_spend(
             CustodyInfo::P2ConditionsOrSingleton(info) => info.p2_puzzle_hash,
             CustodyInfo::DelegatedConditions(_) => return Err(DriverError::InvalidLinkedCustody),
         };
-        if !custody.is_message_bound() || direct_p2 != did.info.p2_puzzle_hash {
+        let expected_p2 = match parsed_spend.clawback {
+            Some(ClawbackInfo {
+                clawback,
+                path: ClawbackPath::Sender,
+            }) => clawback.sender_puzzle_hash,
+            Some(ClawbackInfo {
+                clawback,
+                path: ClawbackPath::Receiver,
+            }) => clawback.receiver_puzzle_hash,
+            Some(ClawbackInfo {
+                path: ClawbackPath::PushThrough,
+                ..
+            }) => return Err(DriverError::InvalidLinkedCustody),
+            None => did.info.p2_puzzle_hash,
+        };
+        if !custody.is_message_bound() || direct_p2 != expected_p2 {
             return Err(DriverError::InvalidLinkedCustody);
         }
     }
@@ -1559,6 +1591,11 @@ fn build_asset_flows(
     }
 
     for spend in spends {
+        if spend.melts_did() {
+            let amount = u128::from(spend.asset.coin().amount);
+            asset_flow_mut(&mut flows, asset_from_parsed(&spend.asset)).melted_amount += amount;
+            asset_flow_mut(&mut flows, ClearSigningAsset::Xch).issued_amount += amount;
+        }
         let minted = match &spend.asset {
             ParsedAsset::Nft(nft) => xch_child_coin_ids.contains(&nft.coin.parent_coin_info),
             // The eve proof identifies a launcher even if it was an even XCH
