@@ -535,12 +535,13 @@ test("clear signing verifies DID state and rejects a melt", (t) => {
       f.asset.asDid()?.equals(did.info.launcherId),
     ),
   );
+  const recovery = Buffer.alloc(32, 7);
   const updateSpends = alice.spends(clvm);
   updateSpends.addDid(did);
   const updated = alice.spend(
     sim,
     clvm,
-    [Action.updateDid(id, clvm.string("updated"), null, 1n)],
+    [Action.updateDid(id, clvm.string("updated"), recovery, 1n)],
     updateSpends,
   );
   const didSpends = updated.tx.spends.filter((s) => s.asset.asDid());
@@ -554,6 +555,7 @@ test("clear signing verifies DID state and rejects a melt", (t) => {
     child?.asset.asDid()?.info.metadata.treeHash(),
     clvm.string("updated").treeHash(),
   );
+  t.deepEqual(child?.asset.asDid()?.info.recoveryListHash, recovery);
   t.is(child?.asset.asDid()?.info.numVerificationsRequired, 1n);
 
   const mintSpends = alice.spends(clvm);

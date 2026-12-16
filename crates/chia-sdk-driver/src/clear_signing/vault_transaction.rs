@@ -1559,9 +1559,17 @@ fn build_asset_flows(
     }
 
     for spend in spends {
-        if matches!(spend.asset, ParsedAsset::Nft(_) | ParsedAsset::Did(_))
-            && xch_child_coin_ids.contains(&spend.asset.coin().parent_coin_info)
-        {
+        let minted = match &spend.asset {
+            ParsedAsset::Nft(nft) => xch_child_coin_ids.contains(&nft.coin.parent_coin_info),
+            // The eve proof identifies a launcher even if it was an even XCH
+            // output of another singleton.
+            ParsedAsset::Did(did) => {
+                did.coin.parent_coin_info == did.info.launcher_id
+                    && child_coin_ids.contains(&did.info.launcher_id)
+            }
+            _ => false,
+        };
+        if minted {
             asset_flow_mut(&mut flows, ClearSigningAsset::Xch).melted_amount +=
                 u128::from(spend.asset.coin().amount);
         }

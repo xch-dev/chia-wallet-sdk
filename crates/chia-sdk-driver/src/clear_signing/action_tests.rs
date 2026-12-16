@@ -134,6 +134,45 @@ fn test_clear_signing_multiple_did_launchers() -> Result<()> {
 }
 
 #[test]
+fn test_clear_signing_did_from_even_singleton_output() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 2)?;
+    let parent = create_did(&mut sim, &mut ctx, &alice)?;
+    // The DID creates an even launcher, and the XCH input funds the eve.
+    let (launch, eve) = crate::Launcher::new(parent.coin.coin_id(), 0)
+        .with_singleton_amount(1)
+        .create_eve_did(
+            &mut ctx,
+            alice.p2_puzzle_hash,
+            None,
+            1,
+            crate::HashedPtr::NIL,
+        )?;
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    spends.add(parent);
+    spends.add(eve);
+    let parent = spends
+        .dids
+        .get_mut(&Id::Existing(parent.info.launcher_id))
+        .unwrap()
+        .last_mut()?;
+    let crate::SpendKind::Conditions(conditions) = &mut parent.kind else {
+        unreachable!()
+    };
+    conditions.add_conditions(launch);
+    let mut deltas = Deltas::new();
+    deltas.update(Id::Xch).output = 1;
+    alice.select_coins(&sim, &mut spends, &deltas)?;
+    let result =
+        alice.partial_applied_spend(&mut sim, &mut ctx, spends, &deltas, Conditions::new())?;
+    sim.new_transaction(result.spend_bundle.clone())?;
+    let tx = parse(&mut ctx, &alice, &result)?;
+    assert_eq!(flow(&tx, &ClearSigningAsset::Xch), (1, 0, 0, 1, 0));
+    Ok(())
+}
+
+#[test]
 fn test_clear_signing_did_forged_lineage() -> Result<()> {
     use chia_puzzle_types::{EveProof, Proof, singleton::SingletonSolution};
     use clvm_traits::ToClvm;
