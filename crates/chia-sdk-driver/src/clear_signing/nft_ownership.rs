@@ -99,6 +99,21 @@ fn match_approvals(
     pending: &mut HashMap<(Bytes32, Bytes32, Bytes32), Vec<usize>>,
     assignments: &mut [NftOwnerAssignment],
 ) {
+    if !matches!(spend.asset, ParsedAsset::Nft(_) | ParsedAsset::Did(_)) {
+        return;
+    }
+    // Both halves of actions/update_nft.rs::assign_owner must come from this spend.
+    let conditions = spend.custody.conditions();
+    let created: HashSet<_> = conditions
+        .iter()
+        .filter_map(|condition| match condition {
+            Condition::CreatePuzzleAnnouncement(c) => Bytes32::try_from(&c.message).ok(),
+            _ => None,
+        })
+        .collect();
+    if created.is_empty() {
+        return;
+    }
     let (id, inner, approval) = match &spend.asset {
         ParsedAsset::Did(did) => (
             did.info.launcher_id,
@@ -120,15 +135,6 @@ fn match_approvals(
         }
         _ => return,
     };
-    // Both halves of actions/update_nft.rs::assign_owner must come from this spend.
-    let conditions = spend.custody.conditions();
-    let created: HashSet<_> = conditions
-        .iter()
-        .filter_map(|condition| match condition {
-            Condition::CreatePuzzleAnnouncement(c) => Bytes32::try_from(&c.message).ok(),
-            _ => None,
-        })
-        .collect();
     for condition in conditions {
         if let Condition::AssertPuzzleAnnouncement(c) = condition
             && let Some(indices) = pending.get_mut(&(id, inner.into(), c.announcement_id))

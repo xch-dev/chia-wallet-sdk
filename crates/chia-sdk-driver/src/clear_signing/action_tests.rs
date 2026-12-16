@@ -1016,6 +1016,54 @@ fn test_clear_signing_owner_did_and_send() -> Result<()> {
         let changes = super::nft_ownership::owner_assignments(&spends);
         assert_eq!(changes.iter().filter(|c| c.approval.is_some()).count(), 1);
     }
+    // The owner's assertion commits to the trade prices as well as both puzzle identities.
+    let mut repriced = tx.spends.clone();
+    let target = repriced
+        .iter_mut()
+        .find(|s| s.asset.coin() == first.coin)
+        .unwrap();
+    let crate::CustodyInfo::P2Singleton(p2) = &mut target.custody else {
+        unreachable!()
+    };
+    let transfer = p2
+        .conditions
+        .iter_mut()
+        .find_map(|c| match c {
+            chia_sdk_types::Condition::TransferNft(transfer) => Some(transfer),
+            _ => None,
+        })
+        .unwrap();
+    transfer
+        .trade_prices
+        .push(chia_sdk_types::conditions::TradePrice::new(
+            100,
+            chia_puzzles::SETTLEMENT_PAYMENT_HASH.into(),
+        ));
+    let assertion = crate::assignment_puzzle_announcement_id(first.coin.puzzle_hash, transfer);
+    let changes = super::nft_ownership::owner_assignments(&repriced);
+    assert_eq!(changes.len(), 2);
+    for change in changes {
+        assert_eq!(
+            change.approval.is_some(),
+            change.launcher_id == second.info.launcher_id
+        );
+    }
+    let approver = repriced
+        .iter_mut()
+        .find(|s| s.asset.coin() == did.coin)
+        .unwrap();
+    let crate::CustodyInfo::P2Singleton(p2) = &mut approver.custody else {
+        unreachable!()
+    };
+    p2.conditions
+        .push(chia_sdk_types::Condition::assert_puzzle_announcement(
+            assertion,
+        ));
+    assert_eq!(
+        super::nft_ownership::owner_assignments(&repriced),
+        tx.nft_owner_assignments
+    );
+
     let mut spends = tx.spends;
     let owner = spends
         .iter_mut()
