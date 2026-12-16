@@ -69,6 +69,8 @@ pub struct VaultTransaction {
     /// spends that aren't [`is_message_bound`](CustodyInfo::is_message_bound), if they're allowed, whose children aren't
     /// guaranteed.
     pub spends: Vec<VerifiedSpend>,
+    /// NFT ownership changes and verified approvals, independent of custody or mint provenance.
+    pub nft_owner_assignments: Vec<crate::NftOwnerAssignment>,
     /// The CAT TAILs run by verified spends, which issue or melt CATs. Each issuance records the coin id of the
     /// spend that output the `RUN_CAT_TAIL` condition, so callers can match it back to the corresponding
     /// [`VerifiedSpend`] by coin id if they want to. Its [`extra_delta`](Issuance::extra_delta) comes from the
@@ -1193,6 +1195,7 @@ fn parse_vault(
         custody_hash,
         vault_child: vault_spend.child,
         drop_coins: vault_spend.drop_coins,
+        nft_owner_assignments: super::nft_ownership::owner_assignments(&verified_spends),
         spends: verified_spends,
         issuances,
         asserted_payments,

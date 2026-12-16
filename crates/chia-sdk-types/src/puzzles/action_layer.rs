@@ -60,7 +60,6 @@
 
 mod action_layer_puzzle;
 mod actions;
-mod any_metadata_updater;
 mod cat_nft_metadata;
 mod compact_representation;
 mod default_finalizer;
@@ -77,7 +76,6 @@ mod uniqueness_prelauncher;
 
 pub use action_layer_puzzle::*;
 pub use actions::*;
-pub use any_metadata_updater::*;
 pub use cat_nft_metadata::*;
 pub use compact_representation::*;
 pub use default_finalizer::*;
@@ -94,7 +92,10 @@ pub use uniqueness_prelauncher::*;
 
 #[cfg(test)]
 mod tests {
-    use crate::assert_puzzle_hash;
+    use crate::{
+        assert_puzzle_hash,
+        puzzles::{ANY_METADATA_UPDATER, ANY_METADATA_UPDATER_HASH},
+    };
 
     use super::*;
 

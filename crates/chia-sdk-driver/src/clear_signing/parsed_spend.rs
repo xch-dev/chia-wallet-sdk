@@ -91,35 +91,7 @@ pub fn parse_spend(
         let Some((puzzle, solution)) = inner else {
             return Err(DriverError::InvalidLinkedCustody);
         };
-        if did.info.puzzle_hash() != spend.coin.puzzle_hash.into() {
-            return Err(DriverError::WrongPuzzleHash);
-        }
-        // The message commits to the coin id and delegated puzzle, not the
-        // singleton solution. Verify its proof before reporting the lineage.
-        let parent = match did.proof {
-            Proof::Eve(proof) => {
-                if did.coin.parent_coin_info != did.info.launcher_id {
-                    return Err(DriverError::InvalidSingletonStruct);
-                }
-                Coin::new(
-                    proof.parent_parent_coin_info,
-                    SINGLETON_LAUNCHER_HASH.into(),
-                    proof.parent_amount,
-                )
-            }
-            Proof::Lineage(proof) => Coin::new(
-                proof.parent_parent_coin_info,
-                SingletonArgs::curry_tree_hash(
-                    did.info.launcher_id,
-                    proof.parent_inner_puzzle_hash.into(),
-                )
-                .into(),
-                proof.parent_amount,
-            ),
-        };
-        if parent.coin_id() != did.coin.parent_coin_info {
-            return Err(DriverError::InvalidSingletonStruct);
-        }
+        verify_singleton(&did)?;
         asset = ParsedAsset::Did(did);
         inner_puzzle = puzzle;
         inner_solution = solution;
@@ -165,4 +137,42 @@ pub fn parse_spend(
         #[cfg(feature = "chip-0052")]
         partial_offer,
     })
+}
+
+pub(super) fn verify_singleton<I: SingletonInfo>(
+    singleton: &crate::Singleton<I>,
+) -> Result<clvm_utils::TreeHash, DriverError> {
+    let inner = singleton.info.inner_puzzle_hash();
+    if SingletonArgs::curry_tree_hash(singleton.info.launcher_id(), inner)
+        != singleton.coin.puzzle_hash.into()
+    {
+        return Err(DriverError::WrongPuzzleHash);
+    }
+    // The message commits to the coin id and delegated puzzle, not the
+    // singleton solution. Verify its proof before reporting the lineage.
+    let parent = match singleton.proof {
+        Proof::Eve(proof) => {
+            if singleton.coin.parent_coin_info != singleton.info.launcher_id() {
+                return Err(DriverError::InvalidSingletonStruct);
+            }
+            Coin::new(
+                proof.parent_parent_coin_info,
+                SINGLETON_LAUNCHER_HASH.into(),
+                proof.parent_amount,
+            )
+        }
+        Proof::Lineage(proof) => Coin::new(
+            proof.parent_parent_coin_info,
+            SingletonArgs::curry_tree_hash(
+                singleton.info.launcher_id(),
+                proof.parent_inner_puzzle_hash.into(),
+            )
+            .into(),
+            proof.parent_amount,
+        ),
+    };
+    if parent.coin_id() != singleton.coin.parent_coin_info {
+        return Err(DriverError::InvalidSingletonStruct);
+    }
+    Ok(inner)
 }

@@ -134,6 +134,15 @@ pub fn parse_children(
 
     let mut did_created = false;
     for condition in conditions {
+        // TRANSFER_NFT is interpreted by the ownership layer, not consensus.
+        // An unrecognized encoding must not silently preserve the old owner.
+        if matches!(asset, ParsedAsset::Nft(_))
+            && let Condition::Other(raw) = condition
+            && let Some((opcode, _)) = ctx.next(*raw)
+            && ctx.extract::<i8>(opcode).ok() == Some(-10)
+        {
+            return Err(DriverError::InvalidDelegatedSpendFormat);
+        }
         if let Condition::CreateCoin(condition) = condition {
             match &asset {
                 ParsedAsset::Did(parent) if condition.amount % 2 == 1 => {

@@ -2809,6 +2809,27 @@ export declare class NftMint {
   set transferCondition(value: TransferNft | undefined | null)
 }
 
+export declare class NftOwnerApproval {
+  clone(): NftOwnerApproval
+  asDid(): Did | null
+  asXchandles(): Nft | null
+  asOtherNft(): Buffer | null
+}
+
+export declare class NftOwnerAssignment {
+  clone(): NftOwnerAssignment
+  get coinId(): Buffer
+  set coinId(value: Uint8Array)
+  get launcherId(): Buffer
+  set launcherId(value: Uint8Array)
+  get previousOwner(): Buffer | null
+  set previousOwner(value: Uint8Array | undefined | null)
+  get newOwner(): Buffer | null
+  set newOwner(value: Uint8Array | undefined | null)
+  get approval(): NftOwnerApproval | null
+  set approval(value: NftOwnerApproval | undefined | null)
+}
+
 export declare class NotarizedPayment {
   clone(): NotarizedPayment
   constructor(nonce: Uint8Array, payments: Array<Payment>)
@@ -5091,7 +5112,7 @@ export declare class VaultOutput {
 export declare class VaultTransaction {
   clone(): VaultTransaction
   signsMessages(): boolean
-  constructor(launcherId: Uint8Array, custodyHash: Uint8Array | undefined | null, vaultChild: VaultOutput | undefined | null, dropCoins: Array<DropCoin>, spends: Array<VerifiedSpend>, issuances: Array<Issuance>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, linkedOffer: LinkedOffer | undefined | null, reservedFee: bigint, p2PuzzleHashes: Array<Uint8Array>, delegatedPuzzleHash: Uint8Array, signedMessages: Array<Uint8Array>, authorizationPath: Array<VaultAuthorization>, signingVault?: SigningVault | undefined | null)
+  constructor(launcherId: Uint8Array, custodyHash: Uint8Array | undefined | null, vaultChild: VaultOutput | undefined | null, dropCoins: Array<DropCoin>, spends: Array<VerifiedSpend>, nftOwnerAssignments: Array<NftOwnerAssignment>, issuances: Array<Issuance>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, linkedOffer: LinkedOffer | undefined | null, reservedFee: bigint, p2PuzzleHashes: Array<Uint8Array>, delegatedPuzzleHash: Uint8Array, signedMessages: Array<Uint8Array>, authorizationPath: Array<VaultAuthorization>, signingVault?: SigningVault | undefined | null)
   get launcherId(): Buffer
   set launcherId(value: Uint8Array)
   get custodyHash(): Buffer | null
@@ -5102,6 +5123,8 @@ export declare class VaultTransaction {
   set dropCoins(value: Array<DropCoin>)
   get spends(): Array<VerifiedSpend>
   set spends(value: Array<VerifiedSpend>)
+  get nftOwnerAssignments(): Array<NftOwnerAssignment>
+  set nftOwnerAssignments(value: Array<NftOwnerAssignment>)
   get issuances(): Array<Issuance>
   set issuances(value: Array<Issuance>)
   get assertedPayments(): Array<AssertedNotarizedPayment>

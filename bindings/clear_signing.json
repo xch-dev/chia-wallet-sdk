@@ -260,6 +260,24 @@
       }
     }
   },
+  "NftOwnerAssignment": {
+    "type": "class",
+    "fields": {
+      "coin_id": "Bytes32",
+      "launcher_id": "Bytes32",
+      "previous_owner": "Option<Bytes32>",
+      "new_owner": "Option<Bytes32>",
+      "approval": "Option<NftOwnerApproval>"
+    }
+  },
+  "NftOwnerApproval": {
+    "type": "class",
+    "methods": {
+      "as_did": { "return": "Option<Did>" },
+      "as_xchandles": { "return": "Option<Nft>" },
+      "as_other_nft": { "return": "Option<Bytes32>" }
+    }
+  },
   "VaultTransaction": {
     "type": "class",
     "new": true,
@@ -269,6 +287,7 @@
       "vault_child": "Option<VaultOutput>",
       "drop_coins": "Vec<DropCoin>",
       "spends": "Vec<VerifiedSpend>",
+      "nft_owner_assignments": "Vec<NftOwnerAssignment>",
       "issuances": "Vec<Issuance>",
       "asserted_payments": "Vec<AssertedNotarizedPayment>",
       "received_payments": "Vec<AssertedPayment>",

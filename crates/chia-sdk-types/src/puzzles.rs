@@ -126,6 +126,9 @@ pub use p2_controller_puzzle::*;
 #[cfg(feature = "chip-0037")]
 pub use p2_eip712_message::*;
 
+mod any_metadata_updater;
+pub use any_metadata_updater::*;
+
 #[cfg(feature = "action-layer")]
 mod action_layer;
 

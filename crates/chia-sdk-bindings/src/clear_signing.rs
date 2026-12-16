@@ -317,12 +317,52 @@ pub fn calculate_vault_start_recovery_message(
 }
 
 #[derive(Clone)]
+pub struct NftOwnerAssignment {
+    pub coin_id: Bytes32,
+    pub launcher_id: Bytes32,
+    pub previous_owner: Option<Bytes32>,
+    pub new_owner: Option<Bytes32>,
+    pub approval: Option<NftOwnerApproval>,
+}
+
+#[derive(Clone)]
+pub enum NftOwnerApproval {
+    Did(Did),
+    XcHandles(Nft),
+    OtherNft(Bytes32),
+}
+
+impl NftOwnerApproval {
+    pub fn as_did(&self) -> Result<Option<Did>> {
+        Ok(match self {
+            Self::Did(did) => Some(did.clone()),
+            _ => None,
+        })
+    }
+
+    pub fn as_xchandles(&self) -> Result<Option<Nft>> {
+        Ok(match self {
+            Self::XcHandles(nft) => Some(nft.clone()),
+            _ => None,
+        })
+    }
+
+    pub fn as_other_nft(&self) -> Result<Option<Bytes32>> {
+        Ok(match self {
+            Self::OtherNft(id) => Some(*id),
+            _ => None,
+        })
+    }
+}
+
+#[derive(Clone)]
 pub struct VaultTransaction {
     pub launcher_id: Bytes32,
     pub custody_hash: Option<Bytes32>,
     pub vault_child: Option<VaultOutput>,
     pub drop_coins: Vec<DropCoin>,
     pub spends: Vec<VerifiedSpend>,
+    pub nft_owner_assignments: Vec<NftOwnerAssignment>,
     pub issuances: Vec<Issuance>,
     pub asserted_payments: Vec<AssertedNotarizedPayment>,
     pub received_payments: Vec<AssertedPayment>,
@@ -357,6 +397,25 @@ impl VaultTransaction {
                 .into_iter()
                 .map(|spend| VerifiedSpend::from_sdk(ctx, clvm, spend))
                 .collect::<Result<_>>()?,
+            nft_owner_assignments: value
+                .nft_owner_assignments
+                .into_iter()
+                .map(|assignment| NftOwnerAssignment {
+                    coin_id: assignment.coin_id,
+                    launcher_id: assignment.launcher_id,
+                    previous_owner: assignment.previous_owner,
+                    new_owner: assignment.new_owner,
+                    approval: assignment.approval.map(|approval| match approval {
+                        sdk::NftOwnerApproval::Did(did) => {
+                            NftOwnerApproval::Did(did.as_program(clvm))
+                        }
+                        sdk::NftOwnerApproval::XcHandles(nft) => {
+                            NftOwnerApproval::XcHandles(nft.as_program(clvm))
+                        }
+                        sdk::NftOwnerApproval::OtherNft(id) => NftOwnerApproval::OtherNft(id),
+                    }),
+                })
+                .collect(),
             issuances: value.issuances.into_iter().map(Into::into).collect(),
             asserted_payments: value
                 .asserted_payments

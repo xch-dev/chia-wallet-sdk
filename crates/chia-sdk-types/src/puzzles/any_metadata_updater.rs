@@ -9,7 +9,7 @@ use crate::Mod;
 /// is, keeps the same updater, and outputs no conditions.
 ///
 /// `CATalog` registration NFTs are minted with this updater so their first owner can set
-/// the [`CatNftMetadata`](crate::puzzles::CatNftMetadata).
+/// the `CatNftMetadata`.
 pub const ANY_METADATA_UPDATER: [u8; 23] = hex!(
     "
     ff04ffff04ff0bffff04ff05ff808080ffff01ff808080
