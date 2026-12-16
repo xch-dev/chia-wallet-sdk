@@ -1,4 +1,8 @@
-use std::{cmp::Ordering, fmt};
+use std::{
+    cmp::Ordering,
+    fmt,
+    hash::{Hash, Hasher},
+};
 
 use clvm_traits::{FromClvm, FromClvmError, ToClvm, ToClvmError};
 use clvm_utils::{ToTreeHash, TreeHash, tree_hash};
@@ -83,6 +87,13 @@ impl fmt::Display for HashedPtr {
 impl PartialEq for HashedPtr {
     fn eq(&self, other: &Self) -> bool {
         self.tree_hash == other.tree_hash
+    }
+}
+
+// Equality is by tree hash, so hashing must be too.
+impl Hash for HashedPtr {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.tree_hash.hash(state);
     }
 }
 
