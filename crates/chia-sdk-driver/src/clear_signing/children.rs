@@ -279,15 +279,9 @@ fn did_child(
         return Err(DriverError::MissingChild);
     }
     let p2_condition = CreateCoin::new(info.p2_puzzle_hash, condition.amount, condition.memos);
-    let mut memos = parse_memos(reveals, ctx, p2_condition, true);
-    // Sage wallets may use either push-through hint flag. Both versions must
-    // reproduce the actual clawback hash before the receiver can be displayed.
-    if memos.clawback.is_none() && memos.fixed_conditions.is_none() {
-        let unhinted = parse_memos(reveals, ctx, p2_condition, false);
-        if unhinted.clawback.is_some() {
-            memos = unhinted;
-        }
-    }
+    // Sage wallets may use either push-through hint flag.
+    let memos =
+        super::memos::parse_memos_with_flags(reveals, ctx, p2_condition, true, &[true, false]);
     let transfer_type =
         calculate_transfer_type(reveals, &memos, None, condition.amount, Some(info))?;
     Ok(ParsedChild {
@@ -325,12 +319,12 @@ fn did_destination(
         return Ok(next);
     }
     if let Ok((memo, _)) = <(NodePtr, NodePtr)>::from_clvm(ctx, rest) {
-        if let Ok((sender, (seconds, ()))) = <(Bytes32, (u64, ()))>::from_clvm(ctx, memo) {
-            for hinted in [true, false] {
-                let clawback = ClawbackV2::new(sender, hint, seconds, output.amount, hinted);
-                if let Some(next) = candidate(clawback.tree_hash().into()) {
-                    return Ok(next);
-                }
+        for hinted in [true, false] {
+            if let Some(clawback) =
+                ClawbackV2::memo_candidate(ctx, memo, hint, output.amount, hinted)
+                && let Some(next) = candidate(clawback.tree_hash().into())
+            {
+                return Ok(next);
             }
         }
         if !reveals.fixed_by_hint.is_empty() {

@@ -355,3 +355,90 @@ fn did_melt_requires_exactly_one_marker_and_no_continuation() -> Result<()> {
     }
     Ok(())
 }
+
+#[rstest::rstest]
+fn did_request_without_settlement_spend(#[values(false, true)] asserted: bool) -> Result<()> {
+    use chia_protocol::{Coin, CoinSpend};
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
+    let bob = TestVault::mint(&mut sim, &mut ctx, 3)?;
+    let did = create_did(&mut sim, &mut ctx, &alice)?;
+    let settlement = DidInfo {
+        p2_puzzle_hash: SETTLEMENT_PAYMENT_HASH.into(),
+        ..did.info
+    };
+    let destination = DidInfo {
+        p2_puzzle_hash: bob.p2_puzzle_hash,
+        ..did.info
+    };
+    let actions = [Action::send(
+        Id::Xch,
+        SETTLEMENT_PAYMENT_HASH.into(),
+        3,
+        Memos::None,
+    )];
+    let mut spends = Spends::new(bob.p2_puzzle_hash);
+    bob.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+    let payment = NotarizedPayment::new(
+        spends.xch.items[0].asset.coin_id(),
+        vec![
+            Payment::new(
+                destination.inner_puzzle_hash().into(),
+                1,
+                ctx.hint(bob.p2_puzzle_hash)?,
+            ),
+            Payment::new(bob.p2_puzzle_hash, 2, Memos::None),
+        ],
+    );
+    if asserted {
+        spends
+            .conditions
+            .required
+            .push(Condition::assert_puzzle_announcement(announcement_id(
+                settlement.puzzle_hash().into(),
+                tree_hash_notarized_payment(&ctx, &payment),
+            )));
+    }
+    let mut result =
+        bob.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let puzzle = settlement
+        .into_layers(SettlementLayer)
+        .construct_puzzle(&mut ctx)?;
+    result.spend_bundle.coin_spends.push(CoinSpend::new(
+        Coin::new(Bytes32::default(), settlement.puzzle_hash().into(), 0),
+        ctx.serialize(&puzzle)?,
+        ctx.serialize(&SettlementPaymentsSolution::new(vec![payment]))?,
+    ));
+    let tx = parse(&mut ctx, &bob, &result)?;
+    if !asserted {
+        assert!(tx.asserted_payments.is_empty());
+        assert!(tx.received_payments.is_empty());
+        return Ok(());
+    }
+    assert_eq!(tx.asserted_payments.len(), 1);
+    assert_eq!(tx.received_payments.len(), 2);
+    for (payment, (asset, amount)) in tx.received_payments.iter().zip([
+        (
+            ClearSigningAsset::Did {
+                launcher_id: did.info.launcher_id,
+            },
+            1,
+        ),
+        (ClearSigningAsset::Xch, 2),
+    ]) {
+        assert_eq!(payment.asset, asset);
+        assert_eq!(payment.payment.puzzle_hash, bob.p2_puzzle_hash);
+        assert_eq!(payment.payment.amount, amount);
+        assert!(payment.nonce_bound);
+        assert_eq!(
+            tx.asset_flows
+                .iter()
+                .find(|f| f.asset == asset)
+                .unwrap()
+                .received_amount,
+            u128::from(amount)
+        );
+    }
+    Ok(())
+}

@@ -286,17 +286,24 @@ impl Reveals {
     /// [`reveal_p2_conditions_or_singleton_fixed_path`](Self::reveal_p2_conditions_or_singleton_fixed_path) instead
     /// when its conditions hash is known. A fixed path that was already revealed stays revealed.
     pub fn reveal_p2_conditions_or_singleton(&mut self, p2: P2ConditionsOrSingleton) {
+        self.fixed_entry(p2)
+            .or_insert(RevealedP2Puzzle::P2ConditionsOrSingleton {
+                p2,
+                fixed_path_version: None,
+            });
+    }
+
+    fn fixed_entry(
+        &mut self,
+        p2: P2ConditionsOrSingleton,
+    ) -> std::collections::hash_map::Entry<'_, TreeHash, RevealedP2Puzzle> {
+        let hash = p2.tree_hash();
         let hint = P2Singleton::new(p2.launcher_id, p2.nonce)
             .tree_hash()
             .into();
         self.fixed_by_hint
-            .insert((hint, p2.fixed_conditions_hash), p2.tree_hash().into());
-        self.p2_puzzles.entry(p2.tree_hash()).or_insert(
-            RevealedP2Puzzle::P2ConditionsOrSingleton {
-                p2,
-                fixed_path_version: None,
-            },
-        );
+            .insert((hint, p2.fixed_conditions_hash), hash.into());
+        self.p2_puzzles.entry(hash)
     }
 
     /// Reveals a p2 conditions or singleton puzzle along with the tree hash of the conditions that its fixed path
@@ -322,14 +329,11 @@ impl Reveals {
             .match_conditions_hash(conditions_hash.into())
             .ok_or(DriverError::WrongP2ConditionsOrSingletonFixedPath)?;
 
-        self.reveal_p2_conditions_or_singleton(p2);
-        self.p2_puzzles.insert(
-            p2.tree_hash(),
-            RevealedP2Puzzle::P2ConditionsOrSingleton {
+        self.fixed_entry(p2)
+            .insert_entry(RevealedP2Puzzle::P2ConditionsOrSingleton {
                 p2,
                 fixed_path_version: Some(version),
-            },
-        );
+            });
 
         Ok(())
     }
@@ -433,7 +437,8 @@ impl Reveals {
         Ok(())
     }
 
-    /// The notarized payments of every revealed settlement spend, whether or not they're asserted.
+    /// Revealed settlement payments for assets understood by the offer builder. DID payments
+    /// are tracked with their settlement state separately for clear signing.
     pub fn requested_payments(&self) -> &RequestedPayments {
         &self.requested_payments
     }
