@@ -285,7 +285,7 @@ fn test_clear_signing_mint_nft_from_nft() -> Result<()> {
         match &mut solution.lineage_proof {
             chia_puzzle_types::Proof::Eve(proof) => proof.parent_amount += 2,
             chia_puzzle_types::Proof::Lineage(proof) => {
-                proof.parent_inner_puzzle_hash = Bytes32::default()
+                proof.parent_inner_puzzle_hash = Bytes32::default();
             }
         }
         spend.solution = ctx.serialize(&solution)?;
