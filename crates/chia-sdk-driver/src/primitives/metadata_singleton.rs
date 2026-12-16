@@ -381,6 +381,11 @@ impl Launcher {
         metadata_updater_puzzle_hash: Bytes32,
         p2_puzzle_hash: Bytes32,
     ) -> Result<(Conditions, MetadataSingleton), DriverError> {
+        let amount = self.singleton_amount();
+        if amount.is_multiple_of(2) {
+            return Err(DriverError::InvalidMetadataSingletonAmount(amount));
+        }
+
         let launcher_coin = self.coin();
 
         let info = MetadataSingletonInfo::new(

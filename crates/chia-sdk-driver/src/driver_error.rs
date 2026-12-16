@@ -79,6 +79,10 @@ pub enum DriverError {
     )]
     InvalidFusion,
 
+    /// The singleton puzzle requires an odd eve amount.
+    #[error("the metadata singleton has an amount of {0}, but it must be odd")]
+    InvalidMetadataSingletonAmount(u64),
+
     /// A fusion is launched or parsed with an even singleton amount, which the singleton puzzle
     /// would never allow to be spent.
     #[error("the fusion singleton has an amount of {0}, but it must be odd")]

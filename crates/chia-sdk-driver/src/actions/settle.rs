@@ -147,6 +147,9 @@ impl SpendAction for SettleAction {
                 spends.outputs.options.insert(self.id, option);
             }
         } else if let Some(singleton) = spends.metadata_singletons.get_mut(&self.id) {
+            if singleton.last()?.child_info.destination.is_some() {
+                return Err(DriverError::NoSourceForOutput);
+            }
             // A settlement may be split over multiple nonces. Even XCH outputs can
             // follow the odd child, so reuse the settlement spend in either order.
             let source = if singleton.last()?.kind.is_settlement() {

@@ -531,26 +531,16 @@ impl Offer {
             }
         }
 
-        for &launcher_id in self
-            .offered_coins
-            .metadata_singletons
-            .keys()
-            .chain(self.requested_payments.metadata_singletons.keys())
-            .collect::<IndexSet<_>>()
-        {
-            let is_offered = self
-                .offered_coins
-                .metadata_singletons
-                .contains_key(&launcher_id);
-            let is_requested = self
-                .requested_payments
-                .metadata_singletons
-                .contains_key(&launcher_id);
-
-            if is_offered && !is_requested {
-                arbitrage.requested.metadata_singletons.push(launcher_id);
-            } else if !is_offered && is_requested {
-                arbitrage.offered.metadata_singletons.push(launcher_id);
+        let offered = &self.offered_coins.metadata_singletons;
+        let requested = &self.requested_payments.metadata_singletons;
+        for &id in offered.keys() {
+            if !requested.contains_key(&id) {
+                arbitrage.requested.metadata_singletons.push(id);
+            }
+        }
+        for &id in requested.keys() {
+            if !offered.contains_key(&id) {
+                arbitrage.offered.metadata_singletons.push(id);
             }
         }
 

@@ -1155,3 +1155,51 @@ fn test_metadata_singleton_settlement_amounts() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn test_metadata_singleton_eve_amount() -> Result<()> {
+    let ctx = &mut SpendContext::new();
+    let launch = |ctx: &mut SpendContext, amount| {
+        Launcher::new(Bytes32::default(), 2)
+            .with_singleton_amount(amount)
+            .create_eve_metadata_singleton(
+                ctx,
+                HashedPtr::NIL,
+                NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+                Bytes32::default(),
+            )
+    };
+    for amount in [0, 2] {
+        assert!(launch(ctx, amount).is_err());
+        assert!(ctx.take().is_empty());
+    }
+    assert_eq!(launch(ctx, 1)?.1.coin.amount, 1);
+    Ok(())
+}
+
+#[test]
+fn test_metadata_singleton_conflicting_destinations() -> Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    for owner in [alice.puzzle_hash, SETTLEMENT_PAYMENT_HASH.into()] {
+        let coin = create_nft0(&mut sim, ctx, owner)?;
+        let id = Id::Existing(coin.info.launcher_id);
+        let send = Action::send(id, alice.puzzle_hash, 1, Memos::None);
+        for other in [
+            Action::send(id, Bytes32::default(), 1, Memos::None),
+            Action::settle(
+                id,
+                NotarizedPayment::new(
+                    Bytes32::default(),
+                    vec![Payment::new(Bytes32::default(), 1, Memos::None)],
+                ),
+            ),
+        ] {
+            let mut spends = Spends::new(owner);
+            spends.add(coin);
+            assert!(spends.apply(ctx, &[send.clone(), other]).is_err());
+        }
+    }
+    Ok(())
+}
