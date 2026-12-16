@@ -737,8 +737,24 @@ for (const kind of ["did", "xchandles", "ordinary"]) {
       kind === "ordinary" ? owner.info.launcherId : null,
     );
 
+    const ownerId = Id.existing(owner.info.launcherId);
+    const again = alice.spends(clvm);
+    again.addNft(spend.outputs.nft(id));
+    if (kind === "did") again.addDid(spend.outputs.did(ownerId));
+    else again.addNft(spend.outputs.nft(ownerId));
+    const renewed = alice.spend(
+      sim,
+      clvm,
+      [Action.updateNft(id, [], new TransferNftById(ownerId, []))],
+      again,
+    );
+    const [reapproval] = renewed.tx.nftOwnerAssignments;
+    t.deepEqual(reapproval.previousOwner, owner.info.launcherId);
+    t.deepEqual(reapproval.newOwner, owner.info.launcherId);
+    t.truthy(reapproval.approval);
+
     const spends = alice.spends(clvm);
-    spends.addNft(spend.outputs.nft(id));
+    spends.addNft(renewed.outputs.nft(id));
     const cleared = alice.spend(
       sim,
       clvm,

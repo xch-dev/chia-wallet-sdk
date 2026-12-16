@@ -30,7 +30,7 @@ pub struct NftOwnerAssignment {
 pub enum NftOwnerApproval {
     /// A verified DID spend.
     Did(Did),
-    /// A verified NFT using the Any metadata updater, the XCHandles display convention.
+    /// A verified NFT using the Any metadata updater, the `XCHandles` display convention.
     /// This is not proof of registry provenance.
     XcHandles(Nft),
     /// Another verified NFT, unclassified beyond its launcher id.
@@ -44,15 +44,21 @@ pub(super) fn owner_assignments(spends: &[VerifiedSpend]) -> Vec<NftOwnerAssignm
         let ParsedAsset::Nft(nft) = &spend.asset else {
             continue;
         };
-        let Some(transfer) =
-            spend
-                .custody
-                .conditions()
-                .iter()
-                .find_map(|condition| match condition {
-                    Condition::TransferNft(transfer) => Some(transfer),
-                    _ => None,
-                })
+        // The singleton may melt instead of continuing. A transfer condition alone
+        // cannot establish an owner for a child that doesn't exist.
+        let Some(child) = spend.children.iter().find_map(|child| match &child.asset {
+            ParsedAsset::Nft(child) if child.info.launcher_id == nft.info.launcher_id => {
+                Some(child)
+            }
+            _ => None,
+        }) else {
+            continue;
+        };
+        let Some(transfer) = spend
+            .custody
+            .conditions()
+            .iter()
+            .find_map(Condition::as_transfer_nft)
         else {
             continue;
         };
@@ -72,7 +78,7 @@ pub(super) fn owner_assignments(spends: &[VerifiedSpend]) -> Vec<NftOwnerAssignm
             coin_id: nft.coin.coin_id(),
             launcher_id: nft.info.launcher_id,
             previous_owner: nft.info.current_owner,
-            new_owner: transfer.launcher_id,
+            new_owner: child.info.current_owner,
             approval: None,
         });
     }
@@ -101,16 +107,16 @@ fn match_approvals(
         ),
         ParsedAsset::Nft(nft) => {
             // A solution can supply arbitrary lineage even when its delegated conditions match.
-            if verify_singleton(nft).is_err() {
+            let Ok(inner) = verify_singleton(nft) else {
                 return;
-            }
+            };
             let approval =
                 if nft.info.metadata_updater_puzzle_hash == ANY_METADATA_UPDATER_HASH.into() {
                     NftOwnerApproval::XcHandles(*nft)
                 } else {
                     NftOwnerApproval::OtherNft(nft.info.launcher_id)
                 };
-            (nft.info.launcher_id, nft.info.inner_puzzle_hash(), approval)
+            (nft.info.launcher_id, inner, approval)
         }
         _ => return,
     };

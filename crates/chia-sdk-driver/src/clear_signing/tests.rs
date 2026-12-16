@@ -4792,6 +4792,7 @@ fn test_clear_signing_nft_offer() -> Result<()> {
         result.delegated_spend,
     )?;
 
+    assert!(tx.nft_owner_assignments.is_empty());
     assert_eq!(tx.spends.len(), 1);
 
     let spend = &tx.spends[0];
@@ -7843,5 +7844,56 @@ fn test_clear_signing_unknown_tail_spend_doesnt_bind_nonce() -> Result<()> {
     assert_eq!(tx.received_payments.len(), 1);
     assert!(!tx.received_payments[0].nonce_bound);
 
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_owner_unparsed_transfer() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 2)?;
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[
+            Action::create_empty_did(),
+            Action::mint_empty_nft(),
+            Action::update_nft(
+                Id::New(1),
+                vec![],
+                Some(TransferNftById::new(Some(Id::New(0)), vec![])),
+            ),
+        ],
+    )?;
+    let nft = result.outputs.nfts[&Id::New(1)];
+    assert!(nft.info.current_owner.is_some());
+
+    // The transfer program ignores the inner hash for a removal, but the typed
+    // condition cannot represent this one-byte hash. Don't silently retain the owner.
+    let raw = ctx.alloc(&clvm_list!(-10, NodePtr::NIL, NodePtr::NIL, 1))?;
+    let delegated =
+        ctx.delegated_spend(Conditions::new().with(Condition::Other(raw)).create_coin(
+            alice.p2_puzzle_hash,
+            1,
+            Memos::None,
+        ))?;
+    let TestP2Puzzle::P2Singleton(p2) = alice.p2_puzzles[&alice.p2_puzzle_hash.into()] else {
+        unreachable!()
+    };
+    let inner = p2.spend(&mut ctx, alice.info.custody_hash.into(), 1, delegated)?;
+    let _ = nft.spend(&mut ctx, inner)?;
+    let spends = ctx.take();
+    let reveals = Reveals::from_coin_spends(&mut ctx, &spends)?;
+    let coin_id = ctx.alloc(&nft.coin.coin_id())?;
+    let message = ctx.tree_hash(delegated.puzzle).to_vec().into();
+    let vault_spend = ctx.delegated_spend(
+        Conditions::new()
+            .send_message(23, message, vec![coin_id])
+            .create_coin(alice.info.custody_hash.into(), 1, Memos::None),
+    )?;
+    assert!(matches!(
+        parse_vault_transaction(reveals, &mut ctx, alice.info.launcher_id, vault_spend),
+        Err(DriverError::InvalidDelegatedSpendFormat)
+    ));
     Ok(())
 }

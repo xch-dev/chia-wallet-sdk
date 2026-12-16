@@ -1092,6 +1092,16 @@ fn test_clear_signing_owner_nft_replace_and_clear() -> Result<()> {
                 approval,
             }]
         );
+        // A transfer condition without a continuing NFT cannot establish a new owner.
+        let mut no_child = tx.spends.clone();
+        no_child
+            .iter_mut()
+            .find(|s| s.asset.coin() == nft.coin)
+            .unwrap()
+            .children
+            .clear();
+        assert!(super::nft_ownership::owner_assignments(&no_child).is_empty());
+
         if let Some(owner) = owner {
             use chia_puzzle_types::{Proof, singleton::SingletonSolution};
             use clvm_traits::ToClvm;

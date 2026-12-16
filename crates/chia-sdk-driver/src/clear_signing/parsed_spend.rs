@@ -141,8 +141,11 @@ pub fn parse_spend(
 
 pub(super) fn verify_singleton<I: SingletonInfo>(
     singleton: &crate::Singleton<I>,
-) -> Result<(), DriverError> {
-    if singleton.info.puzzle_hash() != singleton.coin.puzzle_hash.into() {
+) -> Result<clvm_utils::TreeHash, DriverError> {
+    let inner = singleton.info.inner_puzzle_hash();
+    if SingletonArgs::curry_tree_hash(singleton.info.launcher_id(), inner)
+        != singleton.coin.puzzle_hash.into()
+    {
         return Err(DriverError::WrongPuzzleHash);
     }
     // The message commits to the coin id and delegated puzzle, not the
@@ -171,5 +174,5 @@ pub(super) fn verify_singleton<I: SingletonInfo>(
     if parent.coin_id() != singleton.coin.parent_coin_info {
         return Err(DriverError::InvalidSingletonStruct);
     }
-    Ok(())
+    Ok(inner)
 }
