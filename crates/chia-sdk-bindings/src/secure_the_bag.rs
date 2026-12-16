@@ -282,7 +282,7 @@ impl SecuredMint {
         }
     }
 
-    fn with_sdk<T>(&self, f: impl FnOnce(sdk::SecuredMint) -> T) -> T {
+    pub(crate) fn with_sdk<T>(&self, f: impl FnOnce(sdk::SecuredMint) -> T) -> T {
         let ctx = self.metadata.0.lock().unwrap();
         f(self.as_sdk(&ctx))
     }

@@ -36,6 +36,11 @@
           "conditions_hash": "Bytes32"
         }
       },
+      "reveal_secured_mint": {
+        "args": {
+          "mint": "SecuredMint"
+        }
+      },
       "reveal_bag": {
         "args": {
           "bag": "SecureTheBag"
@@ -269,6 +274,8 @@
       "vault_child": "Option<VaultOutput>",
       "drop_coins": "Vec<DropCoin>",
       "spends": "Vec<VerifiedSpend>",
+      "nft_mints": "Vec<VerifiedNftMint>",
+      "secured_nft_mints": "Vec<SecuredNftMint>",
       "issuances": "Vec<Issuance>",
       "asserted_payments": "Vec<AssertedNotarizedPayment>",
       "received_payments": "Vec<AssertedPayment>",
@@ -491,6 +498,25 @@
       "nonce": "usize",
       "fixed_conditions": "Vec<Program>",
       "settlement_amount": "u64"
+    }
+  },
+  "SecuredNftMint": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "root_coin_id": "Bytes32",
+      "pre_launcher": "Coin",
+      "launcher_id": "Bytes32",
+      "minter": "Option<ParsedAsset>"
+    }
+  },
+  "VerifiedNftMint": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "launcher_id": "Bytes32",
+      "eve_coin_id": "Bytes32",
+      "minter": "Option<ParsedAsset>"
     }
   },
   "Issuance": {

@@ -37,6 +37,7 @@ import {
   RequestedPayments,
   Reveals,
   SecureTheBag,
+  SecuredMint,
   sha256,
   Signature,
   Simulator,
@@ -249,8 +250,16 @@ test("parses a vault transaction funding a secure the bag", (t) => {
     1000n,
   );
 
+  const mint = new SecuredMint(
+    clvm.nil(),
+    Constants.nftMetadataUpdaterDefaultHash(),
+    bob.puzzleHash,
+    250,
+    carol.puzzleHash,
+  );
   const bag = new SecureTheBag(BagFormat.legacy(null, true), BagAsset.xch(), [
-    new BagPayment(bob.puzzleHash, 600n),
+    new BagPayment(bob.puzzleHash, 599n),
+    mint.bagPayment(),
     new BagPayment(carol.puzzleHash, 300n),
     new BagPayment(coin.puzzleHash, 100n),
   ]);
@@ -282,6 +291,7 @@ test("parses a vault transaction funding a secure the bag", (t) => {
 
   const reveals = Reveals.fromCoinSpends(clvm, clvm.coinSpends());
   reveals.revealBag(bag);
+  reveals.revealSecuredMint(mint);
 
   const tx = parseVaultTransaction(
     clvm,
@@ -290,6 +300,10 @@ test("parses a vault transaction funding a secure the bag", (t) => {
     delegatedSpend,
   );
 
+  t.is(tx.securedNftMints.length, 1);
+  const [secured] = tx.securedNftMints;
+  t.deepEqual(secured.preLauncher.puzzleHash, mint.preLauncherPuzzleHash());
+  t.deepEqual(secured.launcherId, mint.output(secured.preLauncher).launcher.coinId());
   t.is(tx.spends.length, 1);
   const [child] = tx.spends[0].children;
   t.deepEqual(child.memos.p2PuzzleHash, bag.rootHash());

@@ -74,8 +74,8 @@ pub struct OfferPreSplitInfo {
 /// The payments of a revealed Secure the Bag, whose root coin is created by a verified spend.
 ///
 /// The root coin's puzzle hash commits to every payment and its amount is the bag's total, so once the root exists,
-/// anyone can unroll it into exactly these payments. Unrolling it takes further spends, which aren't part of this
-/// transaction.
+/// anyone can unroll it into exactly these payments. Unrolling it takes further spends, which can happen in this
+/// transaction or later.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecureTheBagInfo {
     /// The format of the bag, which determines how its tree of nodes is built.

@@ -2,9 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use chia_protocol::{Bytes, Bytes32, Coin};
 use chia_puzzle_types::{
+    Proof,
     cat::CatSolution,
     singleton::{SingletonArgs, SingletonStruct},
 };
+use chia_puzzles::SINGLETON_LAUNCHER_HASH;
 use chia_sdk_types::{Condition, Mod, puzzles::SingletonMember};
 use clvm_traits::{FromClvm, ToClvm, clvm_quote};
 use clvm_utils::{ToTreeHash, tree_hash};
@@ -69,6 +71,10 @@ pub struct VaultTransaction {
     /// spends that aren't [`is_message_bound`](CustodyInfo::is_message_bound), if they're allowed, whose children aren't
     /// guaranteed.
     pub spends: Vec<VerifiedSpend>,
+    /// NFT mints linked through a verified launcher output to an eve spend.
+    pub nft_mints: Vec<VerifiedNftMint>,
+    /// Mints secured by bag roots. These may be unrolled later, so only the root is counted in asset flows.
+    pub secured_nft_mints: Vec<SecuredNftMint>,
     /// The CAT TAILs run by verified spends, which issue or melt CATs. Each issuance records the coin id of the
     /// spend that output the `RUN_CAT_TAIL` condition, so callers can match it back to the corresponding
     /// [`VerifiedSpend`] by coin id if they want to. Its [`extra_delta`](Issuance::extra_delta) comes from the
@@ -199,10 +205,10 @@ pub struct AssetFlow {
     /// by another verified spend).
     pub input_amount: u128,
     /// The total amount of the children of verified spends that aren't spent again within the verified spends,
-    /// plus drop coins for XCH. Children sent to the settlement payments puzzle are left out, since they're paid
-    /// out by asserted payments instead.
+    /// excluding matched NFT launchers, plus drop coins for XCH. Children sent to the settlement payments
+    /// puzzle are left out, since they're paid out by asserted payments instead.
     pub output_amount: u128,
-    /// The amount created by issuances: CATs issued with a TAIL, or for XCH, the value of CATs melted back into XCH.
+    /// The amount created by NFT mints, CATs issued with a TAIL, or for XCH, the value of CATs melted back into XCH.
     pub issued_amount: u128,
     /// The amount destroyed by issuances: CATs melted with a TAIL, or for XCH, the value that was turned into CATs
     /// or NFTs (for example, by issuing a CAT or minting an NFT from an XCH coin).
@@ -1165,7 +1171,10 @@ fn parse_vault(
         }
     }
 
+    let secured_nft_mints = secured_nft_mints(&reveals, &verified_spends);
+    let nft_mints = verified_nft_mints(&verified_spends);
     let asset_flows = build_asset_flows(
+        &nft_mints,
         &verified_spends,
         &split_payments.received_payments,
         &split_payments.external_payments,
@@ -1189,6 +1198,8 @@ fn parse_vault(
         vault_child: vault_spend.child,
         drop_coins: vault_spend.drop_coins,
         spends: verified_spends,
+        nft_mints,
+        secured_nft_mints,
         issuances,
         asserted_payments,
         received_payments: split_payments.received_payments,
@@ -1278,6 +1289,35 @@ fn verify_spend(
     let Some(custody) = parsed_spend.custody else {
         return Ok(None);
     };
+
+    // The message commits to the NFT coin, but the proof comes from an unsigned solution.
+    // Check it before exposing the NFT as a minter or using its eve status for accounting.
+    if let ParsedAsset::Nft(nft) = &parsed_spend.asset {
+        let parent = match nft.proof {
+            Proof::Eve(proof) => {
+                if nft.coin.parent_coin_info != nft.info.launcher_id {
+                    return Err(DriverError::InvalidNftLineage);
+                }
+                Coin::new(
+                    proof.parent_parent_coin_info,
+                    SINGLETON_LAUNCHER_HASH.into(),
+                    proof.parent_amount,
+                )
+            }
+            Proof::Lineage(proof) => Coin::new(
+                proof.parent_parent_coin_info,
+                SingletonArgs::curry_tree_hash(
+                    nft.info.launcher_id,
+                    proof.parent_inner_puzzle_hash.into(),
+                )
+                .into(),
+                proof.parent_amount,
+            ),
+        };
+        if parent.coin_id() != nft.coin.parent_coin_info {
+            return Err(DriverError::InvalidNftLineage);
+        }
+    }
 
     let conditions = custody.conditions();
 
@@ -1480,7 +1520,128 @@ struct AssetFlowTotals {
     paid_amount: u128,
 }
 
-fn build_asset_flows(
+/// A one-mojo Secure the Mint commitment. The root is guaranteed to be created, but the
+/// unroll, launcher and eve spends need not be included even if they were revealed.
+#[derive(Debug, Clone)]
+pub struct SecuredNftMint {
+    /// The verified XCH root that funds this payment.
+    pub root_coin_id: Bytes32,
+    /// The payment coin derived from the committed tree.
+    pub pre_launcher: Coin,
+    /// The NFT's launcher id if the payment is unrolled and minted.
+    pub launcher_id: Bytes32,
+    /// The singleton that created the root, if any, as in [`VerifiedNftMint::minter`].
+    pub minter: Option<ParsedAsset>,
+}
+
+fn secured_nft_mints(reveals: &Reveals, spends: &[VerifiedSpend]) -> Vec<SecuredNftMint> {
+    let mut mints = Vec::new();
+    if reveals.secured_mints.is_empty() {
+        return mints;
+    }
+    for parent in bound_spends(spends) {
+        for child in &parent.children {
+            let (ParsedAsset::Xch(root), TransferType::SecureTheBag(_)) =
+                (&child.asset, &child.transfer_type)
+            else {
+                continue;
+            };
+            let Some(bag) = reveals.bag(root.puzzle_hash, crate::BagAsset::Xch) else {
+                continue;
+            };
+            // Walk each node once. A payment hash alone doesn't identify the parent coin.
+            let root_coin_id = root.coin_id();
+            let mut nodes = vec![*root];
+            while let Some(coin) = nodes.pop() {
+                let Some(node) = bag.node(coin.puzzle_hash) else {
+                    continue;
+                };
+                let parent_id = coin.coin_id();
+                for output in &node.children {
+                    let payment = Coin::new(parent_id, output.puzzle_hash(), output.amount());
+                    if output.payment().is_none() {
+                        nodes.push(payment);
+                    } else if payment.amount == 1
+                        && !output.is_clawback()
+                        && reveals.secured_mints.contains(&payment.puzzle_hash)
+                    {
+                        let launcher =
+                            Coin::new(payment.coin_id(), SINGLETON_LAUNCHER_HASH.into(), 1);
+                        mints.push(SecuredNftMint {
+                            root_coin_id,
+                            pre_launcher: payment,
+                            launcher_id: launcher.coin_id(),
+                            minter: matches!(parent.asset, ParsedAsset::Nft(_))
+                                .then(|| parent.asset.clone()),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    mints
+}
+
+/// An NFT minted through a launcher created by a bound spend.
+#[derive(Debug, Clone)]
+pub struct VerifiedNftMint {
+    /// The minted NFT's launcher id.
+    pub launcher_id: Bytes32,
+    /// The coin id of its first verified spend.
+    pub eve_coin_id: Bytes32,
+    /// The singleton that created the launcher, as spent, independent of the new NFT's owner.
+    /// Currently only [`ParsedAsset::Nft`]. XCH and bulletin mints have no singleton minter.
+    pub minter: Option<ParsedAsset>,
+}
+
+pub(super) fn verified_nft_mints(spends: &[VerifiedSpend]) -> Vec<VerifiedNftMint> {
+    mint_eves(spends)
+        .map(|(nft, minter)| VerifiedNftMint {
+            launcher_id: nft.info.launcher_id,
+            eve_coin_id: nft.coin.coin_id(),
+            minter: minter.cloned(),
+        })
+        .collect()
+}
+
+// A verified eve coin commits to its parent id. Matching that id to an actual launcher output
+// proves the link without trusting a launcher solution, memo, or owner assignment.
+fn mint_eves(
+    spends: &[VerifiedSpend],
+) -> impl Iterator<Item = (&crate::Nft, Option<&ParsedAsset>)> {
+    let mut launchers = HashMap::new();
+    for parent in bound_spends(spends) {
+        let minter = match &parent.asset {
+            ParsedAsset::Nft(_) => Some(&parent.asset),
+            ParsedAsset::Xch(_) | ParsedAsset::Bulletin(_) => None,
+            ParsedAsset::Cat(_) => continue,
+        };
+        for child in &parent.children {
+            if let ParsedAsset::Xch(coin) = &child.asset
+                && coin.puzzle_hash == SINGLETON_LAUNCHER_HASH.into()
+                && coin.parent_coin_info == parent.asset.coin().coin_id()
+            {
+                launchers.insert(coin.coin_id(), minter);
+            }
+        }
+    }
+
+    // Both paths of an unbound eve spend consume the same coin. Only the launcher
+    // creator must be bound, since we rely on its output.
+    spends.iter().filter_map(move |spend| {
+        let ParsedAsset::Nft(nft) = &spend.asset else {
+            return None;
+        };
+        if !matches!(nft.proof, Proof::Eve(_)) || nft.coin.parent_coin_info != nft.info.launcher_id
+        {
+            return None;
+        }
+        Some((nft, *launchers.get(&nft.info.launcher_id)?))
+    })
+}
+
+pub(super) fn build_asset_flows(
+    nft_mints: &[VerifiedNftMint],
     spends: &[VerifiedSpend],
     received_payments: &[AssertedPayment],
     external_payments: &[AssertedPayment],
@@ -1501,12 +1662,20 @@ fn build_asset_flows(
         .map(|child| child.asset.coin().coin_id())
         .collect();
 
+    let launchers: HashSet<_> = nft_mints.iter().map(|mint| mint.launcher_id).collect();
+    let eves: HashSet<_> = nft_mints.iter().map(|mint| mint.eve_coin_id).collect();
     let mut flows = IndexMap::<Option<Bytes32>, AssetFlowTotals>::new();
 
     for spend in spends {
-        if !child_coin_ids.contains(&spend.asset.coin().coin_id()) {
+        let coin = spend.asset.coin();
+        let coin_id = coin.coin_id();
+        if eves.contains(&coin_id) {
+            let amount = u128::from(coin.amount);
+            asset_flow_mut(&mut flows, asset_from_parsed(&spend.asset)).issued_amount += amount;
+            asset_flow_mut(&mut flows, ClearSigningAsset::Xch).melted_amount += amount;
+        } else if !child_coin_ids.contains(&coin_id) {
             asset_flow_mut(&mut flows, asset_from_parsed(&spend.asset)).input_amount +=
-                u128::from(spend.asset.coin().amount);
+                u128::from(coin.amount);
         }
 
         if spend.custody.is_unbound() {
@@ -1514,7 +1683,9 @@ fn build_asset_flows(
         }
 
         for child in &spend.children {
-            if !spend_by_coin_id.contains_key(&child.asset.coin().coin_id())
+            let child_id = child.asset.coin().coin_id();
+            if !spend_by_coin_id.contains_key(&child_id)
+                && !launchers.contains(&child_id)
                 && child.transfer_type != TransferType::Offered
             {
                 asset_flow_mut(&mut flows, asset_from_parsed(&child.asset)).output_amount +=
@@ -1536,15 +1707,6 @@ fn build_asset_flows(
     for drop_coin in drop_coins {
         asset_flow_mut(&mut flows, ClearSigningAsset::Xch).output_amount +=
             u128::from(drop_coin.amount);
-    }
-
-    for spend in spends {
-        if matches!(spend.asset, ParsedAsset::Nft(_))
-            && xch_child_coin_ids.contains(&spend.asset.coin().parent_coin_info)
-        {
-            asset_flow_mut(&mut flows, ClearSigningAsset::Xch).melted_amount +=
-                u128::from(spend.asset.coin().amount);
-        }
     }
 
     for issuance in issuances {
@@ -1703,12 +1865,14 @@ pub(super) fn child_coin_ids(spends: &[VerifiedSpend]) -> HashSet<Bytes32> {
 }
 
 /// The children of the spends that aren't spent again by another spend in the list, which are the coins that remain
-/// at the end of the transaction (as far as the verified spends are concerned). The children of a spend that isn't
+/// at the end of the transaction. This excludes launchers spent to create verified eve NFTs.
+/// The children of a spend that isn't
 /// bound to the vault's message (see [`CustodyInfo::is_unbound`]) are left out, since they may not be created.
 pub fn iter_final_children(spends: &[VerifiedSpend]) -> impl Iterator<Item = &ParsedChild> {
     let spent_coin_ids: HashSet<Bytes32> = spends
         .iter()
         .map(|spend| spend.asset.coin().coin_id())
+        .chain(mint_eves(spends).map(|(nft, _)| nft.info.launcher_id))
         .collect();
 
     bound_spends(spends)

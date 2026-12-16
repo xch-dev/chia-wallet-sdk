@@ -556,6 +556,10 @@ pub enum DriverError {
     #[error("partial offer maker isn't one of the vault's p2 puzzle hashes")]
     WrongPartialOfferMaker,
 
+    /// The revealed NFT proof does not reconstruct the parent committed to by the spent coin.
+    #[error("invalid NFT lineage proof")]
+    InvalidNftLineage,
+
     /// A coin spend has a custody puzzle that clear signing doesn't recognize, but the vault sent
     /// it a message.
     #[error("linked spend has unknown custody puzzle but was sent a message")]
