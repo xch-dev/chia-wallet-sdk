@@ -189,8 +189,8 @@ impl TradeContext {
 
     /// Records a payment that's also asserted somewhere else, so that a payment could satisfy both. Its payments
     /// aren't bound, whatever their nonce.
-    pub fn add_shared_payment(&mut self, payment: AssertedNotarizedPayment) {
-        self.shared_payments.insert(SharedPaymentKey::new(&payment));
+    pub fn add_shared_payment(&mut self, payment: &AssertedNotarizedPayment) {
+        self.shared_payments.insert(SharedPaymentKey::new(payment));
     }
 
     fn is_bound(&self, payment: &AssertedNotarizedPayment) -> bool {
@@ -775,7 +775,7 @@ mod tests {
         trade.bound_nonces.insert(nonce);
 
         for amount in 0..count {
-            trade.add_shared_payment(payment(amount));
+            trade.add_shared_payment(&payment(amount));
         }
 
         // Comparing each payment against each shared payment would take 10^10 comparisons.
