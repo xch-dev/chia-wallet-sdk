@@ -162,6 +162,11 @@ impl RequestedPayments {
         launcher_id: Bytes32,
         notarized_payment: NotarizedPayment,
     ) -> Result<()> {
+        for payment in &notarized_payment.payments {
+            if let Some(memos) = &payment.memos {
+                memos.check_context(&self.clvm)?;
+            }
+        }
         self.inner
             .lock()
             .unwrap()
@@ -337,6 +342,7 @@ impl AssetInfo {
         launcher_id: Bytes32,
         info: MetadataSingletonAssetInfo,
     ) -> Result<()> {
+        info.metadata.check_context(&self.clvm)?;
         let info = info.as_ptr(&self.clvm.lock().unwrap());
         self.inner
             .lock()

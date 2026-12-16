@@ -31,6 +31,15 @@ use crate::{
 pub struct Program(pub(crate) Arc<Mutex<SpendContext>>, pub(crate) NodePtr);
 
 impl Program {
+    pub(crate) fn check_context(&self, context: &Arc<Mutex<SpendContext>>) -> Result<()> {
+        if !Arc::ptr_eq(&self.0, context) {
+            return Err(Error::Custom(
+                "Program belongs to a different CLVM context".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn compile(&self) -> Result<Output> {
         let mut ctx = self.0.lock().unwrap();
 

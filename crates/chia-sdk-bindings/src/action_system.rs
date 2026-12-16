@@ -111,6 +111,7 @@ impl Spends {
     }
 
     pub fn add_metadata_singleton(&self, metadata_singleton: MetadataSingleton) -> Result<()> {
+        metadata_singleton.info.metadata.check_context(&self.clvm)?;
         let ctx = self.clvm.lock().unwrap();
         let sdk_metadata_singleton = metadata_singleton.as_ptr(&ctx);
         self.spends.lock().unwrap().add(sdk_metadata_singleton);

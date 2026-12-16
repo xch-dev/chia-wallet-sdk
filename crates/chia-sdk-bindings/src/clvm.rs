@@ -237,6 +237,7 @@ impl Clvm {
         metadata_updater_puzzle_hash: Bytes32,
         p2_puzzle_hash: Bytes32,
     ) -> Result<CreatedMetadataSingleton> {
+        metadata.check_context(&self.0)?;
         let mut ctx = self.0.lock().unwrap();
 
         let metadata = metadata.as_ptr(&ctx);
@@ -261,6 +262,9 @@ impl Clvm {
         metadata_singleton: MetadataSingleton,
         inner_spend: Spend,
     ) -> Result<Option<MetadataSingleton>> {
+        metadata_singleton.info.metadata.check_context(&self.0)?;
+        inner_spend.puzzle.check_context(&self.0)?;
+        inner_spend.solution.check_context(&self.0)?;
         let mut ctx = self.0.lock().unwrap();
 
         Ok(metadata_singleton

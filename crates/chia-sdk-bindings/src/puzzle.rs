@@ -188,6 +188,7 @@ impl Puzzle {
         coin: Coin,
         solution: Program,
     ) -> Result<Option<ParsedMetadataSingleton>> {
+        solution.check_context(&self.program.0)?;
         let puzzle = chia_sdk_driver::Puzzle::from(self.clone());
 
         let ctx = self.program.0.lock().unwrap();
@@ -210,6 +211,7 @@ impl Puzzle {
         parent_coin: Coin,
         parent_solution: Program,
     ) -> Result<Option<MetadataSingleton>> {
+        parent_solution.check_context(&self.program.0)?;
         let mut ctx = self.program.0.lock().unwrap();
 
         let parent_puzzle = chia_sdk_driver::Puzzle::from(self.clone());

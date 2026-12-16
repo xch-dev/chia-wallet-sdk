@@ -522,6 +522,15 @@ test("create, parse, and send a metadata singleton", (t) => {
     clvm.delegatedSpend(created.parentConditions),
   );
 
+  const foreign = new Clvm().alloc([root]);
+  t.throws(() => created.metadataSingleton.child(alice.puzzleHash, foreign), {
+    message: /different CLVM/,
+  });
+  t.throws(
+    () => clvm.createEveMetadataSingleton(coin.coinId(), foreign, updaterHash, alice.puzzleHash),
+    { message: /different CLVM/ },
+  );
+
   const child = clvm.spendMetadataSingleton(
     created.metadataSingleton,
     clvm.standardSpend(

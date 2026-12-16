@@ -27,6 +27,7 @@ impl MetadataSingleton {
     }
 
     pub fn child(&self, p2_puzzle_hash: Bytes32, metadata: Program) -> Result<Self> {
+        metadata.check_context(&self.info.metadata.0)?;
         let ctx = metadata.0.lock().unwrap();
         Ok(self
             .as_ptr(&ctx)
@@ -35,6 +36,7 @@ impl MetadataSingleton {
     }
 
     pub fn child_with(&self, info: MetadataSingletonInfo) -> Result<Self> {
+        info.metadata.check_context(&self.info.metadata.0)?;
         let ctx = self.info.metadata.0.lock().unwrap();
         Ok(self
             .as_ptr(&ctx)
