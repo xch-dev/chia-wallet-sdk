@@ -547,18 +547,14 @@ pub fn parse_asserted_requested_payments(
 
     // Check the original commitment before translating the DID inner hash to a p2
     // destination. The settlement puzzle and the payment both commit to the state.
-    for (info, payment) in &reveals.did_payments {
-        let hash = tree_hash_notarized_payment(allocator, payment);
-        let id = announcement_id(info.puzzle_hash().into(), hash);
-        if !facts.is_puzzle_announcement_asserted(id) || !seen_announcements.insert(id) {
-            continue;
-        }
-
-        let mut notarized_payment = payment.clone();
-        for output in &mut notarized_payment.payments {
-            if output.amount % 2 == 0 {
+    for (info, puzzle_hash, solution) in &reveals.did_settlements {
+        for payment in &solution.notarized_payments {
+            let hash = tree_hash_notarized_payment(allocator, payment);
+            let id = announcement_id(*puzzle_hash, hash);
+            if !facts.is_puzzle_announcement_asserted(id) || !seen_announcements.insert(id) {
                 continue;
             }
+
             // The seller could retain recovery authority despite a verified buyer p2.
             if info
                 .recovery_list_hash
@@ -566,26 +562,33 @@ pub fn parse_asserted_requested_payments(
             {
                 return Err(DriverError::UnsupportedRequestedAsset);
             }
-            let Memos::Some(memos) = output.memos else {
-                return Err(DriverError::MissingHint);
-            };
-            let (p2_puzzle_hash, _) = <(Bytes32, NodePtr)>::from_clvm(allocator, memos)
-                .map_err(|_| DriverError::MissingHint)?;
-            let destination = DidInfo {
-                p2_puzzle_hash,
-                ..*info
-            };
-            if destination.inner_puzzle_hash() != output.puzzle_hash.into() {
-                return Err(DriverError::WrongPuzzleHash);
+
+            let mut notarized_payment = payment.clone();
+            for output in &mut notarized_payment.payments {
+                if output.amount % 2 == 0 {
+                    continue;
+                }
+                let Memos::Some(memos) = output.memos else {
+                    return Err(DriverError::MissingHint);
+                };
+                let (p2_puzzle_hash, _) = <(Bytes32, NodePtr)>::from_clvm(allocator, memos)
+                    .map_err(|_| DriverError::MissingHint)?;
+                let destination = DidInfo {
+                    p2_puzzle_hash,
+                    ..*info
+                };
+                if destination.inner_puzzle_hash() != output.puzzle_hash.into() {
+                    return Err(DriverError::WrongPuzzleHash);
+                }
+                output.puzzle_hash = p2_puzzle_hash;
             }
-            output.puzzle_hash = p2_puzzle_hash;
+            payments.push(AssertedNotarizedPayment {
+                asset: ClearSigningAsset::Did {
+                    launcher_id: info.launcher_id,
+                },
+                notarized_payment,
+            });
         }
-        payments.push(AssertedNotarizedPayment {
-            asset: ClearSigningAsset::Did {
-                launcher_id: info.launcher_id,
-            },
-            notarized_payment,
-        });
     }
 
     // An option contract can't be represented as a `ClearSigningAsset`, so an asserted payment of one can't be

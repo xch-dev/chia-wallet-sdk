@@ -4,10 +4,7 @@ use std::{
 };
 
 use chia_protocol::{Bytes32, Coin, CoinSpend};
-use chia_puzzle_types::{
-    offer::{NotarizedPayment, SettlementPaymentsSolution},
-    singleton::SingletonArgs,
-};
+use chia_puzzle_types::{offer::SettlementPaymentsSolution, singleton::SingletonArgs};
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::{ToTreeHash, TreeHash};
@@ -132,7 +129,7 @@ pub struct Reveals {
     requested_payments: RequestedPayments,
     // Unlike NFT payments the destination commits to the full DID state. Keep
     // each original payment paired with the exact settlement puzzle it came from.
-    pub(super) did_payments: Vec<(DidInfo, NotarizedPayment)>,
+    pub(super) did_settlements: Vec<(DidInfo, Bytes32, SettlementPaymentsSolution)>,
     // Index fixed paths by their vault hint for DID pre-splits. A DID output
     // commits to the wrapped hash, so the p2 hash isn't available for lookup.
     pub(super) fixed_by_hint: HashMap<(Bytes32, Bytes32), Bytes32>,
@@ -154,7 +151,7 @@ impl Default for Reveals {
             p2_puzzles: HashMap::new(),
             bags: HashMap::new(),
             requested_payments: RequestedPayments::default(),
-            did_payments: Vec::new(),
+            did_settlements: Vec::new(),
             fixed_by_hint: HashMap::new(),
             asset_info: AssetInfo::default(),
             nft_owners: HashMap::new(),
@@ -241,19 +238,13 @@ impl Reveals {
         inner_settlement_solution: NodePtr,
     ) -> Result<(), DriverError> {
         if let Some((info, _)) = DidInfo::parse(allocator, outer_puzzle)? {
-            if info.p2_puzzle_hash != SETTLEMENT_PAYMENT_HASH.into()
-                || info.puzzle_hash() != outer_puzzle.curried_puzzle_hash()
-            {
+            let hash = outer_puzzle.curried_puzzle_hash();
+            if info.p2_puzzle_hash != SETTLEMENT_PAYMENT_HASH.into() || info.puzzle_hash() != hash {
                 return Err(DriverError::UnsupportedRequestedAsset);
             }
             let solution =
                 SettlementPaymentsSolution::from_clvm(allocator, inner_settlement_solution)?;
-            self.did_payments.extend(
-                solution
-                    .notarized_payments
-                    .into_iter()
-                    .map(|payment| (info, payment)),
-            );
+            self.did_settlements.push((info, hash.into(), solution));
             return Ok(());
         }
 

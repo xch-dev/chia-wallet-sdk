@@ -543,9 +543,9 @@ test("clear signing distinguishes a DID clawback from a settlement output", (t) 
       [Action.send(Id.existing(did.info.launcherId), destination, 1n, memos)],
       spends,
     );
-    const child = tx.spends
-      .flatMap((s) => s.children)
-      .find((c) => c.asset.asDid());
+    const parent = tx.spends.find((s) => s.asset.asDid());
+    t.is(parent?.meltsDid(), false);
+    const child = parent?.children.find((c) => c.asset.asDid());
     t.is(child?.transferType.isOffered(), offered);
     t.deepEqual(child?.asset.asDid()?.info.p2PuzzleHash, destination);
     if (!offered) {

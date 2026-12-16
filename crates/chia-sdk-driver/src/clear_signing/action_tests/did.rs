@@ -47,6 +47,7 @@ fn did_clawback(
     let actions = [Action::send(id, hash, 1, memos)];
     let send = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
     let tx = parse(&mut ctx, &alice, &send)?;
+    assert!(!tx.spends[0].melts_did());
     let locked = send.outputs.dids[&id];
     let child = crate::iter_final_children(&tx.spends)
         .find(|c| c.asset.coin() == locked.coin)
@@ -144,6 +145,7 @@ fn did_offer(
         Conditions::new(),
     )?;
     let tx = parse(&mut ctx, &alice, &send)?;
+    assert!(!tx.spends[0].melts_did());
     let offered = send.outputs.dids[&id];
     assert!(
         crate::iter_final_children(&tx.spends)
@@ -217,11 +219,22 @@ fn did_offer(
 }
 
 #[rstest::rstest]
-fn did_pre_split(#[values(true, false)] wrapped: bool) -> Result<()> {
+#[case::valid(true, Some(3))]
+#[case::bare(false, Some(3))]
+#[case::missing(true, None)]
+#[case::smaller(true, Some(1))]
+fn did_pre_split(#[case] wrapped: bool, #[case] amount: Option<u64>) -> Result<()> {
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
-    let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
-    let did = create_did(&mut sim, &mut ctx, &alice)?;
+    let alice = TestVault::mint(&mut sim, &mut ctx, 3)?;
+    let did = alice
+        .spend(
+            &mut sim,
+            &mut ctx,
+            &[Action::create_did(None, 0, crate::HashedPtr::NIL, 3)],
+        )?
+        .outputs
+        .dids[&Id::New(0)];
     let id = Id::Existing(did.info.launcher_id);
     let settlement = DidInfo {
         p2_puzzle_hash: SETTLEMENT_PAYMENT_HASH.into(),
@@ -232,7 +245,10 @@ fn did_pre_split(#[values(true, false)] wrapped: bool) -> Result<()> {
     } else {
         SETTLEMENT_PAYMENT_HASH.into()
     };
-    let conditions = Conditions::new().create_coin(hash, 1, Memos::None);
+    let mut conditions = Conditions::new().reserve_fee(0);
+    if let Some(amount) = amount {
+        conditions = conditions.create_coin(hash, amount, Memos::None);
+    }
     let quoted = ctx.delegated_spend(conditions.clone())?;
     let p2 = P2ConditionsOrSingleton::from_quoted_conditions_hash(
         alice.info.launcher_id,
@@ -246,7 +262,7 @@ fn did_pre_split(#[values(true, false)] wrapped: bool) -> Result<()> {
     let result = alice.custom_spend(
         &mut sim,
         &mut ctx,
-        &[Action::send(id, p2.tree_hash().into(), 1, memos)],
+        &[Action::send(id, p2.tree_hash().into(), 3, memos)],
         spends,
         Conditions::new(),
     )?;
@@ -258,14 +274,17 @@ fn did_pre_split(#[values(true, false)] wrapped: bool) -> Result<()> {
         alice.info.launcher_id,
         result.delegated_spend,
     );
-    if wrapped {
+    if wrapped && amount == Some(3) {
         let tx = parsed?;
         assert!(matches!(
             tx.spends[0].children[0].transfer_type,
             TransferType::OfferPreSplit(_)
         ));
     } else {
-        assert!(parsed.is_err());
+        assert!(matches!(
+            parsed,
+            Err(DriverError::InvalidOfferPreSplitConditions)
+        ));
     }
     Ok(())
 }
@@ -357,15 +376,17 @@ fn did_melt_requires_exactly_one_marker_and_no_continuation() -> Result<()> {
 }
 
 #[rstest::rstest]
-#[case::absent(None, 0, false)]
-#[case::empty(Some(clvm_utils::tree_hash_atom(&[]).into()),0,false)]
-#[case::seller_recovery(Some(Bytes32::new([7;32])),1,true)]
-#[case::zero_threshold(Some(Bytes32::new([7;32])),0,true)]
+#[case::absent(None, 0, false, false)]
+#[case::empty(Some(clvm_utils::tree_hash_atom(&[]).into()),0,false,false)]
+#[case::seller_recovery(Some(Bytes32::new([7;32])),1,true,false)]
+#[case::zero_threshold(Some(Bytes32::new([7;32])),0,true,false)]
+#[case::even_only(Some(Bytes32::new([7;32])),1,true,true)]
 fn did_request_without_settlement_spend(
     #[values(false, true)] asserted: bool,
     #[case] recovery_list_hash: Option<Bytes32>,
     #[case] num_verifications_required: u64,
     #[case] configured: bool,
+    #[case] even_only: bool,
 ) -> Result<()> {
     use chia_protocol::{Coin, CoinSpend};
     let mut sim = Simulator::new();
@@ -401,7 +422,7 @@ fn did_request_without_settlement_spend(
     )];
     let mut spends = Spends::new(bob.p2_puzzle_hash);
     bob.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
-    let payment = NotarizedPayment::new(
+    let mut payment = NotarizedPayment::new(
         spends.xch.items[0].asset.coin_id(),
         vec![
             Payment::new(
@@ -412,6 +433,9 @@ fn did_request_without_settlement_spend(
             Payment::new(bob.p2_puzzle_hash, 2, Memos::None),
         ],
     );
+    if even_only {
+        payment.payments.remove(0);
+    }
     if asserted {
         spends
             .conditions
