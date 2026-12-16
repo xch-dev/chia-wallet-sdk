@@ -241,21 +241,36 @@ fn test_clear_signing_mint_nft_from_nft() -> Result<()> {
     assert_eq!(flow(&tx, &nft_asset(parent_child)), (1, 1, 0, 0, 0));
     assert_eq!(flow(&tx, &nft_asset(minted_child)), (0, 1, 1, 0, 0));
 
-    // An alternate path could consume the message without creating the launcher.
-    let mut spends = tx.spends.clone();
-    let source = spends
-        .iter_mut()
-        .find(|s| s.asset == ParsedAsset::Nft(parent))
-        .unwrap();
-    source.custody =
-        crate::CustodyInfo::P2ConditionsOrSingleton(crate::P2ConditionsOrSingletonInfo {
-            launcher_id: alice.info.launcher_id,
-            nonce: 0,
-            conditions: source.custody.conditions().to_vec(),
-            p2_puzzle_hash: alice.p2_puzzle_hash,
-            fixed_path_version: None,
-        });
+    let unbind = |id| {
+        let mut spends = tx.spends.clone();
+        let spend = spends
+            .iter_mut()
+            .find(|s| s.asset.coin().coin_id() == id)
+            .unwrap();
+        spend.custody =
+            crate::CustodyInfo::P2ConditionsOrSingleton(crate::P2ConditionsOrSingletonInfo {
+                launcher_id: alice.info.launcher_id,
+                nonce: 0,
+                conditions: spend.custody.conditions().to_vec(),
+                p2_puzzle_hash: alice.p2_puzzle_hash,
+                fixed_path_version: None,
+            });
+        spends
+    };
+    // An alternate path of the parent could consume the message without creating the launcher.
+    let spends = unbind(parent.coin.coin_id());
     assert!(super::vault_transaction::verified_nft_mints(&spends).is_empty());
+
+    // Either path of the eve spends that exact coin. Only its children are uncertain.
+    let spends = unbind(mint.eve_coin_id);
+    assert_eq!(
+        super::vault_transaction::verified_nft_mints(&spends).len(),
+        1
+    );
+    assert!(
+        crate::iter_final_children(&spends)
+            .all(|child| child.asset == ParsedAsset::Nft(*parent_child))
+    );
 
     // The signed message stays the same when only the revealed proof is forged.
     for id in [parent.coin.coin_id(), mint.eve_coin_id] {

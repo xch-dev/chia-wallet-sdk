@@ -1594,9 +1594,21 @@ pub struct VerifiedNftMint {
     pub minter: Option<ParsedAsset>,
 }
 
+pub(super) fn verified_nft_mints(spends: &[VerifiedSpend]) -> Vec<VerifiedNftMint> {
+    mint_eves(spends)
+        .map(|(nft, minter)| VerifiedNftMint {
+            launcher_id: nft.info.launcher_id,
+            eve_coin_id: nft.coin.coin_id(),
+            minter: minter.cloned(),
+        })
+        .collect()
+}
+
 // A verified eve coin commits to its parent id. Matching that id to an actual launcher output
 // proves the link without trusting a launcher solution, memo, or owner assignment.
-pub(super) fn verified_nft_mints(spends: &[VerifiedSpend]) -> Vec<VerifiedNftMint> {
+fn mint_eves(
+    spends: &[VerifiedSpend],
+) -> impl Iterator<Item = (&crate::Nft, Option<&ParsedAsset>)> {
     let mut launchers = HashMap::new();
     for parent in bound_spends(spends) {
         let minter = match &parent.asset {
@@ -1614,24 +1626,18 @@ pub(super) fn verified_nft_mints(spends: &[VerifiedSpend]) -> Vec<VerifiedNftMin
         }
     }
 
-    let mut mints = Vec::new();
-    for spend in bound_spends(spends) {
+    // Both paths of an unbound eve spend consume the same coin. Only the launcher
+    // creator must be bound, since we rely on its output.
+    spends.iter().filter_map(move |spend| {
         let ParsedAsset::Nft(nft) = &spend.asset else {
-            continue;
+            return None;
         };
-        let launcher_id = nft.info.launcher_id;
-        if matches!(nft.proof, Proof::Eve(_))
-            && nft.coin.parent_coin_info == launcher_id
-            && let Some(minter) = launchers.get(&launcher_id)
+        if !matches!(nft.proof, Proof::Eve(_)) || nft.coin.parent_coin_info != nft.info.launcher_id
         {
-            mints.push(VerifiedNftMint {
-                launcher_id,
-                eve_coin_id: nft.coin.coin_id(),
-                minter: minter.cloned(),
-            });
+            return None;
         }
-    }
-    mints
+        Some((nft, *launchers.get(&nft.info.launcher_id)?))
+    })
 }
 
 fn build_asset_flows(
@@ -1866,11 +1872,7 @@ pub fn iter_final_children(spends: &[VerifiedSpend]) -> impl Iterator<Item = &Pa
     let spent_coin_ids: HashSet<Bytes32> = spends
         .iter()
         .map(|spend| spend.asset.coin().coin_id())
-        .chain(
-            verified_nft_mints(spends)
-                .into_iter()
-                .map(|mint| mint.launcher_id),
-        )
+        .chain(mint_eves(spends).map(|(nft, _)| nft.info.launcher_id))
         .collect();
 
     bound_spends(spends)
