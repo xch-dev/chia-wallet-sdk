@@ -10,7 +10,7 @@ use chia_sdk_driver::{
 };
 
 use crate::{
-    AsProgram, Clvm, Nft, NotarizedPayment, PartialOfferInfo, Payment, Program, SecureTheBag,
+    AsProgram, Clvm, Did, Nft, NotarizedPayment, PartialOfferInfo, Payment, Program, SecureTheBag,
     Spend, Vault, conditions_to_programs,
 };
 
@@ -427,6 +427,7 @@ pub enum ParsedAsset {
     Xch(Coin),
     Cat(Cat),
     Nft(Nft),
+    Did(Did),
     Bulletin(Bulletin),
 }
 
@@ -435,6 +436,7 @@ impl ParsedAsset {
         match value {
             sdk::ParsedAsset::Xch(coin) => Self::Xch(coin),
             sdk::ParsedAsset::Cat(cat) => Self::Cat(cat),
+            sdk::ParsedAsset::Did(did) => Self::Did(did.as_program(clvm)),
             sdk::ParsedAsset::Nft(nft) => Self::Nft(nft.as_program(clvm)),
             sdk::ParsedAsset::Bulletin(bulletin) => Self::Bulletin(bulletin),
         }
@@ -445,6 +447,7 @@ impl ParsedAsset {
             Self::Xch(coin) => *coin,
             Self::Cat(cat) => cat.coin,
             Self::Nft(nft) => nft.coin,
+            Self::Did(did) => did.coin,
             Self::Bulletin(bulletin) => bulletin.coin,
         })
     }
@@ -459,6 +462,13 @@ impl ParsedAsset {
     pub fn as_cat(&self) -> Result<Option<Cat>> {
         Ok(match self {
             Self::Cat(cat) => Some(*cat),
+            _ => None,
+        })
+    }
+
+    pub fn as_did(&self) -> Result<Option<Did>> {
+        Ok(match self {
+            Self::Did(did) => Some(did.clone()),
             _ => None,
         })
     }
@@ -791,6 +801,7 @@ pub enum ClearSigningAsset {
     Xch,
     Cat(ClearSigningCat),
     Nft(ClearSigningNft),
+    Did(Bytes32),
 }
 
 impl ClearSigningAsset {
@@ -804,6 +815,7 @@ impl ClearSigningAsset {
                 asset_id,
                 hidden_puzzle_hash,
             }),
+            sdk::ClearSigningAsset::Did { launcher_id } => Self::Did(launcher_id),
             sdk::ClearSigningAsset::Nft {
                 launcher_id,
                 metadata,
@@ -827,6 +839,13 @@ impl ClearSigningAsset {
     pub fn as_cat(&self) -> Result<Option<ClearSigningCat>> {
         Ok(match self {
             Self::Cat(cat) => Some(cat.clone()),
+            _ => None,
+        })
+    }
+
+    pub fn as_did(&self) -> Result<Option<Bytes32>> {
+        Ok(match self {
+            Self::Did(launcher_id) => Some(*launcher_id),
             _ => None,
         })
     }

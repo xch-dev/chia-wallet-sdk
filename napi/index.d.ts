@@ -1038,6 +1038,7 @@ export declare class ClearSigningAsset {
   clone(): ClearSigningAsset
   isXch(): boolean
   asCat(): ClearSigningCat | null
+  asDid(): Buffer | null
   asNft(): ClearSigningNft | null
 }
 
@@ -3109,6 +3110,7 @@ export declare class ParsedAsset {
   coin(): Coin
   asXch(): Coin | null
   asCat(): Cat | null
+  asDid(): Did | null
   asNft(): Nft | null
   asBulletin(): Bulletin | null
 }

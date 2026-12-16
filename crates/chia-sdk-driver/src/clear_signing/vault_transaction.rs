@@ -193,7 +193,7 @@ pub struct VaultAuthorization {
 /// The amounts are [`u128`] so that they can't overflow, even for a malicious transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AssetFlow {
-    /// The asset that this flow is for. NFTs are keyed by launcher id, and XCH includes bulletin coins.
+    /// The asset that this flow is for. NFTs and DIDs are keyed by launcher id, and XCH includes bulletin coins.
     pub asset: ClearSigningAsset,
     /// The total amount of verified spends whose coins existed before the transaction (rather than being created
     /// by another verified spend).
@@ -205,7 +205,7 @@ pub struct AssetFlow {
     /// The amount created by issuances: CATs issued with a TAIL, or for XCH, the value of CATs melted back into XCH.
     pub issued_amount: u128,
     /// The amount destroyed by issuances: CATs melted with a TAIL, or for XCH, the value that was turned into CATs
-    /// or NFTs (for example, by issuing a CAT or minting an NFT from an XCH coin).
+    /// or singletons (for example, by issuing a CAT or minting an NFT from an XCH coin).
     pub melted_amount: u128,
     /// The total amount of asserted payments to the vault's [known p2 puzzle hashes](VaultTransaction::p2_puzzle_hashes).
     pub received_amount: u128,
@@ -300,6 +300,11 @@ pub fn parse_vault_transaction(
 /// reviewed by a person before the delegated puzzle is signed. This is what clear signing refers to: rather than
 /// blindly signing a puzzle hash, the signer can see which coins are spent, what they create, which payments must be
 /// made, and how much value is unaccounted for.
+///
+/// For a DID, compare the input [`ParsedAsset::Did`] with the [`iter_final_children`] entry for its launcher.
+/// Intermediate puzzles reveal changes to the recovery configuration and metadata. Compare metadata by
+/// tree hash and check the final p2 against [`VaultTransaction::p2_puzzle_hashes`] to identify vault addresses.
+/// A terminal transfer hint is only accepted if the resulting DID matches the committed child puzzle.
 ///
 /// The transaction is parsed from the point of view of the vault being signed for. If the delegated spend authorizes
 /// the spend of a revealed controlled vault, the vaults are followed down to the vault at the end, which is the one
@@ -1279,6 +1284,18 @@ fn verify_spend(
         return Ok(None);
     };
 
+    // The DID recovery branch bypasses the p2, but cannot receive a vault message.
+    // An assertion of the spend alone therefore doesn't guarantee the normal branch.
+    if let ParsedAsset::Did(did) = &parsed_spend.asset {
+        let direct_p2 = match &custody {
+            CustodyInfo::P2Singleton(info) => info.p2_puzzle_hash,
+            CustodyInfo::P2ConditionsOrSingleton(info) => info.p2_puzzle_hash,
+            CustodyInfo::DelegatedConditions(_) => return Err(DriverError::InvalidLinkedCustody),
+        };
+        if !custody.is_message_bound() || direct_p2 != did.info.p2_puzzle_hash {
+            return Err(DriverError::InvalidLinkedCustody);
+        }
+    }
     let conditions = custody.conditions();
 
     // The coin id is committed to by the conditions, and therefore the message. Since the coin id
@@ -1501,6 +1518,7 @@ fn build_asset_flows(
         .map(|child| child.asset.coin().coin_id())
         .collect();
 
+    let did_launchers: HashSet<_> = spent_did_launchers(spends).collect();
     let mut flows = IndexMap::<Option<Bytes32>, AssetFlowTotals>::new();
 
     for spend in spends {
@@ -1514,7 +1532,9 @@ fn build_asset_flows(
         }
 
         for child in &spend.children {
-            if !spend_by_coin_id.contains_key(&child.asset.coin().coin_id())
+            let child_id = child.asset.coin().coin_id();
+            if !spend_by_coin_id.contains_key(&child_id)
+                && !did_launchers.contains(&child_id)
                 && child.transfer_type != TransferType::Offered
             {
                 asset_flow_mut(&mut flows, asset_from_parsed(&child.asset)).output_amount +=
@@ -1539,9 +1559,17 @@ fn build_asset_flows(
     }
 
     for spend in spends {
-        if matches!(spend.asset, ParsedAsset::Nft(_))
-            && xch_child_coin_ids.contains(&spend.asset.coin().parent_coin_info)
-        {
+        let minted = match &spend.asset {
+            ParsedAsset::Nft(nft) => xch_child_coin_ids.contains(&nft.coin.parent_coin_info),
+            // The eve proof identifies a launcher even if it was an even XCH
+            // output of another singleton.
+            ParsedAsset::Did(did) => {
+                did.coin.parent_coin_info == did.info.launcher_id
+                    && child_coin_ids.contains(&did.info.launcher_id)
+            }
+            _ => false,
+        };
+        if minted {
             asset_flow_mut(&mut flows, ClearSigningAsset::Xch).melted_amount +=
                 u128::from(spend.asset.coin().amount);
         }
@@ -1643,6 +1671,9 @@ fn asset_flow_key(asset: ClearSigningAsset) -> Option<Bytes32> {
     match asset {
         ClearSigningAsset::Xch => None,
         ClearSigningAsset::Cat { asset_id, .. }
+        | ClearSigningAsset::Did {
+            launcher_id: asset_id,
+        }
         | ClearSigningAsset::Nft {
             launcher_id: asset_id,
             ..
@@ -1656,6 +1687,9 @@ pub(super) fn asset_from_parsed(asset: &ParsedAsset) -> ClearSigningAsset {
         ParsedAsset::Cat(cat) => ClearSigningAsset::Cat {
             asset_id: cat.info.asset_id,
             hidden_puzzle_hash: cat.info.hidden_puzzle_hash,
+        },
+        ParsedAsset::Did(did) => ClearSigningAsset::Did {
+            launcher_id: did.info.launcher_id,
         },
         ParsedAsset::Nft(nft) => ClearSigningAsset::Nft {
             launcher_id: nft.info.launcher_id,
@@ -1702,6 +1736,18 @@ pub(super) fn child_coin_ids(spends: &[VerifiedSpend]) -> HashSet<Bytes32> {
         .collect()
 }
 
+// A verified eve DID proves the launcher was spent even though its own spend
+// isn't message-bound. Launchers can carry value, so counting them as outputs
+// as well as counting their conversion to DIDs would hide unaccounted XCH.
+fn spent_did_launchers(spends: &[VerifiedSpend]) -> impl Iterator<Item = Bytes32> {
+    spends.iter().filter_map(|spend| match &spend.asset {
+        ParsedAsset::Did(did) if did.coin.parent_coin_info == did.info.launcher_id => {
+            Some(did.info.launcher_id)
+        }
+        _ => None,
+    })
+}
+
 /// The children of the spends that aren't spent again by another spend in the list, which are the coins that remain
 /// at the end of the transaction (as far as the verified spends are concerned). The children of a spend that isn't
 /// bound to the vault's message (see [`CustodyInfo::is_unbound`]) are left out, since they may not be created.
@@ -1709,6 +1755,7 @@ pub fn iter_final_children(spends: &[VerifiedSpend]) -> impl Iterator<Item = &Pa
     let spent_coin_ids: HashSet<Bytes32> = spends
         .iter()
         .map(|spend| spend.asset.coin().coin_id())
+        .chain(spent_did_launchers(spends))
         .collect();
 
     bound_spends(spends)
