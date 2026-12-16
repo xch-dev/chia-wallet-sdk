@@ -944,6 +944,24 @@ test("partial offer cat for xch", (t) => {
   t.is(fill.requiredFee, 1n);
   t.is(fill.child?.coin.amount, 60n);
 
+  // A replaced offer can carry metadata singleton memos from another allocator.
+  const other = new Clvm();
+  const foreignRequests = new RequestedPayments(other);
+  foreignRequests.addMetadataSingleton(
+    assetId,
+    new NotarizedPayment(assetId, [new Payment(bob.puzzleHash, 1n, other.alloc([assetId]))]),
+  );
+  const alteredFill = fill.clone();
+  alteredFill.offer = Offer.fromInputSpendBundle(
+    other,
+    new SpendBundle([], Signature.infinity()),
+    foreignRequests,
+    new AssetInfo(other),
+  );
+  t.throws(() => new Spends(clvm, bob.puzzleHash).apply(alteredFill.actions()), {
+    message: /different CLVM/,
+  });
+
   const takerSpends = new Spends(clvm, bob.puzzleHash);
   takerSpends.addOfferedCoins(fill.offer);
   for (const coin of bob.fetchXch(sim)) {

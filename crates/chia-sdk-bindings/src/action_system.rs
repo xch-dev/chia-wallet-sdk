@@ -388,12 +388,8 @@ impl FinishedSpends {
     }
 
     pub fn insert(&self, coin_id: Bytes32, spend: Spend) -> Result<()> {
-        spend.puzzle.check_context(&self.clvm)?;
-        spend.solution.check_context(&self.clvm)?;
-        self.finished
-            .lock()
-            .unwrap()
-            .insert(coin_id, sdk::Spend::new(spend.puzzle.1, spend.solution.1));
+        let spend = spend.into_sdk_in(&self.clvm)?;
+        self.finished.lock().unwrap().insert(coin_id, spend);
 
         Ok(())
     }

@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use bindy::{Error, Result};
 use chia_bls::SecretKey;
 use chia_protocol::{Bytes32, Coin};
@@ -9,6 +11,17 @@ use crate::{Nft, Program};
 pub struct Spend {
     pub puzzle: Program,
     pub solution: Program,
+}
+
+impl Spend {
+    pub(crate) fn into_sdk_in(
+        self,
+        clvm: &Arc<Mutex<chia_sdk_driver::SpendContext>>,
+    ) -> Result<chia_sdk_driver::Spend> {
+        self.puzzle.check_context(clvm)?;
+        self.solution.check_context(clvm)?;
+        Ok(self.into())
+    }
 }
 
 impl From<Spend> for chia_sdk_driver::Spend {

@@ -376,7 +376,11 @@ impl PartialOfferFill {
             child: None,
         };
 
-        Ok(fill.actions().into_iter().map(Action::from).collect())
+        Ok(fill
+            .actions()
+            .into_iter()
+            .map(|action| Action::with_memo_context(action, &self.offer.clvm))
+            .collect())
     }
 }
 

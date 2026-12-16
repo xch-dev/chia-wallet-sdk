@@ -263,16 +263,12 @@ impl Clvm {
         inner_spend: Spend,
     ) -> Result<Option<MetadataSingleton>> {
         metadata_singleton.info.metadata.check_context(&self.0)?;
-        inner_spend.puzzle.check_context(&self.0)?;
-        inner_spend.solution.check_context(&self.0)?;
+        let inner_spend = inner_spend.into_sdk_in(&self.0)?;
         let mut ctx = self.0.lock().unwrap();
 
         Ok(metadata_singleton
             .as_ptr(&ctx)
-            .spend(
-                &mut ctx,
-                chia_sdk_driver::Spend::new(inner_spend.puzzle.1, inner_spend.solution.1),
-            )?
+            .spend(&mut ctx, inner_spend)?
             .map(|child| child.as_program(&self.0)))
     }
 
