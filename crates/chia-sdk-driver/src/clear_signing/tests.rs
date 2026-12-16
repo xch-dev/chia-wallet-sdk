@@ -5714,7 +5714,8 @@ fn test_clear_signing_spent_metadata_singleton_payment(
         vec![Payment::new(alice.p2_puzzle_hash, 1, Memos::None)],
     );
     let hash = tree_hash_notarized_payment(ctx, &payment);
-    eve.unlock_settlement(ctx, vec![payment])?;
+    let child = eve.unlock_settlement(ctx, vec![payment])?;
+    assert_eq!(child.info.p2_puzzle_hash, alice.p2_puzzle_hash);
     let spends = ctx.take();
     let reveals = Reveals::from_coin_spends(ctx, &spends)?;
     sim.spend_coins(spends, &[])?;
