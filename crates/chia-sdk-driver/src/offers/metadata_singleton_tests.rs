@@ -20,9 +20,9 @@ use clvm_traits::{FromClvm, ToClvm};
 use indexmap::{IndexMap, indexmap};
 
 use crate::{
-    Action, AssetInfo, CatAssetInfo, DriverError, HashedPtr, Id, Launcher, MetadataSingleton,
-    MetadataSingletonAssetInfo, MetadataUpdate, Offer, Outputs, Relation, RequestedPayments,
-    SpendContext, Spends, StandardLayer, UriKind,
+    Action, AssetInfo, CatAssetInfo, DriverError, HashedPtr, Id, Launcher, Layer,
+    MetadataSingleton, MetadataSingletonAssetInfo, MetadataSingletonInfo, MetadataUpdate, Offer,
+    OfferCoins, Outputs, Relation, RequestedPayments, SpendContext, Spends, StandardLayer, UriKind,
 };
 
 /// The data layer wallet's metadata updater, which returns its solution as the new metadata.
@@ -116,7 +116,8 @@ fn make_offer(
         .extend(requested_payments.assertions(ctx, &asset_info)?);
 
     let deltas = spends.apply(ctx, actions)?;
-    spends.finish_with_keys(ctx, &deltas, Relation::AssertConcurrent, &keys(maker))?;
+    let outputs =
+        spends.finish_with_keys(ctx, &deltas, Relation::AssertConcurrent, &keys(maker))?;
 
     let coin_spends = ctx.take();
     let signature = sign_transaction(&coin_spends, slice::from_ref(&maker.sk))?;
@@ -127,6 +128,12 @@ fn make_offer(
         requested_payments,
         asset_info,
     )?;
+
+    // The maker's outputs are the offered coins
+    assert_eq!(
+        OfferCoins::from_outputs(&outputs).metadata_singletons,
+        offer.offered_coins().metadata_singletons
+    );
 
     share(ctx, offer)
 }
@@ -761,13 +768,13 @@ fn test_metadata_singleton_spent_without_a_child_is_invalid() -> Result<()> {
     )?;
 
     let coin_spends = ctx.take();
-    assert!(
+    assert!(matches!(
         Offer::from_spend_bundle(
             ctx,
             &SpendBundle::new(coin_spends.clone(), chia_bls::Signature::default()),
-        )
-        .is_err()
-    );
+        ),
+        Err(DriverError::MissingChild)
+    ));
     assert!(
         sim.spend_coins(coin_spends, slice::from_ref(&alice.sk))
             .is_err()
@@ -918,13 +925,14 @@ fn test_requested_nft_with_unknown_transfer_program_is_rejected() -> Result<()> 
     assert!(matches!(result, Err(DriverError::NonStandardLayer)));
 
     // A metadata singleton with the settlement puzzle inside is supported
-    let state = ctx.curry(NftStateLayerArgs {
-        mod_hash: NFT_STATE_LAYER_HASH.into(),
+    let puzzle = MetadataSingletonInfo::new(
+        Bytes32::new([1; 32]),
         metadata,
-        metadata_updater_puzzle_hash: NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
-        inner_puzzle: settlement,
-    })?;
-    let puzzle = ctx.curry(SingletonArgs::new(Bytes32::new([1; 32]), state))?;
+        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        SETTLEMENT_PAYMENT_HASH.into(),
+    )
+    .into_layers(settlement)
+    .construct_puzzle(&mut ctx)?;
 
     let coin_spend = CoinSpend::new(
         Coin::new(Bytes32::default(), ctx.tree_hash(puzzle).into(), 0),
@@ -970,6 +978,47 @@ fn test_missing_metadata_singleton_asset_info() -> Result<()> {
     assert!(matches!(
         offer.to_spend_bundle(&mut ctx),
         Err(DriverError::MissingAssetInfo)
+    ));
+
+    Ok(())
+}
+
+/// A requested metadata singleton paid to the old settlement payments puzzle gets its own error, so
+/// that wallets can explain why the offer can't be taken.
+#[cfg(feature = "offer-compression")]
+#[test]
+fn test_requested_metadata_singleton_with_old_settlement() -> Result<()> {
+    let mut ctx = SpendContext::new();
+
+    let old_settlement =
+        clvmr::serde::node_from_bytes(&mut ctx, &super::compress::SETTLEMENT_PAYMENT_V1)?;
+    assert_eq!(
+        ctx.tree_hash(old_settlement),
+        crate::OLD_SETTLEMENT_PAYMENT_HASH.into()
+    );
+
+    let metadata = nft0_metadata(&mut ctx, "example.com")?;
+    let puzzle = MetadataSingletonInfo::new(
+        Bytes32::new([1; 32]),
+        metadata,
+        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        crate::OLD_SETTLEMENT_PAYMENT_HASH.into(),
+    )
+    .into_layers(old_settlement)
+    .construct_puzzle(&mut ctx)?;
+
+    let coin_spend = CoinSpend::new(
+        Coin::new(Bytes32::default(), ctx.tree_hash(puzzle).into(), 0),
+        ctx.serialize(&puzzle)?,
+        ctx.serialize(&SettlementPaymentsSolution::new(vec![]))?,
+    );
+
+    assert!(matches!(
+        Offer::from_spend_bundle(
+            &mut ctx,
+            &SpendBundle::new(vec![coin_spend], chia_bls::Signature::default()),
+        ),
+        Err(DriverError::OldSettlementPayment)
     ));
 
     Ok(())

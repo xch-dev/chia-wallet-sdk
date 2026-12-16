@@ -544,9 +544,25 @@ test("create, parse, and send a metadata singleton", (t) => {
     created.metadataSingleton.info.launcherId,
   );
 
+  const parent = puzzle.parseMetadataSingleton(parentSpend.coin, solution);
+  t.deepEqual(
+    parent?.metadataSingleton.coin.coinId(),
+    created.metadataSingleton.coin.coinId(),
+  );
+  t.deepEqual(parent?.p2Puzzle.puzzleHash, alice.puzzleHash);
+
   const parsed = puzzle.parseChildMetadataSingleton(parentSpend.coin, solution);
   if (!parsed) throw new Error("Metadata singleton not parsed");
   t.deepEqual(parsed.coin.coinId(), child.coin.coinId());
+  t.deepEqual(parsed.info.puzzleHash(), parsed.coin.puzzleHash);
+  t.deepEqual(
+    created.metadataSingleton.child(alice.puzzleHash, clvm.alloc([root])).coin.coinId(),
+    child.coin.coinId(),
+  );
+  t.deepEqual(
+    created.metadataSingleton.childWith(parsed.info).coin.coinId(),
+    child.coin.coinId(),
+  );
   t.deepEqual(parsed.info.metadata.treeHash(), clvm.alloc([root]).treeHash());
   t.deepEqual(parsed.info.metadataUpdaterPuzzleHash, updaterHash);
 
