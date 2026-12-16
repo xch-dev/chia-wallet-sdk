@@ -74,11 +74,12 @@ impl Program {
         height: Option<u32>,
     ) -> Result<Output> {
         let mut flags = consensus_flags(&constants.0, height).to_clvm_flags();
-        let mut ctx = self.0.lock().unwrap();
 
         if mempool_mode {
             flags |= MEMPOOL_MODE;
         }
+
+        let mut ctx = self.0.lock().unwrap();
 
         let reduction = run_puzzle_with_flags(&mut ctx, self.1, solution.1, max_cost, flags)?;
 

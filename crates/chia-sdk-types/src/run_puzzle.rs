@@ -18,11 +18,10 @@ use crate::MAINNET_CONSTANTS;
 /// [`to_clvm_flags`](ConsensusFlags::to_clvm_flags) for the flags that affect running CLVM, such
 /// as with [`run_puzzle_with_flags`]. Neither includes [`MEMPOOL_MODE`].
 ///
-/// `None` means the latest rules short of hard fork 2: the height at which soft forks 8 and 9
-/// are active, but hard fork 2 only if it activates no later than they do. On mainnet that's
-/// `hard_fork2_height - 1`, the latest rules until hard fork 2 activates. On a network whose
-/// `hard_fork2_height` is `0`, such as a simulator with hard fork 2 turned on, it's the hard fork 2
-/// rules, along with the soft fork 9 rules that stay in force after it. Pass the height when it's
+/// `None` means `hard_fork2_height - 1`, the latest rules until hard fork 2 activates, which on
+/// mainnet is soft forks 8 and 9. A network whose `hard_fork2_height` is `0`, such as a simulator
+/// with hard fork 2 turned on, has no height before it, so `None` means the hard fork 2 rules
+/// there, along with the soft fork rules that stay in force after it. Pass the height when it's
 /// known.
 ///
 /// Before hard fork 2, the CLVM flags on mainnet are `DISABLE_OP` (soft fork 8) and
@@ -60,11 +59,9 @@ use crate::MAINNET_CONSTANTS;
 /// assert!(flags.contains(ClvmFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD));
 /// ```
 pub fn consensus_flags(constants: &ConsensusConstants, height: Option<u32>) -> ConsensusFlags {
-    let height = height.unwrap_or_else(|| {
-        constants
-            .soft_fork8_height
-            .max(constants.soft_fork9_height)
-            .max(constants.hard_fork2_height.saturating_sub(1))
+    let height = height.unwrap_or_else(|| match constants.hard_fork2_height {
+        0 => constants.soft_fork8_height.max(constants.soft_fork9_height),
+        hard_fork2_height => hard_fork2_height - 1,
     });
     get_flags_for_height_and_constants(height, constants)
 }
@@ -248,6 +245,7 @@ pub fn is_debug_dialect_enabled() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use chia_consensus::consensus_constants::TEST_CONSTANTS;
     use chialisp::classic::clvm_tools::binutils::assemble;
 
     use crate::TESTNET11_CONSTANTS;
@@ -339,6 +337,15 @@ mod tests {
         assert!(flags.contains(ConsensusFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD));
         assert!(flags.contains(ConsensusFlags::CANONICAL_INTS));
         assert!(!flags.contains(ConsensusFlags::DISABLE_OP));
+    }
+
+    /// Networks with placeholder fork heights, such as `TEST_CONSTANTS` in `chia-consensus` (where
+    /// soft fork 9 and hard fork 2 are both `u32::MAX`), don't get hard fork 2 rules by default.
+    #[test]
+    fn test_placeholder_fork_heights() {
+        let flags = consensus_flags(&TEST_CONSTANTS, None);
+        assert!(!flags.contains(ConsensusFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD));
+        assert!(flags.contains(ConsensusFlags::DISABLE_OP));
     }
 
     /// `keccak256` outside of the softfork guard is an unknown operator before hard fork 2, so a
