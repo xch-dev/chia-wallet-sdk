@@ -554,6 +554,13 @@ test("create, parse, and send a metadata singleton", (t) => {
     created.metadataSingleton.info.launcherId,
   );
 
+  // Cached curry arguments are writable and can belong to another allocator.
+  const altered = puzzle.clone();
+  altered.args = new Clvm().nil();
+  t.deepEqual(altered.parseMetadataSingletonInfo()?.info.launcherId, created.metadataSingleton.info.launcherId);
+  t.deepEqual(altered.parseMetadataSingleton(parentSpend.coin, solution)?.metadataSingleton.coin.coinId(), parentSpend.coin.coinId());
+  t.deepEqual(altered.parseChildMetadataSingleton(parentSpend.coin, solution)?.coin.coinId(), child.coin.coinId());
+
   const parent = puzzle.parseMetadataSingleton(parentSpend.coin, solution);
   t.deepEqual(
     parent?.metadataSingleton.coin.coinId(),

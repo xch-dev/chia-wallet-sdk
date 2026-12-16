@@ -168,9 +168,8 @@ impl Puzzle {
     }
 
     pub fn parse_metadata_singleton_info(&self) -> Result<Option<ParsedMetadataSingletonInfo>> {
-        let puzzle = chia_sdk_driver::Puzzle::from(self.clone());
-
         let ctx = self.program.0.lock().unwrap();
+        let puzzle = chia_sdk_driver::Puzzle::parse(&ctx, self.program.1);
 
         let Some((info, p2_puzzle)) = chia_sdk_driver::MetadataSingletonInfo::parse(&ctx, puzzle)?
         else {
@@ -189,9 +188,8 @@ impl Puzzle {
         solution: Program,
     ) -> Result<Option<ParsedMetadataSingleton>> {
         solution.check_context(&self.program.0)?;
-        let puzzle = chia_sdk_driver::Puzzle::from(self.clone());
-
         let ctx = self.program.0.lock().unwrap();
+        let puzzle = chia_sdk_driver::Puzzle::parse(&ctx, self.program.1);
 
         let Some((metadata_singleton, p2_puzzle, p2_solution)) =
             chia_sdk_driver::MetadataSingleton::parse(&ctx, coin, puzzle, solution.1)?
@@ -214,7 +212,7 @@ impl Puzzle {
         parent_solution.check_context(&self.program.0)?;
         let mut ctx = self.program.0.lock().unwrap();
 
-        let parent_puzzle = chia_sdk_driver::Puzzle::from(self.clone());
+        let parent_puzzle = chia_sdk_driver::Puzzle::parse(&ctx, self.program.1);
 
         let Some(metadata_singleton) = chia_sdk_driver::MetadataSingleton::parse_child(
             &mut ctx,
