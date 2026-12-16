@@ -531,6 +531,7 @@ test("create, parse, and send a metadata singleton", (t) => {
       ]),
     ),
   );
+  if (!child) throw new Error("Metadata singleton not created");
   sim.spendCoins(clvm.coinSpends(), [alice.pair.sk]);
 
   const parentSpend = sim.coinSpend(child.coin.parentCoinInfo);

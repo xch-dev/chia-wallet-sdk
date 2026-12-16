@@ -117,21 +117,26 @@ impl MetadataSingletonInfo {
     /// the metadata updater if it outputs an `UPDATE_NFT_METADATA` condition. The returned info has
     /// the metadata after the update.
     ///
-    /// Returns the child info along with the odd-amount `CREATE_COIN` condition that created it, or
-    /// [`DriverError::MissingChild`] if there isn't one.
+    /// Returns the child info along with the odd-amount `CREATE_COIN` condition that created it,
+    /// [`None`] if the spend melts the singleton instead, or [`DriverError::MissingChild`] if it does
+    /// neither.
     pub fn child_from_p2_spend(
         &self,
         allocator: &mut Allocator,
         spend: Spend,
-    ) -> Result<(Self, CreateCoin<NodePtr>), DriverError> {
+    ) -> Result<Option<(Self, CreateCoin<NodePtr>)>, DriverError> {
         let output = run_puzzle(allocator, spend.puzzle, spend.solution)?;
         let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
 
         let mut create_coin = None;
         let mut new_metadata = None;
+        let mut melted = false;
 
         for condition in conditions {
             match condition {
+                Condition::MeltSingleton(_) => {
+                    melted = true;
+                }
                 Condition::CreateCoin(condition)
                     if condition.amount % 2 == 1 && create_coin.is_none() =>
                 {
@@ -145,7 +150,11 @@ impl MetadataSingletonInfo {
         }
 
         let Some(create_coin) = create_coin else {
-            return Err(DriverError::MissingChild);
+            return if melted {
+                Ok(None)
+            } else {
+                Err(DriverError::MissingChild)
+            };
         };
 
         let mut info = *self;
@@ -164,7 +173,7 @@ impl MetadataSingletonInfo {
 
         info.p2_puzzle_hash = create_coin.puzzle_hash;
 
-        Ok((info, create_coin))
+        Ok(Some((info, create_coin)))
     }
 }
 
@@ -207,8 +216,12 @@ impl MetadataSingleton {
     /// Spends this singleton with the provided inner spend, adding it to the [`SpendContext`].
     ///
     /// Returns the child, which is inferred from the inner spend's conditions with
-    /// [`MetadataSingletonInfo::child_from_p2_spend`].
-    pub fn spend(&self, ctx: &mut SpendContext, inner_spend: Spend) -> Result<Self, DriverError> {
+    /// [`MetadataSingletonInfo::child_from_p2_spend`], or [`None`] if the spend melts the singleton.
+    pub fn spend(
+        &self,
+        ctx: &mut SpendContext,
+        inner_spend: Spend,
+    ) -> Result<Option<Self>, DriverError> {
         let layers = self.info.into_layers(inner_spend.puzzle);
 
         let spend = layers.construct_spend(
@@ -224,18 +237,21 @@ impl MetadataSingleton {
 
         ctx.spend(self.coin, spend)?;
 
-        let (info, create_coin) = self.info.child_from_p2_spend(ctx, inner_spend)?;
-
-        Ok(self.child_with(info, create_coin.amount))
+        Ok(self
+            .info
+            .child_from_p2_spend(ctx, inner_spend)?
+            .map(|(info, create_coin)| self.child_with(info, create_coin.amount)))
     }
 
     /// Spends this singleton with a [`Layer`] that supports [`SpendWithConditions`].
+    ///
+    /// Returns the child, or [`None`] if the conditions melt the singleton.
     pub fn spend_with<I>(
         &self,
         ctx: &mut SpendContext,
         inner: &I,
         conditions: Conditions,
-    ) -> Result<Self, DriverError>
+    ) -> Result<Option<Self>, DriverError>
     where
         I: SpendWithConditions,
     {
@@ -260,7 +276,8 @@ impl MetadataSingleton {
             ctx,
             inner,
             extra_conditions.create_coin(p2_puzzle_hash, self.coin.amount, memos),
-        )
+        )?
+        .ok_or(DriverError::MissingChild)
     }
 
     /// Transfers this singleton to a new p2 puzzle hash and runs the metadata updater with the
@@ -284,11 +301,14 @@ impl MetadataSingleton {
             extra_conditions
                 .create_coin(p2_puzzle_hash, self.coin.amount, memos)
                 .update_nft_metadata(metadata_update.puzzle, metadata_update.solution),
-        )
+        )?
+        .ok_or(DriverError::MissingChild)
     }
 
     /// Spends this singleton with the settlement puzzle as its p2 puzzle, with the provided
     /// notarized payments. This only works if it has been sent to the settlement puzzle already.
+    ///
+    /// Returns [`DriverError::MissingChild`] if the payments don't include an odd-amount coin.
     pub fn unlock_settlement(
         self,
         ctx: &mut SpendContext,
@@ -297,7 +317,8 @@ impl MetadataSingleton {
         let inner_spend = SettlementLayer
             .construct_spend(ctx, SettlementPaymentsSolution { notarized_payments })?;
 
-        self.spend(ctx, inner_spend)
+        self.spend(ctx, inner_spend)?
+            .ok_or(DriverError::MissingChild)
     }
 
     /// Parses the child of a [`MetadataSingleton`] from the parent coin spend.
@@ -305,9 +326,8 @@ impl MetadataSingleton {
     /// This runs the metadata updater if the p2 spend outputs an `UPDATE_NFT_METADATA` condition,
     /// so that the child has the right metadata.
     ///
-    /// Returns [`None`] if the parent isn't a [`MetadataSingleton`], and
-    /// [`DriverError::MissingChild`] if it was spent without creating an odd-amount child, which the
-    /// NFT state layer doesn't allow.
+    /// Returns [`None`] if the parent isn't a [`MetadataSingleton`] or was melted, and
+    /// [`DriverError::MissingChild`] if it was spent without creating an odd-amount child or melting.
     pub fn parse_child(
         allocator: &mut Allocator,
         parent_coin: Coin,
@@ -325,8 +345,11 @@ impl MetadataSingleton {
                 .inner_solution
                 .inner_solution;
 
-        let (info, create_coin) =
-            parent_info.child_from_p2_spend(allocator, Spend::new(p2_puzzle.ptr(), p2_solution))?;
+        let Some((info, create_coin)) =
+            parent_info.child_from_p2_spend(allocator, Spend::new(p2_puzzle.ptr(), p2_solution))?
+        else {
+            return Ok(None);
+        };
 
         Ok(Some(Self::new(
             Coin::new(
@@ -581,6 +604,15 @@ mod tests {
             info.child_from_p2_spend(ctx, Spend::new(puzzle, NodePtr::NIL)),
             Err(DriverError::MissingChild)
         ));
+
+        // Melting isn't an error, but there's no child
+        let conditions = Conditions::new().melt_singleton(None);
+        let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+
+        assert!(
+            info.child_from_p2_spend(ctx, Spend::new(puzzle, NodePtr::NIL))?
+                .is_none()
+        );
 
         Ok(())
     }

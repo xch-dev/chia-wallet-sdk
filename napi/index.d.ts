@@ -1107,7 +1107,7 @@ export declare class Clvm {
   mintNfts(parentCoinId: Uint8Array, nftMints: Array<NftMint>): MintedNfts
   spendNft(nft: Nft, innerSpend: Spend): Nft
   createEveMetadataSingleton(parentCoinId: Uint8Array, metadata: Program, metadataUpdaterPuzzleHash: Uint8Array, p2PuzzleHash: Uint8Array): CreatedMetadataSingleton
-  spendMetadataSingleton(metadataSingleton: MetadataSingleton, innerSpend: Spend): MetadataSingleton
+  spendMetadataSingleton(metadataSingleton: MetadataSingleton, innerSpend: Spend): MetadataSingleton | null
   launchAuction(parentCoinId: Uint8Array, settings: AuctionSettings, reserve: AuctionReserve, nft: Nft): LaunchedAuction
   launchFusion(parentCoinId: Uint8Array, sideA: Array<Uint8Array>, sideB: Array<Uint8Array>): LaunchedFusion
   mintDatastore(parentCoinId: Uint8Array, metadata: DatastoreMetadata, ownerPuzzleHash: Uint8Array, delegatedPuzzles: Array<DelegatedPuzzle>): MintedDatastore

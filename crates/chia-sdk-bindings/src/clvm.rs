@@ -260,7 +260,7 @@ impl Clvm {
         &self,
         metadata_singleton: MetadataSingleton,
         inner_spend: Spend,
-    ) -> Result<MetadataSingleton> {
+    ) -> Result<Option<MetadataSingleton>> {
         let mut ctx = self.0.lock().unwrap();
 
         Ok(metadata_singleton
@@ -269,7 +269,7 @@ impl Clvm {
                 &mut ctx,
                 chia_sdk_driver::Spend::new(inner_spend.puzzle.1, inner_spend.solution.1),
             )?
-            .as_program(&self.0))
+            .map(|child| child.as_program(&self.0)))
     }
 
     pub fn create_eve_did(

@@ -180,7 +180,7 @@
           "metadata_singleton": "MetadataSingleton",
           "inner_spend": "Spend"
         },
-        "return": "MetadataSingleton"
+        "return": "Option<MetadataSingleton>"
       },
       "launch_auction": {
         "args": {

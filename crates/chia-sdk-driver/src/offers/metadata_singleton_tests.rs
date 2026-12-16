@@ -1023,3 +1023,45 @@ fn test_requested_metadata_singleton_with_old_settlement() -> Result<()> {
 
     Ok(())
 }
+
+/// The NFT state layer treats the melt condition's amount of -113 as odd, so a metadata singleton
+/// can be melted. A melted singleton isn't offered, and doesn't stop the offer from parsing.
+#[test]
+fn test_melted_metadata_singleton_is_not_offered() -> Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+
+    let alice = sim.bls(1);
+    let alice_p2 = StandardLayer::new(alice.pk);
+
+    let nft0 = create_nft0(&mut sim, ctx, alice.puzzle_hash)?;
+
+    let child = nft0.spend_with(ctx, &alice_p2, Conditions::new().melt_singleton(None))?;
+    assert!(child.is_none());
+
+    // The melted value is offered as XCH, along with Alice's coin
+    alice_p2.spend(
+        ctx,
+        alice.coin,
+        Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 2, Memos::None),
+    )?;
+
+    let coin_spends = ctx.take();
+    let signature = sign_transaction(&coin_spends, slice::from_ref(&alice.sk))?;
+    let spend_bundle = SpendBundle::new(coin_spends, signature);
+
+    let offer = Offer::from_spend_bundle(ctx, &spend_bundle)?;
+    assert!(offer.offered_coins().metadata_singletons.is_empty());
+    assert_eq!(offer.offered_coins().xch.len(), 1);
+
+    // The melt is valid on chain
+    sim.new_transaction(spend_bundle)?;
+    assert!(
+        sim.coin_state(nft0.coin.coin_id())
+            .unwrap()
+            .spent_height
+            .is_some()
+    );
+
+    Ok(())
+}
