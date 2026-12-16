@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use chia_protocol::Bytes32;
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 
-use crate::{CatInfo, DriverError, HashedPtr};
+use crate::{CatInfo, DriverError, HashedPtr, MetadataSingletonInfo};
 
 /// The information needed to construct the puzzles of the non-XCH assets in an offer.
 ///
@@ -282,6 +282,15 @@ pub struct MetadataSingletonAssetInfo {
 }
 
 impl MetadataSingletonAssetInfo {
+    pub(crate) fn settlement_info(&self, launcher_id: Bytes32) -> MetadataSingletonInfo {
+        MetadataSingletonInfo::new(
+            launcher_id,
+            self.metadata,
+            self.metadata_updater_puzzle_hash,
+            SETTLEMENT_PAYMENT_HASH.into(),
+        )
+    }
+
     /// Creates a [`MetadataSingletonAssetInfo`].
     pub fn new(metadata: HashedPtr, metadata_updater_puzzle_hash: Bytes32) -> Self {
         Self {

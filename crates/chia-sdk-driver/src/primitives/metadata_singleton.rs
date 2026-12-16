@@ -1,6 +1,6 @@
 use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::{
-    EveProof, LineageProof, Proof,
+    EveProof, Proof,
     nft::{NftStateLayerArgs, NftStateLayerSolution},
     offer::{NotarizedPayment, SettlementPaymentsSolution},
     singleton::SingletonSolution,
@@ -334,36 +334,16 @@ impl MetadataSingleton {
         parent_puzzle: Puzzle,
         parent_solution: NodePtr,
     ) -> Result<Option<Self>, DriverError> {
-        let Some((parent_info, p2_puzzle)) =
-            MetadataSingletonInfo::parse(allocator, parent_puzzle)?
+        let Some((parent, p2_puzzle, p2_solution)) =
+            Self::parse(allocator, parent_coin, parent_puzzle, parent_solution)?
         else {
             return Ok(None);
         };
 
-        let p2_solution =
-            MetadataSingletonLayers::<Puzzle>::parse_solution(allocator, parent_solution)?
-                .inner_solution
-                .inner_solution;
-
-        let Some((info, create_coin)) =
-            parent_info.child_from_p2_spend(allocator, Spend::new(p2_puzzle.ptr(), p2_solution))?
-        else {
-            return Ok(None);
-        };
-
-        Ok(Some(Self::new(
-            Coin::new(
-                parent_coin.coin_id(),
-                info.puzzle_hash().into(),
-                create_coin.amount,
-            ),
-            Proof::Lineage(LineageProof {
-                parent_parent_coin_info: parent_coin.parent_coin_info,
-                parent_inner_puzzle_hash: parent_info.inner_puzzle_hash().into(),
-                parent_amount: parent_coin.amount,
-            }),
-            info,
-        )))
+        let child = parent
+            .info
+            .child_from_p2_spend(allocator, Spend::new(p2_puzzle.ptr(), p2_solution))?;
+        Ok(child.map(|(info, create_coin)| parent.child_with(info, create_coin.amount)))
     }
 
     /// Parses a [`MetadataSingleton`] and its p2 spend from a coin spend.

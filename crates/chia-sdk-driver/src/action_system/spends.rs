@@ -277,6 +277,16 @@ impl Spends<Unfinished> {
             {
                 self.outputs.metadata_singletons.insert(id, change);
             }
+
+            // Settlement can also pay even amounts in XCH. Singleton deltas don't
+            // contribute to XCH change, so any shortfall would become a fee.
+            for item in &singleton.lineage {
+                if let SpendKind::Settlement(spend) = &item.kind
+                    && spend.payment_amount() != u128::from(item.asset.coin.amount)
+                {
+                    return Err(DriverError::SingletonAmountMismatch);
+                }
+            }
         }
 
         Ok(())

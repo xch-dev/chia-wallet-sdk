@@ -292,7 +292,7 @@ pub enum DriverError {
     #[error("two settlement coins with the same puzzle hash make the same notarized payment")]
     DuplicateSettlementPayment,
 
-    /// A send or melt action for a singleton has an amount other than the singleton's amount.
+    /// A singleton action changes its total amount or creates multiple odd children.
     #[error("the amount does not match the amount of the singleton")]
     SingletonAmountMismatch,
 

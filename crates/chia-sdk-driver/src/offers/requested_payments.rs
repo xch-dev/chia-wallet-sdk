@@ -161,14 +161,7 @@ impl RequestedPayments {
                 .metadata_singleton(launcher_id)
                 .ok_or(DriverError::MissingAssetInfo)?;
 
-            let puzzle_hash = MetadataSingletonInfo::new(
-                launcher_id,
-                info.metadata,
-                info.metadata_updater_puzzle_hash,
-                SETTLEMENT_PAYMENT_HASH.into(),
-            )
-            .puzzle_hash()
-            .into();
+            let puzzle_hash = info.settlement_info(launcher_id).puzzle_hash().into();
 
             for notarized_payment in notarized_payments {
                 assertions.push(payment_assertion(

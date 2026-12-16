@@ -754,12 +754,7 @@ impl Offer {
                 .metadata_singleton(launcher_id)
                 .ok_or(DriverError::MissingAssetInfo)?;
 
-            let singleton_info = MetadataSingletonInfo::new(
-                launcher_id,
-                info.metadata,
-                info.metadata_updater_puzzle_hash,
-                SETTLEMENT_PAYMENT_HASH.into(),
-            );
+            let singleton_info = info.settlement_info(launcher_id);
 
             let puzzle = singleton_info
                 .into_layers(settlement)

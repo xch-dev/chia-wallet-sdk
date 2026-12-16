@@ -144,6 +144,18 @@ impl SpendAction for SettleAction {
                 spends.outputs.options.insert(self.id, option);
             }
         } else if let Some(singleton) = spends.metadata_singletons.get_mut(&self.id) {
+            // last_or_create_settlement already rejects a previous odd output.
+            if self
+                .notarized_payment
+                .payments
+                .iter()
+                .filter(|payment| payment.amount % 2 == 1)
+                .nth(1)
+                .is_some()
+            {
+                return Err(DriverError::SingletonAmountMismatch);
+            }
+
             let index = singleton.last_or_create_settlement(ctx)?;
             let source = &mut singleton.lineage[index];
 

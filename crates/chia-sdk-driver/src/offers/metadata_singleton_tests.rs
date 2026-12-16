@@ -46,15 +46,34 @@ fn create(
     metadata: HashedPtr,
     metadata_updater_puzzle_hash: Bytes32,
 ) -> Result<MetadataSingleton> {
-    let minter = sim.bls(1);
-    let minter_p2 = StandardLayer::new(minter.pk);
-
-    let (launch, eve) = Launcher::new(minter.coin.coin_id(), 1).create_eve_metadata_singleton(
+    create_with_amount(
+        sim,
         ctx,
+        owner_puzzle_hash,
         metadata,
         metadata_updater_puzzle_hash,
-        minter.puzzle_hash,
-    )?;
+        1,
+    )
+}
+
+fn create_with_amount(
+    sim: &mut Simulator,
+    ctx: &mut SpendContext,
+    owner_puzzle_hash: Bytes32,
+    metadata: HashedPtr,
+    metadata_updater_puzzle_hash: Bytes32,
+    amount: u64,
+) -> Result<MetadataSingleton> {
+    let minter = sim.bls(amount);
+    let minter_p2 = StandardLayer::new(minter.pk);
+
+    let (launch, eve) = Launcher::new(minter.coin.coin_id(), amount)
+        .create_eve_metadata_singleton(
+            ctx,
+            metadata,
+            metadata_updater_puzzle_hash,
+            minter.puzzle_hash,
+        )?;
     minter_p2.spend(ctx, minter.coin, launch)?;
 
     let singleton = eve.transfer(ctx, &minter_p2, owner_puzzle_hash, Conditions::new())?;
@@ -742,8 +761,7 @@ fn test_cancel_nft0_offer() -> Result<()> {
     Ok(())
 }
 
-/// The NFT state layer wraps the odd-amount child, so a metadata singleton can't be melted or spent
-/// without one, and a bundle that tries isn't a valid offer.
+/// A spend with neither an odd child nor a melt condition is invalid.
 #[test]
 fn test_metadata_singleton_spent_without_a_child_is_invalid() -> Result<()> {
     let mut sim = Simulator::new();
@@ -1061,5 +1079,70 @@ fn test_melted_metadata_singleton_is_not_offered() -> Result<()> {
             .is_some()
     );
 
+    Ok(())
+}
+
+#[test]
+fn test_metadata_singleton_settlement_amounts() -> Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let singleton = create_with_amount(
+        &mut sim,
+        ctx,
+        SETTLEMENT_PAYMENT_HASH.into(),
+        HashedPtr::NIL,
+        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        3,
+    )?;
+    let id = Id::Existing(singleton.info.launcher_id);
+    let settle = |ctx: &mut SpendContext, amounts: &[u64]| {
+        let mut spends = Spends::new(alice.puzzle_hash);
+        spends.add(singleton);
+        spends.add(alice.coin);
+        let payments = amounts
+            .iter()
+            .map(|&amount| Payment::new(alice.puzzle_hash, amount, Memos::None))
+            .collect();
+        let deltas = spends.apply(
+            ctx,
+            &[Action::settle(
+                id,
+                NotarizedPayment::new(Bytes32::default(), payments),
+            )],
+        )?;
+        Ok::<_, DriverError>((spends, deltas))
+    };
+    for amounts in [&[1][..], &[5], &[1, 1, 1], &[2]] {
+        assert!(
+            matches!(
+                settle(ctx, amounts).and_then(|(spends, deltas)| spends.prepare(
+                    ctx,
+                    &deltas,
+                    Relation::None
+                )),
+                Err(DriverError::SingletonAmountMismatch)
+            ),
+            "{amounts:?}"
+        );
+    }
+
+    let (spends, deltas) = settle(ctx, &[1, 2])?;
+    let outputs = spends.finish_with_keys(ctx, &deltas, Relation::None, &keys(&alice))?;
+    sim.spend_coins(ctx.take(), &[alice.sk])?;
+    let child = outputs.metadata_singletons[&id];
+    assert_eq!(child.coin.amount, 1);
+    assert!(sim.coin_state(child.coin.coin_id()).is_some());
+    let even = Coin::new(singleton.coin.coin_id(), alice.puzzle_hash, 2);
+    assert!(outputs.xch.contains(&even));
+    assert!(sim.coin_state(even.coin_id()).is_some());
+    let parent = sim.coin_spend(singleton.coin.coin_id()).unwrap();
+    let puzzle = ctx.alloc(&parent.puzzle_reveal)?;
+    let solution = ctx.alloc(&parent.solution)?;
+    let puzzle = crate::Puzzle::parse(ctx, puzzle);
+    assert_eq!(
+        MetadataSingleton::parse_child(ctx, singleton.coin, puzzle, solution)?,
+        Some(child)
+    );
     Ok(())
 }

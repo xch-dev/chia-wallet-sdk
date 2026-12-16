@@ -11,8 +11,8 @@ use clvmr::Allocator;
 use super::revocable::is_revocable;
 use super::vault_transaction::{asset_from_parsed, child_coin_ids};
 use crate::{
-    CatInfo, DriverError, Facts, HashedPtr, Issuance, IssuanceKind, MetadataSingletonInfo, NftInfo,
-    Offer, OptionInfo, ParsedAsset, Reveals, SingletonInfo, VerifiedSpend,
+    CatInfo, DriverError, Facts, HashedPtr, Issuance, IssuanceKind, NftInfo, Offer, OptionInfo,
+    ParsedAsset, Reveals, SingletonInfo, VerifiedSpend,
 };
 
 /// A revealed notarized payment of a settlement coin whose announcement is asserted, so the transaction is only
@@ -560,13 +560,7 @@ pub fn parse_asserted_requested_payments(
             continue;
         };
 
-        let puzzle_hash = MetadataSingletonInfo::new(
-            launcher_id,
-            info.metadata,
-            info.metadata_updater_puzzle_hash,
-            SETTLEMENT_PAYMENT_HASH.into(),
-        )
-        .puzzle_hash();
+        let puzzle_hash = info.settlement_info(launcher_id).puzzle_hash();
 
         for notarized_payment in notarized_payments {
             let hash = tree_hash_notarized_payment(allocator, notarized_payment);
