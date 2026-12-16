@@ -8,9 +8,12 @@ pub const CLEAR_SIGNING_DEFAULT_MAX_COST: u64 = 1_000_000_000;
 /// The default [`ClearSigningLimits::max_reveals`], which is ten times the most coins that Cloud Wallet spends at once.
 pub const CLEAR_SIGNING_DEFAULT_MAX_REVEALS: usize = 5_000;
 
-/// The default [`ClearSigningLimits::max_reveal_bytes`], which is 8 MiB. Combining 100 CAT coins reveals about 290 KB,
+/// The default [`ClearSigningLimits::max_reveal_bytes`], which is 2 MiB. Combining 100 CAT coins reveals about 290 KB,
 /// and a block can hold less than 1 MB of spends.
-pub const CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES: usize = 8 * 1024 * 1024;
+///
+/// Hashing what's revealed isn't charged to [`ClearSigningLimits::max_cost`], so this limit is what bounds it. Hashing
+/// 2 MiB takes about as long as using up the default cost budget.
+pub const CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES: usize = 2 * 1024 * 1024;
 
 /// Limits on how much work parsing an untrusted transaction for clear signing can do, which are set on the
 /// [`Reveals`](crate::Reveals) with [`Reveals::with_limits`](crate::Reveals::with_limits).

@@ -271,7 +271,7 @@ test("limits what can be revealed and how much parsing can cost", (t) => {
   const defaults = ClearSigningLimits.defaults();
   t.is(defaults.maxCost, 1_000_000_000n);
   t.is(defaults.maxReveals, 5000n);
-  t.is(defaults.maxRevealBytes, 8n * 1024n * 1024n);
+  t.is(defaults.maxRevealBytes, 2n * 1024n * 1024n);
   t.is(new Reveals(clvm).limits().maxCost, defaults.maxCost);
 
   const limits = (

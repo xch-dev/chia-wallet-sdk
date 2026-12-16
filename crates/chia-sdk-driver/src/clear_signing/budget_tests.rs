@@ -461,7 +461,7 @@ fn test_shared_delegated_spend_exceeds_budget() -> Result<()> {
 }
 
 /// Combines 100 CAT coins, which is the most that Cloud Wallet combines at once, and checks that it fits in a tenth
-/// of each default limit.
+/// of the default cost and reveal count, and a fifth of the default reveal size (it reveals about 290 KB).
 #[test]
 fn test_large_transaction_fits_default_limits() -> Result<()> {
     const COINS: u64 = 100;
@@ -512,7 +512,7 @@ fn test_large_transaction_fits_default_limits() -> Result<()> {
     let limits = ClearSigningLimits::new(
         CLEAR_SIGNING_DEFAULT_MAX_COST / 10,
         CLEAR_SIGNING_DEFAULT_MAX_REVEALS / 10,
-        CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES / 10,
+        CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES / 5,
     );
 
     let reveals = Reveals::from_coin_spends_with_limits(&mut ctx, coin_spends, limits)?;
