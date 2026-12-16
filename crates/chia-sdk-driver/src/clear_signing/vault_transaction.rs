@@ -1518,6 +1518,19 @@ fn build_asset_flows(
         .map(|child| child.asset.coin().coin_id())
         .collect();
 
+    // A verified eve DID proves its launcher is spent. The launcher may itself
+    // carry value (e.g. the second launcher from a single XCH input). Count the
+    // conversion into the DID below, without also counting the launcher as change.
+    let did_launchers: HashSet<_> = spends
+        .iter()
+        .filter_map(|spend| match &spend.asset {
+            ParsedAsset::Did(did) if did.coin.parent_coin_info == did.info.launcher_id => {
+                Some(did.info.launcher_id)
+            }
+            _ => None,
+        })
+        .collect();
+
     let mut flows = IndexMap::<Option<Bytes32>, AssetFlowTotals>::new();
 
     for spend in spends {
@@ -1531,7 +1544,9 @@ fn build_asset_flows(
         }
 
         for child in &spend.children {
-            if !spend_by_coin_id.contains_key(&child.asset.coin().coin_id())
+            let child_id = child.asset.coin().coin_id();
+            if !spend_by_coin_id.contains_key(&child_id)
+                && !did_launchers.contains(&child_id)
                 && child.transfer_type != TransferType::Offered
             {
                 asset_flow_mut(&mut flows, asset_from_parsed(&child.asset)).output_amount +=

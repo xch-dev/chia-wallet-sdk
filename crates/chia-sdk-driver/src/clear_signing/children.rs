@@ -143,9 +143,29 @@ pub fn parse_children(
                     children.push(did_child(reveals, ctx, parent, *condition)?);
                     did_created = true;
                 }
+                ParsedAsset::Nft(_) if condition.amount % 2 == 1 => {
+                    let Some(nft) =
+                        Nft::parse_child(ctx, spend.coin, spend.puzzle, spend.solution)?
+                    else {
+                        return Err(DriverError::MissingChild);
+                    };
+
+                    let memos = parse_memos(reveals, ctx, *condition, true);
+                    let transfer_type =
+                        calculate_transfer_type(reveals, &memos, None, condition.amount)?;
+
+                    children.push(ParsedChild {
+                        asset: ParsedAsset::Nft(nft),
+                        memos,
+                        transfer_type,
+                    });
+                }
                 // Even singleton outputs, XCH and bulletin children are XCH.
                 // However, ephemeral bulletin children are hydrated later based on the spend.
-                ParsedAsset::Did(_) | ParsedAsset::Xch(_) | ParsedAsset::Bulletin(_) => {
+                ParsedAsset::Nft(_)
+                | ParsedAsset::Did(_)
+                | ParsedAsset::Xch(_)
+                | ParsedAsset::Bulletin(_) => {
                     let memos = parse_memos(reveals, ctx, *condition, false);
                     let transfer_type = calculate_transfer_type(
                         reveals,
@@ -163,45 +183,6 @@ pub fn parse_children(
                         memos,
                         transfer_type,
                     });
-                }
-                // For NFTs, even amount children are XCH coins. If the amount is odd, it's the
-                // next NFT singleton coin in the lineage.
-                ParsedAsset::Nft(_) => {
-                    if condition.amount % 2 == 1 {
-                        let Some(nft) =
-                            Nft::parse_child(ctx, spend.coin, spend.puzzle, spend.solution)?
-                        else {
-                            return Err(DriverError::MissingChild);
-                        };
-
-                        let memos = parse_memos(reveals, ctx, *condition, true);
-                        let transfer_type =
-                            calculate_transfer_type(reveals, &memos, None, condition.amount)?;
-
-                        children.push(ParsedChild {
-                            asset: ParsedAsset::Nft(nft),
-                            memos,
-                            transfer_type,
-                        });
-                    } else {
-                        let memos = parse_memos(reveals, ctx, *condition, false);
-                        let transfer_type = calculate_transfer_type(
-                            reveals,
-                            &memos,
-                            Some(BagAsset::Xch),
-                            condition.amount,
-                        )?;
-
-                        children.push(ParsedChild {
-                            asset: ParsedAsset::Xch(Coin::new(
-                                spend.coin.coin_id(),
-                                condition.puzzle_hash,
-                                condition.amount,
-                            )),
-                            memos,
-                            transfer_type,
-                        });
-                    }
                 }
                 // CATs never output anything other than CAT children.
                 ParsedAsset::Cat(parent) => {

@@ -111,6 +111,60 @@ fn test_clear_signing_create_did() -> Result<()> {
 }
 
 #[test]
+fn test_clear_signing_multiple_did_launchers() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 2)?;
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::create_empty_did(), Action::create_empty_did()],
+    )?;
+    let tx = parse(&mut ctx, &alice, &result)?;
+    assert_eq!(result.outputs.dids.len(), 2);
+    assert_eq!(flow(&tx, &ClearSigningAsset::Xch), (2, 0, 0, 2, 0));
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_did_forged_lineage() -> Result<()> {
+    use chia_puzzle_types::{EveProof, Proof, singleton::SingletonSolution};
+    use clvm_traits::ToClvm;
+    use clvmr::NodePtr;
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
+    let did = create_did(&mut sim, &mut ctx, &alice)?;
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    spends.add(did);
+    let actions = [Action::update_did(
+        Id::Existing(did.info.launcher_id),
+        None,
+        None,
+        None,
+    )];
+    let mut result = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let spend = result
+        .spend_bundle
+        .coin_spends
+        .iter_mut()
+        .find(|s| s.coin == did.coin)
+        .unwrap();
+    let ptr = spend.solution.to_clvm(&mut *ctx)?;
+    let mut solution: SingletonSolution<NodePtr> = ctx.extract(ptr)?;
+    solution.lineage_proof = Proof::Eve(EveProof {
+        parent_parent_coin_info: Bytes32::default(),
+        parent_amount: 1,
+    });
+    spend.solution = ctx.serialize(&solution)?;
+    assert!(matches!(
+        parse(&mut ctx, &alice, &result),
+        Err(DriverError::InvalidSingletonStruct)
+    ));
+    Ok(())
+}
+
+#[test]
 fn test_clear_signing_update_did() -> Result<()> {
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
@@ -152,15 +206,17 @@ fn test_clear_signing_did_transitions() -> Result<()> {
     use clvm_utils::ToTreeHash;
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
-    let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
+    let mut alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
     let mut did = create_did(&mut sim, &mut ctx, &alice)?;
     let id = Id::Existing(did.info.launcher_id);
     let recovery = Bytes32::new([7; 32]);
     let metadata = ctx.alloc_hashed(&"first")?;
     let updated = ctx.alloc_hashed(&"second")?;
-    let destination = crate::P2Singleton::new(alice.info.launcher_id, 42)
-        .tree_hash()
-        .into();
+    let second = crate::P2Singleton::new(alice.info.launcher_id, 42);
+    alice
+        .p2_puzzles
+        .insert(second.tree_hash(), crate::TestP2Puzzle::P2Singleton(second));
+    let destination = second.tree_hash().into();
     let hint = ctx.hint(destination)?;
     for actions in [
         vec![Action::update_did(id, None, None, Some(metadata))],
@@ -199,6 +255,107 @@ fn test_clear_signing_did_transitions() -> Result<()> {
     }
     assert_eq!(did.info.metadata, updated);
     assert_eq!(did.info.p2_puzzle_hash, destination);
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    spends.add(did);
+    let result = alice.custom_spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::update_did(id, None, None, None)],
+        spends,
+        Conditions::new(),
+    )?;
+    let tx = parse(&mut ctx, &alice, &result)?;
+    assert_eq!(tx.spends[0].asset, ParsedAsset::Did(did));
+    assert_eq!(
+        final_did(&tx).info,
+        crate::DidInfo {
+            p2_puzzle_hash: alice.p2_puzzle_hash,
+            ..did.info
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_did_unbound_custody() -> Result<()> {
+    use crate::{
+        ClearSigningOptions, P2ConditionsOrSingleton, TestP2Puzzle,
+        parse_vault_transaction_with_options,
+    };
+    use clvm_utils::ToTreeHash;
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let mut alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
+    let did = create_did(&mut sim, &mut ctx, &alice)?;
+    let id = Id::Existing(did.info.launcher_id);
+    let p2 = P2ConditionsOrSingleton::new(alice.info.launcher_id, 0, Bytes32::new([3; 32]));
+    alice
+        .p2_puzzles
+        .insert(p2.tree_hash(), TestP2Puzzle::P2ConditionsOrSingleton(p2));
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    spends.add(did);
+    let hash = p2.tree_hash().into();
+    let actions = [Action::send(id, hash, 1, ctx.hint(hash)?)];
+    let sent = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let did = sent.outputs.dids[&id];
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    spends.add(did);
+    spends
+        .conditions
+        .required
+        .push(chia_sdk_types::Condition::assert_my_coin_id(
+            did.coin.coin_id(),
+        ));
+    let actions = [Action::update_did(id, None, None, None)];
+    let result = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+    reveals.reveal_p2_conditions_or_singleton(p2);
+    assert!(matches!(
+        parse_vault_transaction_with_options(
+            reveals,
+            &mut ctx,
+            alice.info.launcher_id,
+            result.delegated_spend,
+            ClearSigningOptions {
+                allow_unbound_p2_conditions_or_singleton_spends: true
+            }
+        ),
+        Err(DriverError::InvalidLinkedCustody)
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_asserted_did_needs_message() -> Result<()> {
+    use crate::SingletonInfo;
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1)?;
+    let did = create_did(&mut sim, &mut ctx, &alice)?;
+    let id = Id::Existing(did.info.launcher_id);
+    let hint = ctx.hint(alice.p2_puzzle_hash)?;
+    let quoted = ctx.delegated_spend(Conditions::new().create_coin(
+        did.info.inner_puzzle_hash().into(),
+        1,
+        hint,
+    ))?;
+    let hash = ctx.tree_hash(quoted.puzzle).into();
+    let child = did.child(hash, did.info.metadata, 1);
+    child.spend(&mut ctx, quoted)?;
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    spends.add(did);
+    let actions = [Action::send(id, hash, 1, ctx.hint(hash)?)];
+    let result = alice.custom_spend(
+        &mut sim,
+        &mut ctx,
+        &actions,
+        spends,
+        Conditions::new().assert_concurrent_spend(child.coin.coin_id()),
+    )?;
+    assert!(matches!(
+        parse(&mut ctx, &alice, &result),
+        Err(DriverError::InvalidLinkedCustody)
+    ));
     Ok(())
 }
 

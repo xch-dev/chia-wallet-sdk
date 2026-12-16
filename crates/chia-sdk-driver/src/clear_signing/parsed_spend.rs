@@ -1,5 +1,6 @@
 use chia_protocol::Coin;
-use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
+use chia_puzzle_types::{Proof, singleton::SingletonArgs};
+use chia_puzzles::{SETTLEMENT_PAYMENT_HASH, SINGLETON_LAUNCHER_HASH};
 use clvmr::Allocator;
 
 #[cfg(feature = "chip-0052")]
@@ -92,6 +93,32 @@ pub fn parse_spend(
         };
         if did.info.puzzle_hash() != spend.coin.puzzle_hash.into() {
             return Err(DriverError::WrongPuzzleHash);
+        }
+        // The message commits to the coin id and delegated puzzle, not the
+        // singleton solution. Verify its proof before reporting the lineage.
+        let parent = match did.proof {
+            Proof::Eve(proof) => {
+                if did.coin.parent_coin_info != did.info.launcher_id {
+                    return Err(DriverError::InvalidSingletonStruct);
+                }
+                Coin::new(
+                    proof.parent_parent_coin_info,
+                    SINGLETON_LAUNCHER_HASH.into(),
+                    proof.parent_amount,
+                )
+            }
+            Proof::Lineage(proof) => Coin::new(
+                proof.parent_parent_coin_info,
+                SingletonArgs::curry_tree_hash(
+                    did.info.launcher_id,
+                    proof.parent_inner_puzzle_hash.into(),
+                )
+                .into(),
+                proof.parent_amount,
+            ),
+        };
+        if parent.coin_id() != did.coin.parent_coin_info {
+            return Err(DriverError::InvalidSingletonStruct);
         }
         asset = ParsedAsset::Did(did);
         inner_puzzle = puzzle;
