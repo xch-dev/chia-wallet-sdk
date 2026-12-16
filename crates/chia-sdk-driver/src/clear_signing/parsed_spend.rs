@@ -5,8 +5,8 @@ use clvmr::Allocator;
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
-    Bulletin, Cat, ClawbackInfo, ClawbackPath, CustodyInfo, DriverError, Nft, RevealedCoinSpend,
-    Reveals, parse_inner_spend,
+    Bulletin, Cat, ClawbackInfo, ClawbackPath, CustodyInfo, DriverError, MetadataSingleton, Nft,
+    RevealedCoinSpend, Reveals, parse_inner_spend,
 };
 
 /// A revealed coin spend, parsed into its asset and custody, before it's known whether the vault authorizes it.
@@ -81,6 +81,17 @@ pub fn parse_spend(
         asset = ParsedAsset::Nft(nft);
         inner_puzzle = parsed_inner_puzzle;
         inner_solution = parsed_inner_solution;
+    } else if let Some((_, p2, solution)) =
+        MetadataSingleton::parse(allocator, spend.coin, spend.puzzle, spend.solution)?
+        && p2.curried_puzzle_hash() == SETTLEMENT_PAYMENT_HASH.into()
+    {
+        // A real settlement spend can satisfy the same assertion as a requested
+        // payment placeholder. Its p2 is not supported vault custody.
+        reveals.record_metadata_singleton_announcements(
+            allocator,
+            spend.coin.puzzle_hash,
+            solution,
+        )?;
     } else if let Some((bulletin, parsed_inner_puzzle, parsed_inner_solution)) =
         Bulletin::parse(allocator, spend.coin, spend.puzzle, spend.solution)?
     {

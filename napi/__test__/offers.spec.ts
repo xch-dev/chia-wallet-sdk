@@ -137,6 +137,8 @@ test("parses the reference wallet's NFT0 and DataLayer offers", (t) => {
   t.throws(() => foreignSpends.addOfferedCoins(nft0ForXch), { message: /different CLVM/ });
   const localSpends = new Spends(clvm, Buffer.alloc(32));
   localSpends.addOfferedCoins(nft0ForXch);
+  t.deepEqual(localSpends.p2PuzzleHashes(), [Buffer.alloc(32), clvm.settlementPayment().treeHash()]);
+  t.deepEqual(localSpends.nonSettlementCoinIds(), []);
   const other = new Clvm();
   const requests = new RequestedPayments(other);
   const memo = other.alloc([nft0]);

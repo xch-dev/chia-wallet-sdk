@@ -5691,6 +5691,52 @@ fn test_clear_signing_asserted_metadata_singleton_payment() -> Result<()> {
     Ok(())
 }
 
+#[rstest]
+fn test_clear_signing_spent_metadata_singleton_payment(
+    #[values(false, true)] asserted: bool,
+) -> Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = TestVault::mint(&mut sim, ctx, 0)?;
+    let minter = sim.bls(1);
+    let (launch, eve) = crate::Launcher::new(minter.coin.coin_id(), 1)
+        .create_eve_metadata_singleton(
+            ctx,
+            HashedPtr::NIL,
+            NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+            SETTLEMENT_PAYMENT_HASH.into(),
+        )?;
+    crate::StandardLayer::new(minter.pk).spend(ctx, minter.coin, launch)?;
+    sim.spend_coins(ctx.take(), &[minter.sk])?;
+
+    let payment = NotarizedPayment::new(
+        Bytes32::new([9; 32]),
+        vec![Payment::new(alice.p2_puzzle_hash, 1, Memos::None)],
+    );
+    let hash = tree_hash_notarized_payment(ctx, &payment);
+    eve.unlock_settlement(ctx, vec![payment])?;
+    let spends = ctx.take();
+    let reveals = Reveals::from_coin_spends(ctx, &spends)?;
+    sim.spend_coins(spends, &[])?;
+    let mut conditions =
+        Conditions::new().create_coin(alice.info.custody_hash.into(), 1, Memos::None);
+    if asserted {
+        conditions =
+            conditions.assert_puzzle_announcement(announcement_id(eve.coin.puzzle_hash, hash));
+    }
+    let delegated = ctx.delegated_spend(conditions)?;
+    let tx = parse_vault_transaction(reveals, ctx, alice.info.launcher_id, delegated);
+    if asserted {
+        assert!(matches!(
+            tx,
+            Err(DriverError::UnsupportedAssertedMetadataSingletonPayment)
+        ));
+    } else {
+        assert!(tx?.asserted_payments.is_empty());
+    }
+    Ok(())
+}
+
 #[test]
 fn test_clear_signing_asserted_option_payment() -> Result<()> {
     let mut sim = Simulator::new();

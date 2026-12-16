@@ -244,17 +244,30 @@ impl Reveals {
                     .insert(current_owner);
             }
             SettlementReveal::MetadataSingleton => {
-                // Settlement commits to the entire notarized payment, including trailing
-                // arguments that aren't preserved by the typed payment decoder.
-                let puzzle_hash = outer_puzzle.curried_puzzle_hash().into();
-                for raw in Vec::<NodePtr>::from_clvm(allocator, inner_settlement_solution)? {
-                    self.metadata_singleton_announcements
-                        .insert(announcement_id(puzzle_hash, tree_hash(allocator, raw)));
-                }
+                self.record_metadata_singleton_announcements(
+                    allocator,
+                    outer_puzzle.curried_puzzle_hash().into(),
+                    inner_settlement_solution,
+                )?;
             }
             SettlementReveal::Other => {}
         }
 
+        Ok(())
+    }
+
+    // Settlement commits to the entire notarized payment, including trailing
+    // arguments that aren't preserved by the typed payment decoder.
+    pub(super) fn record_metadata_singleton_announcements(
+        &mut self,
+        allocator: &Allocator,
+        puzzle_hash: Bytes32,
+        solution: NodePtr,
+    ) -> Result<(), DriverError> {
+        for raw in Vec::<NodePtr>::from_clvm(allocator, solution)? {
+            self.metadata_singleton_announcements
+                .insert(announcement_id(puzzle_hash, tree_hash(allocator, raw)));
+        }
         Ok(())
     }
 

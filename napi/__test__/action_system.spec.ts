@@ -594,6 +594,8 @@ test("create, parse, and send a metadata singleton", (t) => {
   const id = Id.existing(parsed.info.launcherId);
   const spends = new Spends(clvm, alice.puzzleHash);
   spends.addMetadataSingleton(parsed);
+  t.deepEqual(spends.p2PuzzleHashes(), [alice.puzzleHash, parsed.info.p2PuzzleHash]);
+  t.deepEqual(spends.nonSettlementCoinIds(), [parsed.coin.coinId()]);
 
   const proof = created.metadataSingleton.childProof();
   t.deepEqual(proof.parentParentCoinInfo, parsed.proof.parentParentCoinInfo);
