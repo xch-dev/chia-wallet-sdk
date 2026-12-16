@@ -12,7 +12,8 @@ pub const CLEAR_SIGNING_DEFAULT_MAX_REVEALS: usize = 5_000;
 /// and a block can hold less than 1 MB of spends.
 ///
 /// Hashing what's revealed isn't charged to [`ClearSigningLimits::max_cost`], so this limit is what bounds it. Hashing
-/// 2 MiB takes about as long as using up the default cost budget.
+/// 2 MiB once takes about as long as using up the default cost budget, but parsing can hash a revealed puzzle again
+/// for each layer it's wrapped in, so all of it can take a few times as long.
 pub const CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES: usize = 2 * 1024 * 1024;
 
 /// Limits on how much work parsing an untrusted transaction for clear signing can do, which are set on the
