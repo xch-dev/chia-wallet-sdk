@@ -469,45 +469,42 @@ pub fn parse_asserted_requested_payments(
         let hash = tree_hash_notarized_payment(allocator, notarized_payment);
         let announcement_id = announcement_id(SETTLEMENT_PAYMENT_HASH.into(), hash);
 
-        let payment = AssertedNotarizedPayment {
-            asset: ClearSigningAsset::Xch,
-            notarized_payment: notarized_payment.clone(),
-        };
-
         if facts.is_puzzle_announcement_asserted(announcement_id)
             && seen_announcements.insert(announcement_id)
         {
-            payments.push(payment);
+            payments.push(AssertedNotarizedPayment {
+                asset: ClearSigningAsset::Xch,
+                notarized_payment: notarized_payment.clone(),
+            });
         }
     }
 
     for (&asset_id, notarized_payments) in &requested_payments.cats {
+        let Some(info) = asset_info.cat(asset_id) else {
+            continue;
+        };
+
+        let puzzle_hash = CatInfo::new(
+            asset_id,
+            info.hidden_puzzle_hash,
+            SETTLEMENT_PAYMENT_HASH.into(),
+        )
+        .puzzle_hash();
+
         for notarized_payment in notarized_payments {
-            let Some(info) = asset_info.cat(asset_id) else {
-                continue;
-            };
-
             let hash = tree_hash_notarized_payment(allocator, notarized_payment);
-            let puzzle_hash = CatInfo::new(
-                asset_id,
-                info.hidden_puzzle_hash,
-                SETTLEMENT_PAYMENT_HASH.into(),
-            )
-            .puzzle_hash();
             let announcement_id = announcement_id(puzzle_hash.into(), hash);
-
-            let payment = AssertedNotarizedPayment {
-                asset: ClearSigningAsset::Cat {
-                    asset_id,
-                    hidden_puzzle_hash: info.hidden_puzzle_hash,
-                },
-                notarized_payment: notarized_payment.clone(),
-            };
 
             if facts.is_puzzle_announcement_asserted(announcement_id)
                 && seen_announcements.insert(announcement_id)
             {
-                payments.push(payment);
+                payments.push(AssertedNotarizedPayment {
+                    asset: ClearSigningAsset::Cat {
+                        asset_id,
+                        hidden_puzzle_hash: info.hidden_puzzle_hash,
+                    },
+                    notarized_payment: notarized_payment.clone(),
+                });
             }
         }
     }

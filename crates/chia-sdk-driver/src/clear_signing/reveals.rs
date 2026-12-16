@@ -547,15 +547,26 @@ impl Reveals {
         self.budget = budget;
     }
 
-    /// Charges the budget for matching the requested NFT payments with
-    /// [`parse_asserted_requested_payments`](crate::parse_asserted_requested_payments), which computes an announcement
-    /// id for each payment of an NFT and each owner that a settlement spend of the NFT was revealed with.
-    pub(crate) fn charge_requested_nft_payments(&mut self) -> Result<(), DriverError> {
-        let mut steps: u64 = 0;
+    /// Charges the budget for matching the requested payments with
+    /// [`parse_asserted_requested_payments`](crate::parse_asserted_requested_payments), which hashes each revealed
+    /// notarized payment and computes an announcement id for it, or for an NFT's, one for each owner that a settlement
+    /// spend of the NFT was revealed with. Small notarized payments are cheap to reveal, so this isn't bounded by the
+    /// size of the reveals alone.
+    pub(crate) fn charge_requested_payments(&mut self) -> Result<(), DriverError> {
+        let requested_payments = &self.requested_payments;
+        let mut steps = requested_payments.xch.len() as u64;
 
-        for (launcher_id, payments) in &self.requested_payments.nfts {
+        for payments in requested_payments
+            .cats
+            .values()
+            .chain(requested_payments.options.values())
+        {
+            steps = steps.saturating_add(payments.len() as u64);
+        }
+
+        for (launcher_id, payments) in &requested_payments.nfts {
             let owners = self.nft_owners.get(launcher_id).map_or(0, IndexSet::len);
-            steps = steps.saturating_add((owners as u64).saturating_mul(payments.len() as u64));
+            steps = steps.saturating_add((owners as u64 + 1).saturating_mul(payments.len() as u64));
         }
 
         self.budget.charge(STEP_COST.saturating_mul(steps))

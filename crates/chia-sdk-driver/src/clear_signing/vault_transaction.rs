@@ -1150,7 +1150,7 @@ fn parse_vault(
 
     // Requested NFT payments are matched against every revealed owner of the NFT, both here and when building the
     // linked offer.
-    reveals.charge_requested_nft_payments()?;
+    reveals.charge_requested_payments()?;
     let asserted_payments = parse_asserted_requested_payments(&reveals, &facts, ctx)?;
     let trade = TradeContext::new(&verified_spends, &issuances);
 
@@ -1170,7 +1170,7 @@ fn parse_vault(
     #[cfg(feature = "chip-0052")]
     super::partial_offer::check_created_partial_offers(&verified_spends, &p2_puzzle_hash_set)?;
 
-    reveals.charge_requested_nft_payments()?;
+    reveals.charge_requested_payments()?;
     let linked_offer = build_linked_offer(
         &reveals,
         ctx,

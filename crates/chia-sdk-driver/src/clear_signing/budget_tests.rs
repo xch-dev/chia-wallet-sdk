@@ -856,6 +856,77 @@ fn test_requested_nft_payment_matching_is_charged() -> Result<()> {
     Ok(())
 }
 
+/// A revealed settlement spend of the asset with the given number of notarized payments, each with no payments.
+fn settlement_spend(ctx: &mut SpendContext, asset: u8, count: u32) -> Result<CoinSpend> {
+    let settlement_puzzle = ctx.alloc_mod::<SettlementPayment>()?;
+
+    let puzzle = match asset {
+        0 => settlement_puzzle,
+        1 => CatInfo::new(Bytes32::new([1; 32]), None, SETTLEMENT_PAYMENT_HASH.into())
+            .construct_puzzle(ctx, settlement_puzzle)?,
+        _ => NftInfo::new(
+            Bytes32::new([1; 32]),
+            HashedPtr::NIL,
+            NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+            None,
+            Bytes32::default(),
+            0,
+            SETTLEMENT_PAYMENT_HASH.into(),
+        )
+        .into_layers(settlement_puzzle)
+        .construct_puzzle(ctx)?,
+    };
+
+    let payments = (0..count)
+        .map(|index| {
+            let mut nonce = [0; 32];
+            nonce[..4].copy_from_slice(&index.to_be_bytes());
+            NotarizedPayment::new(nonce.into(), vec![])
+        })
+        .collect();
+    let solution = ctx.alloc(&SettlementPaymentsSolution::new(payments))?;
+
+    Ok(CoinSpend::new(
+        Coin::new(Bytes32::default(), ctx.tree_hash(puzzle).into(), 1),
+        ctx.serialize(&puzzle)?,
+        ctx.serialize(&solution)?,
+    ))
+}
+
+#[test]
+fn test_requested_payments_are_charged() -> Result<()> {
+    const COUNT: u32 = 1000;
+
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+
+    // Each revealed notarized payment is hashed, along with a CAT's settlement puzzle, even if it isn't asserted. A
+    // notarized payment with no payments is only 36 bytes, so the size of the reveals doesn't bound the work. An NFT's
+    // payment is also matched against its one revealed owner.
+    for (asset, steps_per_payment) in [(0, 1), (1, 1), (2, 2)] {
+        let empty = settlement_spend(&mut ctx, asset, 0)?;
+        let full = settlement_spend(&mut ctx, asset, COUNT)?;
+
+        let empty_cost = cost_to_parse(|limits| {
+            parse_with_limits(&mut ctx, &alice, std::slice::from_ref(&empty), limits)
+        })?;
+        let full_cost = cost_to_parse(|limits| {
+            parse_with_limits(&mut ctx, &alice, std::slice::from_ref(&full), limits)
+        })?;
+
+        // Both passes are charged: the transaction's, and a linked offer's.
+        assert_eq!(
+            full_cost - empty_cost,
+            2 * u64::from(COUNT) * steps_per_payment * STEP_COST,
+            "asset {asset}"
+        );
+    }
+
+    Ok(())
+}
+
 #[test]
 fn test_bag_children_are_charged() -> Result<()> {
     const PAYMENTS: u8 = 50;
