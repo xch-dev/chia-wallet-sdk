@@ -1062,8 +1062,10 @@ fn test_requested_metadata_singleton_with_old_settlement() -> Result<()> {
 
 /// The NFT state layer treats the melt condition's amount of -113 as odd, so a metadata singleton
 /// can be melted. A melted singleton isn't offered, and doesn't stop the offer from parsing.
-#[test]
-fn test_melted_metadata_singleton_is_not_offered() -> Result<()> {
+#[rstest::rstest]
+fn test_melted_metadata_singleton_is_not_offered(
+    #[values(false, true)] extra_args: bool,
+) -> Result<()> {
     let mut sim = Simulator::new();
     let ctx = &mut SpendContext::new();
 
@@ -1072,7 +1074,12 @@ fn test_melted_metadata_singleton_is_not_offered() -> Result<()> {
 
     let nft0 = create_nft0(&mut sim, ctx, alice.puzzle_hash)?;
 
-    let child = nft0.spend_with(ctx, &alice_p2, Conditions::new().melt_singleton(None))?;
+    let conditions = if extra_args {
+        Conditions::new().run_cat_tail(None, clvmr::NodePtr::NIL, clvmr::NodePtr::NIL)
+    } else {
+        Conditions::new().melt_singleton(None)
+    };
+    let child = nft0.spend_with(ctx, &alice_p2, conditions)?;
     assert!(child.is_none());
 
     // The melted value is offered as XCH, along with Alice's coin

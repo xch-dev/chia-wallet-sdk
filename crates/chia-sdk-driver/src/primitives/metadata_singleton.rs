@@ -1,11 +1,11 @@
 use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::{
     EveProof, Proof,
-    nft::{NftStateLayerArgs, NftStateLayerSolution},
+    nft::NftStateLayerSolution,
     offer::{NotarizedPayment, SettlementPaymentsSolution},
     singleton::SingletonSolution,
 };
-use chia_puzzles::{NFT_OWNERSHIP_LAYER_HASH, NFT_STATE_LAYER_HASH};
+use chia_puzzles::NFT_OWNERSHIP_LAYER_HASH;
 use chia_sdk_types::{Condition, Conditions, Mod, conditions::CreateCoin, run_puzzle};
 use clvm_traits::FromClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
@@ -134,7 +134,7 @@ impl MetadataSingletonInfo {
 
         for condition in conditions {
             let conflict = match condition {
-                Condition::MeltSingleton(_) => {
+                Condition::MeltSingleton(_) | Condition::RunCatTail(_) => {
                     let conflict = melted || create_coin.is_some();
                     melted = true;
                     conflict
@@ -186,13 +186,9 @@ impl SingletonInfo for MetadataSingletonInfo {
     }
 
     fn inner_puzzle_hash(&self) -> TreeHash {
-        NftStateLayerArgs {
-            mod_hash: NFT_STATE_LAYER_HASH.into(),
-            metadata: self.metadata.tree_hash(),
-            metadata_updater_puzzle_hash: self.metadata_updater_puzzle_hash,
-            inner_puzzle: TreeHash::from(self.p2_puzzle_hash),
-        }
-        .curry_tree_hash()
+        self.into_layers(TreeHash::from(self.p2_puzzle_hash))
+            .inner_puzzle
+            .tree_hash()
     }
 }
 
@@ -583,6 +579,7 @@ mod tests {
         for conditions in [
             odd().create_coin(Bytes32::new([1; 32]), 1, Memos::None),
             odd().melt_singleton(None),
+            odd().run_cat_tail(None, NodePtr::NIL, NodePtr::NIL),
             Conditions::new().melt_singleton(None).melt_singleton(None),
             odd()
                 .update_nft_metadata(update.puzzle, update.solution)
