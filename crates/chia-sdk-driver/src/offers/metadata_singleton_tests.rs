@@ -1230,3 +1230,34 @@ fn test_metadata_singleton_conflicting_destinations() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_metadata_singleton_unlock_settlement() -> Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let singleton = create_nft0(&mut sim, ctx, SETTLEMENT_PAYMENT_HASH.into())?;
+    let recipient = sim.bls(0).puzzle_hash;
+    let payment = |amount| {
+        NotarizedPayment::new(
+            Bytes32::default(),
+            vec![Payment::new(recipient, amount, Memos::None)],
+        )
+    };
+    assert!(matches!(
+        singleton.unlock_settlement(ctx, vec![payment(2)]),
+        Err(DriverError::MissingChild)
+    ));
+    let child = singleton.unlock_settlement(ctx, vec![payment(1)])?;
+    sim.spend_coins(ctx.take(), &[])?;
+    assert_eq!(child.info.p2_puzzle_hash, recipient);
+    assert!(sim.coin_state(child.coin.coin_id()).is_some());
+    let parent = sim.coin_spend(singleton.coin.coin_id()).unwrap();
+    let puzzle = ctx.alloc(&parent.puzzle_reveal)?;
+    let solution = ctx.alloc(&parent.solution)?;
+    let puzzle = crate::Puzzle::parse(ctx, puzzle);
+    assert_eq!(
+        MetadataSingleton::parse_child(ctx, singleton.coin, puzzle, solution)?,
+        Some(child)
+    );
+    Ok(())
+}

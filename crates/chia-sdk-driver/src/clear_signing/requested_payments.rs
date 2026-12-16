@@ -554,21 +554,9 @@ pub fn parse_asserted_requested_payments(
         }
     }
 
-    // The same goes for metadata singletons, such as NFT0s and DataLayer stores
-    for (&launcher_id, notarized_payments) in &requested_payments.metadata_singletons {
-        let Some(info) = asset_info.metadata_singleton(launcher_id) else {
-            continue;
-        };
-
-        let puzzle_hash = info.settlement_info(launcher_id).puzzle_hash();
-
-        for notarized_payment in notarized_payments {
-            let hash = tree_hash_notarized_payment(allocator, notarized_payment);
-            let announcement_id = announcement_id(puzzle_hash.into(), hash);
-
-            if facts.is_puzzle_announcement_asserted(announcement_id) {
-                return Err(DriverError::UnsupportedAssertedMetadataSingletonPayment);
-            }
+    for &id in &reveals.metadata_singleton_announcements {
+        if facts.is_puzzle_announcement_asserted(id) {
+            return Err(DriverError::UnsupportedAssertedMetadataSingletonPayment);
         }
     }
 

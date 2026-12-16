@@ -4989,6 +4989,22 @@ fn parse_asserted_settlement_payments(
     ]))?;
     let payment_hash = tree_hash_notarized_payment(ctx, &notarized_payment);
 
+    parse_revealed_payments(
+        ctx,
+        vault,
+        settlement_puzzles,
+        settlement_solution,
+        Some(payment_hash),
+    )
+}
+
+fn parse_revealed_payments(
+    ctx: &mut SpendContext,
+    vault: &TestVault,
+    settlement_puzzles: &[NodePtr],
+    settlement_solution: NodePtr,
+    asserted_hash: Option<TreeHash>,
+) -> Result<Result<VaultTransaction, DriverError>> {
     let mut coin_spends = Vec::new();
     let mut conditions = Conditions::new();
 
@@ -5002,8 +5018,10 @@ fn parse_asserted_settlement_payments(
             ctx.serialize(&settlement_solution)?,
         ));
 
-        conditions = conditions
-            .assert_puzzle_announcement(announcement_id(settlement_puzzle_hash, payment_hash));
+        if let Some(hash) = asserted_hash {
+            conditions = conditions
+                .assert_puzzle_announcement(announcement_id(settlement_puzzle_hash, hash));
+        }
     }
 
     let delegated_spend = ctx.delegated_spend(conditions.create_coin(
@@ -5654,6 +5672,21 @@ fn test_clear_signing_asserted_metadata_singleton_payment() -> Result<()> {
         parse_asserted_settlement_payment(&mut ctx, &alice, puzzle)?,
         Err(DriverError::UnsupportedAssertedMetadataSingletonPayment)
     ));
+
+    // The settlement announcement commits to the entire payment, including
+    // fields beyond the memos that are ignored by the typed payment decoder.
+    let raw = ctx.alloc(&clvm_list!(
+        Bytes32::new([9; 32]),
+        clvm_list!(alice.p2_puzzle_hash, 1, (), 42)
+    ))?;
+    let solution = ctx.alloc(&clvm_list!(raw))?;
+    let hash = ctx.tree_hash(raw);
+    assert!(matches!(
+        parse_revealed_payments(&mut ctx, &alice, &[puzzle], solution, Some(hash))?,
+        Err(DriverError::UnsupportedAssertedMetadataSingletonPayment)
+    ));
+    let unasserted = parse_revealed_payments(&mut ctx, &alice, &[puzzle], solution, None)??;
+    assert!(unasserted.asserted_payments.is_empty());
 
     Ok(())
 }
