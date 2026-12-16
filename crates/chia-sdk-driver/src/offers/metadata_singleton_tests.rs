@@ -2,6 +2,7 @@ use std::{collections::HashSet, slice};
 
 use anyhow::Result;
 use chia_bls::PublicKey;
+use chia_consensus::validation_error::ErrorCode;
 use chia_protocol::{Bytes32, Coin, CoinSpend, SpendBundle};
 use chia_puzzle_types::{
     Memos,
@@ -13,7 +14,7 @@ use chia_puzzles::{
     NFT_METADATA_UPDATER_DEFAULT_HASH, NFT_OWNERSHIP_LAYER_HASH, NFT_STATE_LAYER_HASH,
     SETTLEMENT_PAYMENT_HASH,
 };
-use chia_sdk_test::{BlsPairWithCoin as BlsPair, Simulator, sign_transaction};
+use chia_sdk_test::{BlsPairWithCoin as BlsPair, Simulator, SimulatorError, sign_transaction};
 use chia_sdk_types::{Conditions, puzzles::SettlementPayment};
 use clvm_traits::{FromClvm, ToClvm};
 use indexmap::{IndexMap, indexmap};
@@ -130,27 +131,51 @@ fn make_offer(
     share(ctx, offer)
 }
 
-/// Takes the offer with the taker's coins, making the requested payments.
+/// Takes the offer with the taker's coins and actions, which should include the requested payments.
+fn take_offer_with(
+    sim: &mut Simulator,
+    ctx: &mut SpendContext,
+    offer: Offer,
+    taker: &BlsPair,
+    add: impl FnOnce(&mut Spends),
+    actions: &[Action],
+) -> Result<Outputs> {
+    let mut spends = Spends::new(taker.puzzle_hash);
+    spends.add(offer.offered_coins().clone());
+    add(&mut spends);
+
+    let deltas = spends.apply(ctx, actions)?;
+    let outputs =
+        spends.finish_with_keys(ctx, &deltas, Relation::AssertConcurrent, &keys(taker))?;
+
+    let coin_spends = ctx.take();
+    let signature = sign_transaction(&coin_spends, slice::from_ref(&taker.sk))?;
+    let taken = offer.take(SpendBundle::new(coin_spends, signature));
+
+    // Once taken, the singletons that were sent to the settlement puzzle are spent, so they're no
+    // longer offered
+    let parsed = Offer::from_spend_bundle(ctx, &taken)?;
+    assert!(parsed.offered_coins().metadata_singletons.is_empty());
+
+    sim.new_transaction(taken)?;
+
+    Ok(outputs)
+}
+
+/// Takes the offer with the taker's coins, making the requested payments and paying the fee.
 fn take_offer(
     sim: &mut Simulator,
     ctx: &mut SpendContext,
     offer: Offer,
     taker: &BlsPair,
     add: impl FnOnce(&mut Spends),
+    fee: u64,
 ) -> Result<Outputs> {
-    let mut spends = Spends::new(taker.puzzle_hash);
-    spends.add(offer.offered_coins().clone());
-    add(&mut spends);
-
-    let deltas = spends.apply(ctx, &offer.requested_payments().actions())?;
-    let outputs =
-        spends.finish_with_keys(ctx, &deltas, Relation::AssertConcurrent, &keys(taker))?;
-
-    let coin_spends = ctx.take();
-    let signature = sign_transaction(&coin_spends, slice::from_ref(&taker.sk))?;
-    sim.new_transaction(offer.take(SpendBundle::new(coin_spends, signature)))?;
-
-    Ok(outputs)
+    let mut actions = offer.requested_payments().actions();
+    if fee > 0 {
+        actions.push(Action::fee(fee));
+    }
+    take_offer_with(sim, ctx, offer, taker, add, &actions)
 }
 
 fn send_to_settlement(launcher_id: Bytes32) -> Action {
@@ -159,6 +184,13 @@ fn send_to_settlement(launcher_id: Bytes32) -> Action {
         SETTLEMENT_PAYMENT_HASH.into(),
         1,
         Memos::None,
+    )
+}
+
+fn is_validation_error(error: &anyhow::Error, code: ErrorCode) -> bool {
+    matches!(
+        error.downcast_ref::<SimulatorError>(),
+        Some(SimulatorError::Validation(actual)) if *actual == code
     )
 }
 
@@ -219,12 +251,26 @@ fn test_offer_nft0_for_xch_with_fee() -> Result<()> {
     assert_eq!(arbitrage.offered.xch, 700);
     assert!(arbitrage.offered.metadata_singletons.is_empty());
 
-    let outputs = take_offer(&mut sim, ctx, offer, &bob, |spends| spends.add(bob.coin))?;
+    let outputs = take_offer(
+        &mut sim,
+        ctx,
+        offer,
+        &bob,
+        |spends| spends.add(bob.coin),
+        10,
+    )?;
 
     let received = outputs.metadata_singletons[&Id::Existing(launcher_id)];
     assert_eq!(received.info.p2_puzzle_hash, bob.puzzle_hash);
     assert!(sim.coin_state(received.coin.coin_id()).is_some());
     assert_eq!(sim.unspent_coins(alice.puzzle_hash, false)[0].amount, 700);
+    assert_eq!(
+        sim.unspent_coins(bob.puzzle_hash, false)
+            .iter()
+            .map(|coin| coin.amount)
+            .sum::<u64>(),
+        290
+    );
 
     Ok(())
 }
@@ -280,7 +326,22 @@ fn test_offer_xch_for_nft0() -> Result<()> {
     assert_eq!(arbitrage.offered.metadata_singletons, vec![launcher_id]);
     assert_eq!(arbitrage.requested.xch, 700);
 
-    let outputs = take_offer(&mut sim, ctx, offer, &bob, |spends| spends.add(nft0))?;
+    // Taking the XCH without paying the NFT0 to Alice fails, since her spend asserts the payment
+    let error = take_offer_with(
+        &mut sim,
+        ctx,
+        offer.clone(),
+        &bob,
+        |spends| spends.add(nft0),
+        &[],
+    )
+    .unwrap_err();
+    assert!(is_validation_error(
+        &error,
+        ErrorCode::AssertPuzzleAnnouncementFailed
+    ));
+
+    let outputs = take_offer(&mut sim, ctx, offer, &bob, |spends| spends.add(nft0), 0)?;
 
     let received = outputs.metadata_singletons[&Id::Existing(launcher_id)];
     assert_eq!(received.info.p2_puzzle_hash, alice.puzzle_hash);
@@ -347,7 +408,7 @@ fn test_offer_nft0_for_nft0() -> Result<()> {
         vec![alice_nft0.info.launcher_id]
     );
 
-    let outputs = take_offer(&mut sim, ctx, offer, &bob, |spends| spends.add(bob_nft0))?;
+    let outputs = take_offer(&mut sim, ctx, offer, &bob, |spends| spends.add(bob_nft0), 0)?;
 
     let to_bob = outputs.metadata_singletons[&Id::Existing(alice_nft0.info.launcher_id)];
     let to_alice = outputs.metadata_singletons[&Id::Existing(bob_nft0.info.launcher_id)];
@@ -420,7 +481,7 @@ fn test_offer_nft0_and_xch_for_cat() -> Result<()> {
     assert_eq!(arbitrage.requested.xch, 100);
     assert_eq!(arbitrage.offered.cats[&asset_id], 50);
 
-    let outputs = take_offer(&mut sim, ctx, offer, &bob, |spends| spends.add(cat))?;
+    let outputs = take_offer(&mut sim, ctx, offer, &bob, |spends| spends.add(cat), 0)?;
 
     let received = outputs.metadata_singletons[&Id::Existing(launcher_id)];
     assert_eq!(received.info.p2_puzzle_hash, bob.puzzle_hash);
@@ -484,7 +545,7 @@ fn test_offer_nft0_with_metadata_update() -> Result<()> {
         Some(&asset_info(&settlement))
     );
 
-    let outputs = take_offer(&mut sim, ctx, offer, &bob, |spends| spends.add(bob.coin))?;
+    let outputs = take_offer(&mut sim, ctx, offer, &bob, |spends| spends.add(bob.coin), 0)?;
 
     let received = outputs.metadata_singletons[&Id::Existing(launcher_id)];
     assert_eq!(received.info.p2_puzzle_hash, bob.puzzle_hash);
@@ -498,13 +559,12 @@ fn test_offer_nft0_with_metadata_update() -> Result<()> {
 /// with a placeholder payment that's never made, since the maker's spend asserts the taker's new
 /// root instead.
 fn datalayer_offer(
-    sim: &mut Simulator,
     ctx: &mut SpendContext,
     maker: &BlsPair,
     store: MetadataSingleton,
     requested: &MetadataSingleton,
     new_root: Bytes32,
-) -> Result<Offer> {
+) -> Result<(Offer, MetadataSingleton)> {
     let maker_p2 = StandardLayer::new(maker.pk);
 
     let acs_mu = ctx.alloc(&ACS_MU)?;
@@ -516,7 +576,7 @@ fn datalayer_offer(
         ((), ()),
     )
         .to_clvm(&mut **ctx)?;
-    let _updated = store.transfer_with_metadata(
+    let updated = store.transfer_with_metadata(
         ctx,
         &maker_p2,
         maker.puzzle_hash,
@@ -526,7 +586,6 @@ fn datalayer_offer(
 
     let coin_spends = ctx.take();
     let signature = sign_transaction(&coin_spends, slice::from_ref(&maker.sk))?;
-    sim.new_transaction(SpendBundle::new(coin_spends.clone(), signature.clone()))?;
 
     let mut requested_payments = RequestedPayments::new();
     requested_payments.metadata_singletons.insert(
@@ -548,7 +607,7 @@ fn datalayer_offer(
         requested_asset_info,
     )?;
 
-    share(ctx, offer)
+    Ok((share(ctx, offer)?, updated))
 }
 
 #[test]
@@ -567,22 +626,10 @@ fn test_datalayer_offers() -> Result<()> {
     let alice_store = create(&mut sim, ctx, alice.puzzle_hash, alice_root, acs_mu_hash)?;
     let bob_store = create(&mut sim, ctx, bob.puzzle_hash, bob_root, acs_mu_hash)?;
 
-    let alice_offer = datalayer_offer(
-        &mut sim,
-        ctx,
-        &alice,
-        alice_store,
-        &bob_store,
-        Bytes32::new([3; 32]),
-    )?;
-    let bob_offer = datalayer_offer(
-        &mut sim,
-        ctx,
-        &bob,
-        bob_store,
-        &alice_store,
-        Bytes32::new([4; 32]),
-    )?;
+    let (alice_offer, alice_updated) =
+        datalayer_offer(ctx, &alice, alice_store, &bob_store, Bytes32::new([3; 32]))?;
+    let (bob_offer, bob_updated) =
+        datalayer_offer(ctx, &bob, bob_store, &alice_store, Bytes32::new([4; 32]))?;
 
     // The store being updated isn't offered, since it doesn't go to the settlement puzzle
     assert!(alice_offer.offered_coins().metadata_singletons.is_empty());
@@ -615,6 +662,116 @@ fn test_datalayer_offers() -> Result<()> {
         vec![bob_store.info.launcher_id, alice_store.info.launcher_id]
     );
     assert!(arbitrage.requested.metadata_singletons.is_empty());
+
+    // The combined offer updates both stores on chain
+    sim.new_transaction(combined.take(SpendBundle::new(vec![], chia_bls::Signature::default())))?;
+
+    for (updated, root) in [
+        (alice_updated, Bytes32::new([3; 32])),
+        (bob_updated, Bytes32::new([4; 32])),
+    ] {
+        assert!(sim.coin_state(updated.coin.coin_id()).is_some());
+        assert_eq!(
+            <(Bytes32, ())>::from_clvm(&**ctx, updated.info.metadata.ptr())?,
+            (root, ())
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn test_cancel_nft0_offer() -> Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+
+    let alice = sim.bls(2);
+    let bob = sim.bls(700);
+    let alice_hint = ctx.hint(alice.puzzle_hash)?;
+
+    let nft0 = create_nft0(&mut sim, ctx, alice.puzzle_hash)?;
+    let launcher_id = nft0.info.launcher_id;
+
+    let mut requested_payments = RequestedPayments::new();
+    requested_payments.xch.push(NotarizedPayment::new(
+        Offer::nonce(vec![nft0.coin.coin_id(), alice.coin.coin_id()]),
+        vec![Payment::new(alice.puzzle_hash, 700, alice_hint)],
+    ));
+
+    let offer = make_offer(
+        ctx,
+        &alice,
+        |spends| {
+            spends.add(nft0);
+            spends.add(alice.coin);
+        },
+        &[send_to_settlement(launcher_id), Action::fee(1)],
+        requested_payments,
+        AssetInfo::new(),
+    )?;
+
+    // Alice cancels by spending the offer's inputs back to herself, paying a fee
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(nft0);
+    spends.add(alice.coin);
+    let deltas = spends.apply(ctx, &[Action::fee(1)])?;
+    let outputs = spends.finish_with_keys(ctx, &deltas, Relation::None, &keys(&alice))?;
+    let cancellation = ctx.take();
+    assert_eq!(
+        coin_ids(&offer.cancellable_coin_spends()?),
+        coin_ids(&cancellation)
+    );
+    sim.spend_coins(cancellation, slice::from_ref(&alice.sk))?;
+
+    let kept = outputs.metadata_singletons[&Id::Existing(launcher_id)];
+    assert_eq!(kept.info.p2_puzzle_hash, alice.puzzle_hash);
+    assert!(sim.coin_state(kept.coin.coin_id()).is_some());
+
+    // The offer can no longer be taken
+    let error =
+        take_offer(&mut sim, ctx, offer, &bob, |spends| spends.add(bob.coin), 0).unwrap_err();
+    assert!(is_validation_error(&error, ErrorCode::DoubleSpend));
+
+    Ok(())
+}
+
+/// The NFT state layer wraps the odd-amount child, so a metadata singleton can't be melted or spent
+/// without one, and a bundle that tries isn't a valid offer.
+#[test]
+fn test_metadata_singleton_spent_without_a_child_is_invalid() -> Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+
+    let alice = sim.bls(1);
+    let alice_p2 = StandardLayer::new(alice.pk);
+
+    let nft0 = create_nft0(&mut sim, ctx, alice.puzzle_hash)?;
+
+    let result = nft0.spend_with(
+        ctx,
+        &alice_p2,
+        Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 0, Memos::None),
+    );
+    assert!(matches!(result, Err(DriverError::MissingChild)));
+
+    alice_p2.spend(
+        ctx,
+        alice.coin,
+        Conditions::new().create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1, Memos::None),
+    )?;
+
+    let coin_spends = ctx.take();
+    assert!(
+        Offer::from_spend_bundle(
+            ctx,
+            &SpendBundle::new(coin_spends.clone(), chia_bls::Signature::default()),
+        )
+        .is_err()
+    );
+    assert!(
+        sim.spend_coins(coin_spends, slice::from_ref(&alice.sk))
+            .is_err()
+    );
 
     Ok(())
 }

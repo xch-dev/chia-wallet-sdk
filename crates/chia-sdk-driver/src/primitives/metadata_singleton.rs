@@ -30,6 +30,10 @@ pub type MetadataSingletonLayers<I> = SingletonLayer<NftStateLayer<HashedPtr, I>
 /// - NFT0 (v0) NFTs, which have no owner and no royalties.
 /// - DataLayer stores, whose metadata is `(root . ())` and whose metadata updater is the puzzle
 ///   `11`, which returns its solution as the new metadata.
+///
+/// The reference wallet's DataLayer offers can be parsed, but not taken by making their requested
+/// payments: those are placeholders (a payment of 1 to the zero puzzle hash, with a zero nonce),
+/// and the maker's spends only become valid once the taker fills in proofs of inclusion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MetadataSingletonInfo {
     /// The coin id of the launcher coin that created the singleton.
@@ -302,7 +306,8 @@ impl MetadataSingleton {
     /// so that the child has the right metadata.
     ///
     /// Returns [`None`] if the parent isn't a [`MetadataSingleton`], and
-    /// [`DriverError::MissingChild`] if it was spent without creating an odd-amount child.
+    /// [`DriverError::MissingChild`] if it was spent without creating an odd-amount child, which the
+    /// NFT state layer doesn't allow.
     pub fn parse_child(
         allocator: &mut Allocator,
         parent_coin: Coin,

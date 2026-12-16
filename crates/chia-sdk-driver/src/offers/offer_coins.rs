@@ -301,16 +301,8 @@ impl OfferCoins {
             asset_info.insert_option(option.info.launcher_id, info)?;
         }
 
-        // A spend without an odd child melts the singleton, so it isn't offered
-        let singleton = match MetadataSingleton::parse_child(
-            allocator,
-            parent_coin,
-            parent_puzzle,
-            parent_solution,
-        ) {
-            Err(DriverError::MissingChild) => None,
-            result => result?,
-        };
+        let singleton =
+            MetadataSingleton::parse_child(allocator, parent_coin, parent_puzzle, parent_solution)?;
 
         if let Some(singleton) = singleton {
             check_not_old_settlement(singleton.info.p2_puzzle_hash)?;
