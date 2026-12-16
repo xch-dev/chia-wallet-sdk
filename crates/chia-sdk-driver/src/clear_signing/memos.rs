@@ -38,6 +38,22 @@ pub fn parse_memos(
     p2_create_coin: CreateCoin<NodePtr>,
     requires_hint: bool,
 ) -> ParsedMemos {
+    parse_memos_with_flags(
+        reveals,
+        allocator,
+        p2_create_coin,
+        requires_hint,
+        &[requires_hint],
+    )
+}
+
+pub(super) fn parse_memos_with_flags(
+    reveals: &Reveals,
+    allocator: &Allocator,
+    p2_create_coin: CreateCoin<NodePtr>,
+    requires_hint: bool,
+    clawback_flags: &[bool],
+) -> ParsedMemos {
     // If there is no memo list, there's nothing to parse and we can assume there's no clawback
     let Memos::Some(memos) = p2_create_coin.memos else {
         return ParsedMemos {
@@ -52,14 +68,16 @@ pub fn parse_memos(
     // then we can parse the clawback and return the rest of the memos, if they are bytes.
     if let Ok((hint, (clawback_memo, rest))) =
         <(Bytes32, (NodePtr, NodePtr))>::from_clvm(allocator, memos)
-        && let Some(clawback) = ClawbackV2::from_memo(
-            allocator,
-            clawback_memo,
-            hint,
-            p2_create_coin.amount,
-            requires_hint,
-            p2_create_coin.puzzle_hash,
-        )
+        && let Some(clawback) = clawback_flags.iter().find_map(|&hinted| {
+            ClawbackV2::from_memo(
+                allocator,
+                clawback_memo,
+                hint,
+                p2_create_coin.amount,
+                hinted,
+                p2_create_coin.puzzle_hash,
+            )
+        })
     {
         return ParsedMemos {
             p2_puzzle_hash: clawback.receiver_puzzle_hash,

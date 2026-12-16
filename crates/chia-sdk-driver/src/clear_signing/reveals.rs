@@ -4,8 +4,9 @@ use std::{
 };
 
 use chia_protocol::{Bytes32, Coin, CoinSpend};
-use chia_puzzle_types::singleton::SingletonArgs;
-use clvm_traits::ToClvm;
+use chia_puzzle_types::{offer::SettlementPaymentsSolution, singleton::SingletonArgs};
+use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
+use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 use indexmap::{IndexMap, IndexSet};
@@ -13,9 +14,9 @@ use indexmap::{IndexMap, IndexSet};
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
-    AssetInfo, BagAsset, ClawbackV2, DriverError, P2ConditionsOrSingleton,
-    P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, SecureTheBag, Spend, VAULT_AMOUNT,
-    VaultVersion,
+    AssetInfo, BagAsset, ClawbackV2, DidInfo, DriverError, P2ConditionsOrSingleton,
+    P2ConditionsOrSingletonVersion, P2Singleton, Puzzle, RequestedPayments, SecureTheBag,
+    SingletonInfo, Spend, VAULT_AMOUNT, VaultVersion,
 };
 
 /// The current custody hash and coin of the vault being signed for, which are revealed with
@@ -126,6 +127,12 @@ pub struct Reveals {
     p2_puzzles: HashMap<TreeHash, RevealedP2Puzzle>,
     bags: HashMap<(Bytes32, BagAsset), Arc<SecureTheBag>>,
     requested_payments: RequestedPayments,
+    // Unlike NFT payments the destination commits to the full DID state. Keep
+    // each original payment paired with the exact settlement puzzle it came from.
+    pub(super) did_settlements: Vec<(DidInfo, Bytes32, SettlementPaymentsSolution)>,
+    // Index fixed paths by their vault hint for DID pre-splits. A DID output
+    // commits to the wrapped hash, so the p2 hash isn't available for lookup.
+    pub(super) fixed_by_hint: HashMap<(Bytes32, Bytes32), Bytes32>,
     asset_info: AssetInfo,
     nft_owners: HashMap<Bytes32, IndexSet<Option<Bytes32>>>,
     vault_nonces: BTreeSet<usize>,
@@ -144,6 +151,8 @@ impl Default for Reveals {
             p2_puzzles: HashMap::new(),
             bags: HashMap::new(),
             requested_payments: RequestedPayments::default(),
+            did_settlements: Vec::new(),
+            fixed_by_hint: HashMap::new(),
             asset_info: AssetInfo::default(),
             nft_owners: HashMap::new(),
             vault_nonces,
@@ -183,7 +192,7 @@ impl Reveals {
     /// This also records requested payments (i.e., coin spends with a parent coin id of 32 zeros), which are
     /// used to determine what would be paid to us if the announcement from the settlement puzzle were to be
     /// asserted. Note that requested payments are ignored if they aren't asserted. These must be settlement
-    /// payments of XCH, a CAT, an NFT, or an option contract, or [`DriverError::UnsupportedRequestedAsset`] is
+    /// payments of XCH, a CAT, an NFT, a DID, or an option contract, or [`DriverError::UnsupportedRequestedAsset`] is
     /// returned.
     pub fn reveal_coin_spend(
         &mut self,
@@ -228,6 +237,17 @@ impl Reveals {
         outer_puzzle: Puzzle,
         inner_settlement_solution: NodePtr,
     ) -> Result<(), DriverError> {
+        if let Some((info, _)) = DidInfo::parse(allocator, outer_puzzle)? {
+            let hash = outer_puzzle.curried_puzzle_hash();
+            if info.p2_puzzle_hash != SETTLEMENT_PAYMENT_HASH.into() || info.puzzle_hash() != hash {
+                return Err(DriverError::UnsupportedRequestedAsset);
+            }
+            let solution =
+                SettlementPaymentsSolution::from_clvm(allocator, inner_settlement_solution)?;
+            self.did_settlements.push((info, hash.into(), solution));
+            return Ok(());
+        }
+
         if let Some((launcher_id, current_owner)) = self.requested_payments.parse_settlement(
             allocator,
             &mut self.asset_info,
@@ -257,12 +277,24 @@ impl Reveals {
     /// [`reveal_p2_conditions_or_singleton_fixed_path`](Self::reveal_p2_conditions_or_singleton_fixed_path) instead
     /// when its conditions hash is known. A fixed path that was already revealed stays revealed.
     pub fn reveal_p2_conditions_or_singleton(&mut self, p2: P2ConditionsOrSingleton) {
-        self.p2_puzzles.entry(p2.tree_hash()).or_insert(
-            RevealedP2Puzzle::P2ConditionsOrSingleton {
+        self.fixed_entry(p2)
+            .or_insert(RevealedP2Puzzle::P2ConditionsOrSingleton {
                 p2,
                 fixed_path_version: None,
-            },
-        );
+            });
+    }
+
+    fn fixed_entry(
+        &mut self,
+        p2: P2ConditionsOrSingleton,
+    ) -> std::collections::hash_map::Entry<'_, TreeHash, RevealedP2Puzzle> {
+        let hash = p2.tree_hash();
+        let hint = P2Singleton::new(p2.launcher_id, p2.nonce)
+            .tree_hash()
+            .into();
+        self.fixed_by_hint
+            .insert((hint, p2.fixed_conditions_hash), hash.into());
+        self.p2_puzzles.entry(hash)
     }
 
     /// Reveals a p2 conditions or singleton puzzle along with the tree hash of the conditions that its fixed path
@@ -288,13 +320,11 @@ impl Reveals {
             .match_conditions_hash(conditions_hash.into())
             .ok_or(DriverError::WrongP2ConditionsOrSingletonFixedPath)?;
 
-        self.p2_puzzles.insert(
-            p2.tree_hash(),
-            RevealedP2Puzzle::P2ConditionsOrSingleton {
+        self.fixed_entry(p2)
+            .insert_entry(RevealedP2Puzzle::P2ConditionsOrSingleton {
                 p2,
                 fixed_path_version: Some(version),
-            },
-        );
+            });
 
         Ok(())
     }
@@ -398,7 +428,8 @@ impl Reveals {
         Ok(())
     }
 
-    /// The notarized payments of every revealed settlement spend, whether or not they're asserted.
+    /// Revealed settlement payments for assets understood by the offer builder. DID payments
+    /// are tracked with their settlement state separately for clear signing.
     pub fn requested_payments(&self) -> &RequestedPayments {
         &self.requested_payments
     }

@@ -1,18 +1,21 @@
 use std::collections::{HashMap, HashSet};
 
 use chia_protocol::{Bytes32, Coin};
-use chia_puzzle_types::offer::{NotarizedPayment, Payment};
+use chia_puzzle_types::{
+    Memos,
+    offer::{NotarizedPayment, Payment},
+};
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use chia_sdk_types::{announcement_id, tree_hash_notarized_payment};
-use clvm_traits::clvm_list;
+use clvm_traits::{FromClvm, clvm_list};
 use clvm_utils::ToTreeHash;
-use clvmr::Allocator;
+use clvmr::{Allocator, NodePtr};
 
 use super::revocable::is_revocable;
 use super::vault_transaction::{asset_from_parsed, child_coin_ids};
 use crate::{
-    CatInfo, DriverError, Facts, HashedPtr, Issuance, IssuanceKind, NftInfo, Offer, OptionInfo,
-    ParsedAsset, Reveals, SingletonInfo, VerifiedSpend,
+    CatInfo, DidInfo, DriverError, Facts, HashedPtr, Issuance, IssuanceKind, NftInfo, Offer,
+    OptionInfo, ParsedAsset, Reveals, SingletonInfo, VerifiedSpend,
 };
 
 /// A revealed notarized payment of a settlement coin whose announcement is asserted, so the transaction is only
@@ -21,7 +24,8 @@ use crate::{
 pub struct AssertedNotarizedPayment {
     /// The asset being paid.
     pub asset: ClearSigningAsset,
-    /// The nonce and payments.
+    /// The nonce and payments for display. For DIDs the odd output destination is the verified p2
+    /// hash, not the DID inner hash in the original announcement. Even outputs are XCH.
     pub notarized_payment: NotarizedPayment,
 }
 
@@ -388,7 +392,12 @@ pub fn split_asserted_payments(
                 });
 
             let asserted_payment = AssertedPayment {
-                asset: asserted_notarized_payment.asset,
+                asset: match asserted_notarized_payment.asset {
+                    ClearSigningAsset::Did { .. } if payment.amount % 2 == 0 => {
+                        ClearSigningAsset::Xch
+                    }
+                    asset => asset,
+                },
                 nonce: asserted_notarized_payment.notarized_payment.nonce,
                 payment: payment.clone(),
                 royalty_basis_points,
@@ -413,12 +422,16 @@ pub fn split_asserted_payments(
 /// announcement id (and for NFTs, by payment, since only one coin of an NFT can exist).
 ///
 /// Requested payments are revealed by settlement spends in the [`Reveals`]. A payment is only included if the
-/// announcement of a settlement coin of its asset (XCH, or a CAT or NFT whose details were revealed) is asserted,
+/// announcement of a settlement coin of its asset (XCH, or a CAT, DID or NFT whose details were revealed) is asserted,
 /// which means the transaction requires the payment to be made. An NFT payment is matched for each current owner that
 /// a settlement spend of the NFT was revealed with, since the settlement coin's puzzle hash commits to it (the owner
 /// isn't part of the [`ClearSigningAsset`]).
 ///
 /// # Errors
+///
+/// Returns [`DriverError::UnsupportedRequestedAsset`] for a requested DID with a non-empty recovery
+/// list, even at a zero threshold. Its recovery authority cannot be shown in the payment summary.
+/// Both an absent list and the tree hash of the empty list are supported.
 ///
 /// Returns [`DriverError::UnsupportedAssertedOptionPayment`] if a payment of an option contract is asserted, since an
 /// option contract can't be represented as a [`ClearSigningAsset`].
@@ -529,6 +542,52 @@ pub fn parse_asserted_requested_payments(
                     notarized_payment: notarized_payment.clone(),
                 });
             }
+        }
+    }
+
+    // Check the original commitment before translating the DID inner hash to a p2
+    // destination. The settlement puzzle and the payment both commit to the state.
+    for (info, puzzle_hash, solution) in &reveals.did_settlements {
+        for payment in &solution.notarized_payments {
+            let hash = tree_hash_notarized_payment(allocator, payment);
+            let id = announcement_id(*puzzle_hash, hash);
+            if !facts.is_puzzle_announcement_asserted(id) || !seen_announcements.insert(id) {
+                continue;
+            }
+
+            // The seller could retain recovery authority despite a verified buyer p2.
+            if info
+                .recovery_list_hash
+                .is_some_and(|hash| hash != clvm_utils::tree_hash_atom(&[]).into())
+            {
+                return Err(DriverError::UnsupportedRequestedAsset);
+            }
+
+            let mut notarized_payment = payment.clone();
+            for output in &mut notarized_payment.payments {
+                if output.amount % 2 == 0 {
+                    continue;
+                }
+                let Memos::Some(memos) = output.memos else {
+                    return Err(DriverError::MissingHint);
+                };
+                let (p2_puzzle_hash, _) = <(Bytes32, NodePtr)>::from_clvm(allocator, memos)
+                    .map_err(|_| DriverError::MissingHint)?;
+                let destination = DidInfo {
+                    p2_puzzle_hash,
+                    ..*info
+                };
+                if destination.inner_puzzle_hash() != output.puzzle_hash.into() {
+                    return Err(DriverError::WrongPuzzleHash);
+                }
+                output.puzzle_hash = p2_puzzle_hash;
+            }
+            payments.push(AssertedNotarizedPayment {
+                asset: ClearSigningAsset::Did {
+                    launcher_id: info.launcher_id,
+                },
+                notarized_payment,
+            });
         }
     }
 

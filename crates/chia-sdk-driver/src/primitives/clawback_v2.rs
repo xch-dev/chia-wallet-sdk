@@ -117,22 +117,32 @@ impl ClawbackV2 {
         hinted: bool,
         expected_puzzle_hash: Bytes32,
     ) -> Option<Self> {
-        let (sender_puzzle_hash, (seconds, ())) =
-            <(Bytes32, (u64, ()))>::from_clvm(allocator, memo).ok()?;
-
-        let clawback = Self {
-            sender_puzzle_hash,
-            receiver_puzzle_hash,
-            seconds,
-            amount,
-            hinted,
-        };
-
+        let clawback = Self::memo_candidate(allocator, memo, receiver_puzzle_hash, amount, hinted)?;
         if clawback.tree_hash() != expected_puzzle_hash.into() {
             return None;
         }
 
         Some(clawback)
+    }
+
+    // The caller must verify the hash, either directly or inside the DID commitment.
+    pub(crate) fn memo_candidate(
+        allocator: &Allocator,
+        memo: NodePtr,
+        receiver_puzzle_hash: Bytes32,
+        amount: u64,
+        hinted: bool,
+    ) -> Option<Self> {
+        let (sender_puzzle_hash, (seconds, ())) =
+            <(Bytes32, (u64, ()))>::from_clvm(allocator, memo).ok()?;
+
+        Some(Self::new(
+            sender_puzzle_hash,
+            receiver_puzzle_hash,
+            seconds,
+            amount,
+            hinted,
+        ))
     }
 
     /// Returns the memo that describes this clawback, which is the sender puzzle hash and expiration.

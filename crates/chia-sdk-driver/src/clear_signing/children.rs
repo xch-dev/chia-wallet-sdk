@@ -4,15 +4,16 @@ use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::{Memos, singleton::SingletonArgs};
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use chia_sdk_types::{Condition, conditions::CreateCoin};
-use clvm_traits::FromClvm;
+use clvm_traits::{FromClvm, clvm_quote};
+use clvm_utils::{ToTreeHash, tree_hash};
 use clvmr::NodePtr;
 
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
-    BURN_PUZZLE_HASH, BagAsset, BagFormat, BagPayment, Cat, Did, DidInfo, DriverError, Nft,
-    ParsedAsset, ParsedMemos, RevealedCoinSpend, RevealedP2Puzzle, Reveals, SpendContext,
-    parse_memos,
+    BURN_PUZZLE_HASH, BagAsset, BagFormat, BagPayment, Cat, ClawbackV2, Did, DidInfo, DriverError,
+    Nft, P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, ParsedAsset, ParsedMemos,
+    RevealedCoinSpend, RevealedP2Puzzle, Reveals, SingletonInfo, SpendContext, parse_memos,
 };
 
 /// A coin created by a verified spend.
@@ -106,7 +107,7 @@ pub struct ParsedBagPayment {
 /// Parses the coins created by the `CREATE_COIN` conditions of a verified spend, whose asset is `asset`.
 ///
 /// CAT children are parsed from the spend, and each must have the same revocation layer as the parent, or
-/// [`DriverError::RevocableChild`] is returned. A DID must have one continuing child of the same amount.
+/// [`DriverError::RevocableChild`] is returned. A DID must melt or have one continuing child of the same amount.
 /// Its state must be revealed by the child puzzle or reconstructible from the parent state and destination. Each
 /// child's [`TransferType`] is calculated from its memos and the [`Reveals`] (such as revealed bags and
 /// [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) puzzles). The spend's other conditions aren't recorded
@@ -132,16 +133,28 @@ pub fn parse_children(
         VecDeque::new()
     };
 
-    let mut did_created = false;
+    let mut did_output = false;
     for condition in conditions {
+        // The singleton interprets both encodings of -113 as a melt.
+        if matches!(asset, ParsedAsset::Did(_))
+            && matches!(
+                condition,
+                Condition::MeltSingleton(_) | Condition::RunCatTail(_)
+            )
+        {
+            if did_output {
+                return Err(DriverError::InvalidDelegatedSpendFormat);
+            }
+            did_output = true;
+        }
         if let Condition::CreateCoin(condition) = condition {
             match &asset {
                 ParsedAsset::Did(parent) if condition.amount % 2 == 1 => {
-                    if did_created || condition.amount != parent.coin.amount {
+                    if did_output || condition.amount != parent.coin.amount {
                         return Err(DriverError::MissingChild);
                     }
                     children.push(did_child(reveals, ctx, parent, *condition)?);
-                    did_created = true;
+                    did_output = true;
                 }
                 ParsedAsset::Nft(_) if condition.amount % 2 == 1 => {
                     let Some(nft) =
@@ -152,7 +165,7 @@ pub fn parse_children(
 
                     let memos = parse_memos(reveals, ctx, *condition, true);
                     let transfer_type =
-                        calculate_transfer_type(reveals, &memos, None, condition.amount)?;
+                        calculate_transfer_type(reveals, &memos, None, condition.amount, None)?;
 
                     children.push(ParsedChild {
                         asset: ParsedAsset::Nft(nft),
@@ -172,6 +185,7 @@ pub fn parse_children(
                         &memos,
                         Some(BagAsset::Xch),
                         condition.amount,
+                        None,
                     )?;
 
                     children.push(ParsedChild {
@@ -218,6 +232,7 @@ pub fn parse_children(
                         &memos,
                         Some(bag_asset),
                         condition.amount,
+                        None,
                     )?;
 
                     children.push(ParsedChild {
@@ -230,7 +245,7 @@ pub fn parse_children(
         }
     }
 
-    if matches!(asset, ParsedAsset::Did(_)) && !did_created {
+    if matches!(asset, ParsedAsset::Did(_)) && !did_output {
         return Err(DriverError::InvalidLinkedCustody);
     }
     if !cats.is_empty() {
@@ -245,7 +260,7 @@ pub fn parse_children(
 // message verification of that spend can establish its own outputs.
 fn did_child(
     reveals: &Reveals,
-    ctx: &SpendContext,
+    ctx: &clvmr::Allocator,
     parent: &Did,
     condition: CreateCoin<NodePtr>,
 ) -> Result<ParsedChild, DriverError> {
@@ -257,39 +272,78 @@ fn did_child(
             .ok_or(DriverError::MissingChild)?
             .0
     } else {
-        // A terminal send carries the same state. A hint only supplies a candidate
-        // p2 hash, which must reproduce the entire committed puzzle below.
-        let p2_puzzle_hash = match condition.memos {
-            Memos::Some(memos) => <(Bytes32, NodePtr)>::from_clvm(ctx, memos)
-                .ok()
-                .map(|pair| pair.0),
-            Memos::None => None,
-        }
-        .unwrap_or(parent.info.p2_puzzle_hash);
-        DidInfo {
-            p2_puzzle_hash,
-            ..parent.info
-        }
+        did_destination(reveals, ctx, parent.info, condition)?
     };
     let child = parent.child_with(info, condition.amount);
     if info.launcher_id != launcher_id || child.coin != coin {
         return Err(DriverError::MissingChild);
     }
-    let memos = parse_memos(
-        reveals,
-        ctx,
-        CreateCoin::new(info.p2_puzzle_hash, condition.amount, condition.memos),
-        true,
-    );
-    let transfer_type = calculate_transfer_type(reveals, &memos, None, condition.amount)?;
-    if memos.p2_puzzle_hash != info.p2_puzzle_hash || transfer_type != TransferType::Sent {
-        return Err(DriverError::InvalidLinkedCustody);
-    }
+    let p2_condition = CreateCoin::new(info.p2_puzzle_hash, condition.amount, condition.memos);
+    // Sage wallets may use either push-through hint flag.
+    let memos =
+        super::memos::parse_memos_with_flags(reveals, ctx, p2_condition, true, &[true, false]);
+    let transfer_type =
+        calculate_transfer_type(reveals, &memos, None, condition.amount, Some(info))?;
     Ok(ParsedChild {
         asset: ParsedAsset::Did(child),
         memos,
         transfer_type,
     })
+}
+
+// Terminal outputs have no puzzle reveal. Only accept a candidate that recreates
+// the full committed DID inner hash, including metadata and recovery settings.
+fn did_destination(
+    reveals: &Reveals,
+    ctx: &clvmr::Allocator,
+    info: DidInfo,
+    output: CreateCoin<NodePtr>,
+) -> Result<DidInfo, DriverError> {
+    let candidate = |p2_puzzle_hash| {
+        let next = DidInfo {
+            p2_puzzle_hash,
+            ..info
+        };
+        (next.inner_puzzle_hash() == output.puzzle_hash.into()).then_some(next)
+    };
+    if let Some(next) = candidate(SETTLEMENT_PAYMENT_HASH.into()) {
+        return Ok(next);
+    }
+    let Memos::Some(memos) = output.memos else {
+        return candidate(info.p2_puzzle_hash).ok_or(DriverError::MissingChild);
+    };
+    let Ok((hint, rest)) = <(Bytes32, NodePtr)>::from_clvm(ctx, memos) else {
+        return candidate(info.p2_puzzle_hash).ok_or(DriverError::MissingChild);
+    };
+    if let Some(next) = candidate(hint) {
+        return Ok(next);
+    }
+    if let Ok((memo, _)) = <(NodePtr, NodePtr)>::from_clvm(ctx, rest) {
+        for hinted in [true, false] {
+            if let Some(clawback) =
+                ClawbackV2::memo_candidate(ctx, memo, hint, output.amount, hinted)
+                && let Some(next) = candidate(clawback.tree_hash().into())
+            {
+                return Ok(next);
+            }
+        }
+        if !reveals.fixed_by_hint.is_empty() {
+            let quoted = clvm_quote!(tree_hash(ctx, memo)).tree_hash().into();
+            for version in [
+                P2ConditionsOrSingletonVersion::FixedPuzzleMember,
+                P2ConditionsOrSingletonVersion::Legacy,
+            ] {
+                let fixed =
+                    P2ConditionsOrSingleton::calculate_fixed_conditions_hash(quoted, version);
+                if let Some(&hash) = reveals.fixed_by_hint.get(&(hint, fixed))
+                    && let Some(next) = candidate(hash)
+                {
+                    return Ok(next);
+                }
+            }
+        }
+    }
+    Err(DriverError::MissingChild)
 }
 
 /// The bag asset is the asset of the child coin, or [`None`] for singleton children.
@@ -298,8 +352,9 @@ fn calculate_transfer_type(
     memos: &ParsedMemos,
     bag_asset: Option<BagAsset>,
     input_amount: u64,
+    did: Option<DidInfo>,
 ) -> Result<TransferType, DriverError> {
-    let is_nft = bag_asset.is_none();
+    let singleton = bag_asset.is_none();
 
     // The p2 puzzle hash of a clawback is the receiver's, but the coin can also be clawed back by
     // the sender, so it can't be treated as anything other than a regular send.
@@ -349,8 +404,9 @@ fn calculate_transfer_type(
             nonce: reveal.nonce,
             settlement_amount: offer_pre_split_settlement_amount(
                 fixed_conditions,
-                is_nft,
+                singleton,
                 input_amount,
+                did,
             )?,
             fixed_conditions: fixed_conditions.clone(),
         })
@@ -383,8 +439,8 @@ fn partial_offer_transfer(_reveals: &Reveals, _memos: &ParsedMemos) -> Option<Tr
 ///
 /// Anyone can spend the coin with its fixed conditions, so they may only send its value to the settlement payments
 /// puzzle, where it can only be taken by making the payments that the offer asserts. Each `CREATE_COIN` must be to the
-/// settlement payments puzzle. The fixed conditions of an NFT (`is_nft`) may only recreate the NFT, since its even
-/// outputs are XCH that the NFT doesn't hold. Melting the coin or running a TAIL (both are outputs with the amount
+/// settlement payments puzzle. The fixed conditions of a singleton may only recreate it, since its even
+/// outputs are XCH that the singleton doesn't hold. Melting the coin or running a TAIL (both are outputs with the amount
 /// `-113`) isn't allowed either. Other conditions, such as assertions, `RESERVE_FEE`, `AGG_SIG_ME` and the NFT transfer
 /// condition, don't create outputs and are allowed. The settlement coins can't add up to more than the coin's `amount`,
 /// since the offer would then show more than the coin can settle, with the rest left for the bundle to add.
@@ -398,16 +454,26 @@ fn partial_offer_transfer(_reveals: &Reveals, _memos: &ParsedMemos) -> Option<Tr
 /// Returns [`DriverError::InvalidOfferPreSplitConditions`] if the fixed conditions don't follow these rules.
 fn offer_pre_split_settlement_amount(
     fixed_conditions: &[Condition],
-    is_nft: bool,
+    singleton: bool,
     amount: u64,
+    did: Option<DidInfo>,
 ) -> Result<u64, DriverError> {
     let mut settlement_amount = 0_u128;
+    let settlement = did.map_or(SETTLEMENT_PAYMENT_HASH.into(), |info| {
+        DidInfo {
+            p2_puzzle_hash: SETTLEMENT_PAYMENT_HASH.into(),
+            ..info
+        }
+        .inner_puzzle_hash()
+        .into()
+    });
 
     for condition in fixed_conditions {
         match condition {
             Condition::CreateCoin(condition) => {
-                if condition.puzzle_hash != SETTLEMENT_PAYMENT_HASH.into()
-                    || (is_nft && condition.amount % 2 == 0)
+                if condition.puzzle_hash != settlement
+                    || (singleton && condition.amount % 2 == 0)
+                    || (did.is_some() && (condition.amount != amount || settlement_amount != 0))
                 {
                     return Err(DriverError::InvalidOfferPreSplitConditions);
                 }
@@ -421,7 +487,7 @@ fn offer_pre_split_settlement_amount(
         }
     }
 
-    if settlement_amount > u128::from(amount) {
+    if settlement_amount > u128::from(amount) || (did.is_some() && settlement_amount == 0) {
         return Err(DriverError::InvalidOfferPreSplitConditions);
     }
 

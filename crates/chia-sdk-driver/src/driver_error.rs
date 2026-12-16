@@ -362,8 +362,8 @@ pub enum DriverError {
     #[error("error when decoding address: {0}")]
     Decode(#[from] chia_sdk_utils::Bech32Error),
 
-    /// A requested payment in an offer isn't XCH, a CAT, an NFT, or an option contract with the
-    /// settlement payments puzzle as its p2 puzzle.
+    /// A requested payment uses an unsupported asset or settlement puzzle. Clear signing also
+    /// rejects asserted DID requests with a non-empty recovery list.
     #[error("requested payment is for an unsupported asset")]
     UnsupportedRequestedAsset,
 

@@ -137,6 +137,13 @@ pub fn parse_spend(
 
     let inner_spend = parse_inner_spend(reveals, allocator, inner_puzzle, inner_solution)?;
 
+    if matches!(asset, ParsedAsset::Did(_))
+        && let Some(info) = inner_spend.clawback
+        && (info.path == ClawbackPath::PushThrough || info.clawback.amount != spend.coin.amount)
+    {
+        return Err(DriverError::InvalidLinkedCustody);
+    }
+
     #[cfg(feature = "chip-0052")]
     let partial_offer = super::partial_offer::parsed_partial_offer(
         reveals,

@@ -402,6 +402,14 @@ pub struct VerifiedSpend {
 }
 
 impl VerifiedSpend {
+    pub fn melts_did(&self) -> Result<bool> {
+        Ok(matches!(self.asset, ParsedAsset::Did(_))
+            && !self
+                .children
+                .iter()
+                .any(|child| matches!(child.asset, ParsedAsset::Did(_))))
+    }
+
     fn from_sdk(
         ctx: &mut SpendContext,
         clvm: &SharedContext,
