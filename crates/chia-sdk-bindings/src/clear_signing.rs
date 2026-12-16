@@ -74,6 +74,12 @@ impl Reveals {
         Ok(())
     }
 
+    pub fn reveal_secured_mint(&self, mint: crate::SecuredMint) -> Result<()> {
+        let mint = mint.with_sdk(|mint| mint);
+        self.inner.lock().unwrap().reveal_secured_mint(&mint);
+        Ok(())
+    }
+
     pub fn reveal_bag(&self, bag: SecureTheBag) -> Result<()> {
         self.inner.lock().unwrap().reveal_bag(bag.0);
         Ok(())
@@ -323,6 +329,8 @@ pub struct VaultTransaction {
     pub vault_child: Option<VaultOutput>,
     pub drop_coins: Vec<DropCoin>,
     pub spends: Vec<VerifiedSpend>,
+    pub nft_mints: Vec<VerifiedNftMint>,
+    pub secured_nft_mints: Vec<SecuredNftMint>,
     pub issuances: Vec<Issuance>,
     pub asserted_payments: Vec<AssertedNotarizedPayment>,
     pub received_payments: Vec<AssertedPayment>,
@@ -357,6 +365,25 @@ impl VaultTransaction {
                 .into_iter()
                 .map(|spend| VerifiedSpend::from_sdk(ctx, clvm, spend))
                 .collect::<Result<_>>()?,
+            nft_mints: value
+                .nft_mints
+                .into_iter()
+                .map(|mint| VerifiedNftMint {
+                    launcher_id: mint.launcher_id,
+                    eve_coin_id: mint.eve_coin_id,
+                    minter: mint.minter.map(|asset| ParsedAsset::from_sdk(clvm, asset)),
+                })
+                .collect(),
+            secured_nft_mints: value
+                .secured_nft_mints
+                .into_iter()
+                .map(|mint| SecuredNftMint {
+                    root_coin_id: mint.root_coin_id,
+                    pre_launcher: mint.pre_launcher,
+                    launcher_id: mint.launcher_id,
+                    minter: mint.minter.map(|asset| ParsedAsset::from_sdk(clvm, asset)),
+                })
+                .collect(),
             issuances: value.issuances.into_iter().map(Into::into).collect(),
             asserted_payments: value
                 .asserted_payments
@@ -940,4 +967,19 @@ impl LinkedOffer {
                 .collect(),
         }
     }
+}
+
+#[derive(Clone)]
+pub struct VerifiedNftMint {
+    pub launcher_id: Bytes32,
+    pub eve_coin_id: Bytes32,
+    pub minter: Option<ParsedAsset>,
+}
+
+#[derive(Clone)]
+pub struct SecuredNftMint {
+    pub root_coin_id: Bytes32,
+    pub pre_launcher: Coin,
+    pub launcher_id: Bytes32,
+    pub minter: Option<ParsedAsset>,
 }

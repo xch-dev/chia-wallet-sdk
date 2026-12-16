@@ -210,6 +210,11 @@ fn test_clear_signing_mint_nft_from_nft() -> Result<()> {
         "the launcher is the minted NFT's"
     );
 
+    assert_eq!(tx.nft_mints.len(), 1);
+    let mint = &tx.nft_mints[0];
+    assert_eq!(mint.launcher_id, minted.info.launcher_id);
+    assert_eq!(mint.minter, Some(ParsedAsset::Nft(parent)));
+
     // The minted NFT is shown with the details it was minted with, and both NFTs stay in the vault.
     let nfts = child_nfts(&tx);
     assert_eq!(nfts.len(), 2);
@@ -228,20 +233,252 @@ fn test_clear_signing_mint_nft_from_nft() -> Result<()> {
     assert_eq!(minted_child.info.royalty_puzzle_hash, royalty_puzzle_hash);
     assert_eq!(minted_child.info.royalty_basis_points, 300);
 
-    // The launcher has an amount of 0, since an NFT can't create an odd coin other than itself. So the minted NFT's
-    // mojo comes from an XCH coin that the vault spends without creating anything.
-    //
-    // This pins the current accounting, which is misleading: the eve NFT is created by the launcher, which isn't a
-    // verified spend, so it's counted as an input of its own rather than as XCH melted into an NFT (as it is when
-    // minting from XCH), and the XCH coin that funds it is left unaccounted for, which reads as a fee.
     assert_eq!(
         flow(&tx, &ClearSigningAsset::Xch),
-        (1, 0, 0, 0, 1),
+        (1, 0, 0, 1, 0),
         "input, output, issued, melted, unaccounted"
     );
     assert_eq!(flow(&tx, &nft_asset(parent_child)), (1, 1, 0, 0, 0));
-    assert_eq!(flow(&tx, &nft_asset(minted_child)), (1, 1, 0, 0, 0));
+    assert_eq!(flow(&tx, &nft_asset(minted_child)), (0, 1, 1, 0, 0));
 
+    // An alternate path could consume the message without creating the launcher.
+    let mut spends = tx.spends.clone();
+    let source = spends
+        .iter_mut()
+        .find(|s| s.asset == ParsedAsset::Nft(parent))
+        .unwrap();
+    source.custody =
+        crate::CustodyInfo::P2ConditionsOrSingleton(crate::P2ConditionsOrSingletonInfo {
+            launcher_id: alice.info.launcher_id,
+            nonce: 0,
+            conditions: source.custody.conditions().to_vec(),
+            p2_puzzle_hash: alice.p2_puzzle_hash,
+            fixed_path_version: None,
+        });
+    assert!(super::vault_transaction::verified_nft_mints(&spends).is_empty());
+
+    // A revealed eve proof alone cannot establish a minter.
+    for mismatch in 0..3 {
+        let mut spends = tx.spends.clone();
+        let eve = spends
+            .iter_mut()
+            .find(|s| s.asset.coin().coin_id() == mint.eve_coin_id)
+            .unwrap();
+        let ParsedAsset::Nft(nft) = &mut eve.asset else {
+            unreachable!()
+        };
+        match mismatch {
+            0 => nft.coin.parent_coin_info = Bytes32::default(),
+            1 => nft.info.launcher_id = parent.info.launcher_id,
+            _ => nft.proof = parent.proof,
+        }
+        assert!(super::vault_transaction::verified_nft_mints(&spends).is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_bulk_nft_minters() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 10)?;
+    let initial = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::mint_empty_nft(), Action::mint_empty_nft()],
+    )?;
+    let parent = initial.outputs.nfts[&Id::New(0)];
+    let owner = initial.outputs.nfts[&Id::New(1)];
+    let id = Id::Existing(parent.info.launcher_id);
+    let recipient = Bytes32::new([42; 32]);
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[
+            Action::mint_empty_nft_from_nft(id),
+            Action::mint_empty_nft_from_nft(id),
+            Action::mint_empty_nft_from_nft(id),
+            Action::send(Id::New(0), recipient, 1, Memos::None),
+            Action::update_nft(
+                Id::New(1),
+                vec![],
+                Some(crate::TransferNftById::new(
+                    Some(Id::Existing(owner.info.launcher_id)),
+                    vec![],
+                )),
+            ),
+            Action::fee(2),
+            Action::Fee(crate::FeeAction {
+                amount: 1,
+                reserved: false,
+            }),
+        ],
+    )?;
+    let tx = parse(&mut ctx, &alice, &result)?;
+    assert_eq!(tx.reserved_fee, 2);
+    assert_eq!(flow(&tx, &ClearSigningAsset::Xch), (8, 2, 0, 3, 1));
+    assert_eq!(tx.nft_mints.len(), 3);
+    let mut amounts = Vec::new();
+    for mint in &tx.nft_mints {
+        assert_eq!(mint.minter, Some(ParsedAsset::Nft(parent)));
+        let eve = tx
+            .spends
+            .iter()
+            .find(|s| s.asset.coin().coin_id() == mint.eve_coin_id)
+            .unwrap();
+        assert_eq!(eve.asset.coin().parent_coin_info, mint.launcher_id);
+        let launcher = tx
+            .spends
+            .iter()
+            .flat_map(|s| &s.children)
+            .find(|c| c.asset.coin().coin_id() == mint.launcher_id)
+            .unwrap();
+        amounts.push(launcher.asset.coin().amount);
+        assert!(
+            !crate::iter_final_children(&tx.spends)
+                .any(|c| c.asset.coin().coin_id() == mint.launcher_id)
+        );
+    }
+    amounts.sort_unstable();
+    assert_eq!(amounts, [0, 2, 4]);
+    let children = child_nfts(&tx);
+    assert!(children.iter().any(|n| n.info.p2_puzzle_hash == recipient));
+    assert!(
+        children
+            .iter()
+            .any(|n| n.info.current_owner == Some(owner.info.launcher_id))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_owner_is_not_a_minter() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 4)?;
+    let initial = alice.spend(&mut sim, &mut ctx, &[Action::mint_empty_nft()])?;
+    let owner = initial.outputs.nfts[&Id::New(0)].info.launcher_id;
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[
+            Action::mint_empty_nft(),
+            Action::update_nft(
+                Id::New(0),
+                vec![],
+                Some(crate::TransferNftById::new(
+                    Some(Id::Existing(owner)),
+                    vec![],
+                )),
+            ),
+            Action::send(Id::Xch, SINGLETON_LAUNCHER_HASH.into(), 2, Memos::None),
+        ],
+    )?;
+    let tx = parse(&mut ctx, &alice, &result)?;
+    assert_eq!(tx.nft_mints.len(), 1);
+    assert_eq!(tx.nft_mints[0].minter, None);
+    assert_eq!(
+        tx.nft_mints[0].launcher_id,
+        result.outputs.nfts[&Id::New(0)].info.launcher_id
+    );
+    assert_eq!(flow(&tx, &ClearSigningAsset::Xch), (3, 2, 0, 1, 0));
+    assert!(
+        crate::iter_final_children(&tx.spends).any(|c| c.asset.coin().puzzle_hash
+            == SINGLETON_LAUNCHER_HASH.into()
+            && c.asset.coin().amount == 2)
+    );
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_secured_nft_minters() -> Result<()> {
+    use crate::{BagAsset, BagCoin, BagFormat, HashedPtr, SecureTheBag, SecuredMint, SpendKind};
+    use chia_protocol::Coin;
+
+    for unroll in [false, true] {
+        let mut sim = Simulator::new();
+        let mut ctx = SpendContext::new();
+        let alice = TestVault::mint(&mut sim, &mut ctx, 27)?;
+        let initial = alice.spend(&mut sim, &mut ctx, &[Action::mint_empty_nft()])?;
+        let parent = initial.outputs.nfts[&Id::New(0)];
+        let id = Id::Existing(parent.info.launcher_id);
+        let mints: Vec<_> = (0..26)
+            .map(|i| {
+                SecuredMint::new(
+                    HashedPtr::NIL,
+                    NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+                    Bytes32::default(),
+                    0,
+                    Bytes32::new([i; 32]),
+                )
+            })
+            .collect();
+        let bag = SecureTheBag::build(
+            BagFormat::Legacy {
+                leaf_width: Some(3),
+                sorted: false,
+            },
+            BagAsset::Xch,
+            mints.iter().map(SecuredMint::bag_payment),
+        )?;
+        let root = Coin::new(parent.coin.coin_id(), bag.root_hash(), bag.total_amount());
+        let mut spends = Spends::new(alice.p2_puzzle_hash);
+        spends.add(parent);
+        let SpendKind::Conditions(source) = &mut spends.nfts.get_mut(&id).unwrap().last_mut()?.kind
+        else {
+            unreachable!()
+        };
+        source.add_conditions(Conditions::new().create_coin(
+            root.puzzle_hash,
+            root.amount,
+            Memos::None,
+        ));
+        // Fund the NFT's even output with the remaining XCH.
+        let actions = [Action::Fee(crate::FeeAction {
+            amount: root.amount,
+            reserved: false,
+        })];
+        alice.select_coins(&sim, &mut spends, &Deltas::from_actions(&actions))?;
+        let mut result =
+            alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+        let mut expected = Vec::new();
+        if unroll {
+            let coins = bag.unroll(&mut ctx, BagCoin::Xch(root))?;
+            for mint in &mints {
+                let coin = coins
+                    .iter()
+                    .find(|c| c.p2_puzzle_hash() == mint.pre_launcher_puzzle_hash())
+                    .unwrap();
+                expected.push(mint.mint(&mut ctx, coin.coin())?.launcher.coin_id());
+            }
+            result.spend_bundle.coin_spends.extend(ctx.take());
+        }
+        sim.new_transaction(result.spend_bundle.clone())?;
+        let mut reveals = Reveals::from_coin_spends(&mut ctx, &result.spend_bundle.coin_spends)?;
+        reveals.reveal_bag(bag);
+        let parse = |ctx: &mut SpendContext, reveals| {
+            parse_vault_transaction(reveals, ctx, alice.info.launcher_id, result.delegated_spend)
+        };
+        assert!(
+            parse(&mut ctx, reveals.clone())?
+                .secured_nft_mints
+                .is_empty()
+        );
+        for mint in &mints {
+            reveals.reveal_secured_mint(mint);
+        }
+        let tx = parse(&mut ctx, reveals)?;
+        assert_eq!(flow(&tx, &ClearSigningAsset::Xch), (26, 26, 0, 0, 0));
+        assert!(tx.nft_mints.is_empty());
+        assert_eq!(tx.secured_nft_mints.len(), 26);
+        for mint in tx.secured_nft_mints {
+            assert_eq!(mint.minter, Some(ParsedAsset::Nft(parent)));
+            assert_eq!(mint.root_coin_id, root.coin_id());
+            if unroll {
+                assert!(expected.contains(&mint.launcher_id));
+            }
+        }
+    }
     Ok(())
 }
 

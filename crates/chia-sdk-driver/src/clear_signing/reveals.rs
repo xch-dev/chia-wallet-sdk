@@ -124,6 +124,7 @@ pub struct RevealedControlledVault {
 pub struct Reveals {
     coin_spends: IndexMap<Bytes32, RevealedCoinSpend>,
     p2_puzzles: HashMap<TreeHash, RevealedP2Puzzle>,
+    pub(super) secured_mints: IndexSet<Bytes32>,
     bags: HashMap<(Bytes32, BagAsset), Arc<SecureTheBag>>,
     requested_payments: RequestedPayments,
     asset_info: AssetInfo,
@@ -143,6 +144,7 @@ impl Default for Reveals {
             coin_spends: IndexMap::new(),
             p2_puzzles: HashMap::new(),
             bags: HashMap::new(),
+            secured_mints: IndexSet::new(),
             requested_payments: RequestedPayments::default(),
             asset_info: AssetInfo::default(),
             nft_owners: HashMap::new(),
@@ -154,6 +156,14 @@ impl Default for Reveals {
 }
 
 impl Reveals {
+    /// Reveals a Secure the Mint pre-launcher for a [revealed bag](Self::reveal_bag).
+    /// A pre-launcher with a melt key can be spent without minting, so it is ignored.
+    pub fn reveal_secured_mint(&mut self, mint: &crate::SecuredMint) {
+        if mint.melt_public_key.is_none() {
+            self.secured_mints.insert(mint.pre_launcher_puzzle_hash());
+        }
+    }
+
     /// Reveals every coin spend with [`Reveals::reveal_coin_spend`], for example the coin spends of a spend
     /// bundle.
     pub fn from_coin_spends(

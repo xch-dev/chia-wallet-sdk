@@ -504,9 +504,16 @@ test("clear signs minting nfts, from xch and from an nft, and updating their met
   );
   t.deepEqual(mintedChild?.info.p2PuzzleHash, alice.p2PuzzleHash);
 
-  // The launcher is created by the parent NFT with an amount of 0, so the minted NFT's mojo comes from an XCH coin
-  // that's spent without creating anything. That's currently shown as unaccounted for, rather than melted.
-  t.deepEqual(xchFlow(tx), { ...zero(), input: 1n, unaccounted: 1n });
+  t.is(minted.tx.nftMints.length, 1);
+  t.is(minted.tx.nftMints[0].minter, null);
+  t.is(tx.nftMints.length, 1);
+  const [mint] = tx.nftMints;
+  t.deepEqual(mint.launcherId, child.info.launcherId);
+  const minter = mint.minter?.asNft();
+  t.deepEqual(minter?.info.launcherId, parent.info.launcherId);
+  t.deepEqual(minter?.info.metadata.treeHash(), parent.info.metadata.treeHash());
+  t.deepEqual(minter?.coin.coinId(), parent.coin.coinId());
+  t.deepEqual(xchFlow(tx), { ...zero(), input: 1n, melted: 1n });
   t.deepEqual(nftFlow(tx, parent.info.launcherId), {
     ...zero(),
     input: 1n,
@@ -514,7 +521,7 @@ test("clear signs minting nfts, from xch and from an nft, and updating their met
   });
   t.deepEqual(nftFlow(tx, child.info.launcherId), {
     ...zero(),
-    input: 1n,
+    issued: 1n,
     output: 1n,
   });
 });

@@ -3964,6 +3964,7 @@ export declare class Reveals {
   revealClawback(clawback: ClawbackV2): void
   revealP2ConditionsOrSingleton(p2: P2ConditionsOrSingleton): void
   revealP2ConditionsOrSingletonFixedPath(p2: P2ConditionsOrSingleton, conditionsHash: Uint8Array): void
+  revealSecuredMint(mint: SecuredMint): void
   revealBag(bag: SecureTheBag): void
   revealPartialOffer(info: PartialOfferInfo): void
   revealVaultNonce(nonce: bigint): void
@@ -4623,6 +4624,19 @@ export declare class SecuredMintOutput {
   set nft(value: Nft)
 }
 
+export declare class SecuredNftMint {
+  clone(): SecuredNftMint
+  constructor(rootCoinId: Uint8Array, preLauncher: Coin, launcherId: Uint8Array, minter?: ParsedAsset | undefined | null)
+  get rootCoinId(): Buffer
+  set rootCoinId(value: Uint8Array)
+  get preLauncher(): Coin
+  set preLauncher(value: Coin)
+  get launcherId(): Buffer
+  set launcherId(value: Uint8Array)
+  get minter(): ParsedAsset | null
+  set minter(value: ParsedAsset | undefined | null)
+}
+
 export declare class SecureTheBag {
   clone(): SecureTheBag
   constructor(format: BagFormat, asset: BagAsset, payments: Array<BagPayment>)
@@ -5089,7 +5103,7 @@ export declare class VaultOutput {
 export declare class VaultTransaction {
   clone(): VaultTransaction
   signsMessages(): boolean
-  constructor(launcherId: Uint8Array, custodyHash: Uint8Array | undefined | null, vaultChild: VaultOutput | undefined | null, dropCoins: Array<DropCoin>, spends: Array<VerifiedSpend>, issuances: Array<Issuance>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, linkedOffer: LinkedOffer | undefined | null, reservedFee: bigint, p2PuzzleHashes: Array<Uint8Array>, delegatedPuzzleHash: Uint8Array, signedMessages: Array<Uint8Array>, authorizationPath: Array<VaultAuthorization>, signingVault?: SigningVault | undefined | null)
+  constructor(launcherId: Uint8Array, custodyHash: Uint8Array | undefined | null, vaultChild: VaultOutput | undefined | null, dropCoins: Array<DropCoin>, spends: Array<VerifiedSpend>, nftMints: Array<VerifiedNftMint>, securedNftMints: Array<SecuredNftMint>, issuances: Array<Issuance>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, linkedOffer: LinkedOffer | undefined | null, reservedFee: bigint, p2PuzzleHashes: Array<Uint8Array>, delegatedPuzzleHash: Uint8Array, signedMessages: Array<Uint8Array>, authorizationPath: Array<VaultAuthorization>, signingVault?: SigningVault | undefined | null)
   get launcherId(): Buffer
   set launcherId(value: Uint8Array)
   get custodyHash(): Buffer | null
@@ -5100,6 +5114,10 @@ export declare class VaultTransaction {
   set dropCoins(value: Array<DropCoin>)
   get spends(): Array<VerifiedSpend>
   set spends(value: Array<VerifiedSpend>)
+  get nftMints(): Array<VerifiedNftMint>
+  set nftMints(value: Array<VerifiedNftMint>)
+  get securedNftMints(): Array<SecuredNftMint>
+  set securedNftMints(value: Array<SecuredNftMint>)
   get issuances(): Array<Issuance>
   set issuances(value: Array<Issuance>)
   get assertedPayments(): Array<AssertedNotarizedPayment>
@@ -5149,6 +5167,17 @@ export declare class VdfProof {
   set normalizedToIdentity(value: boolean)
 }
 export type VDFProof = VdfProof
+
+export declare class VerifiedNftMint {
+  clone(): VerifiedNftMint
+  constructor(launcherId: Uint8Array, eveCoinId: Uint8Array, minter?: ParsedAsset | undefined | null)
+  get launcherId(): Buffer
+  set launcherId(value: Uint8Array)
+  get eveCoinId(): Buffer
+  set eveCoinId(value: Uint8Array)
+  get minter(): ParsedAsset | null
+  set minter(value: ParsedAsset | undefined | null)
+}
 
 export declare class VerifiedSpend {
   clone(): VerifiedSpend

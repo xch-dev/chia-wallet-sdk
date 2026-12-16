@@ -159,6 +159,15 @@ such as the coins it spends, the payments it makes and receives, and the offers 
 a wallet or hardware signer can show the effects of a transaction before it's signed. Information
 that can't be verified from the revealed spends is left out.
 
+[`VaultTransaction::nft_mints`] links minted NFTs to their eve spends. When a verified NFT
+creates the launcher, the mint includes that NFT as it appeared before the spend, even if
+the new NFT is assigned to a different owner.
+
+For Secure the Mint, supply [`Reveals::reveal_bag`] and [`Reveals::reveal_secured_mint`] for
+each mint. [`VaultTransaction::secured_nft_mints`] gives the committed launcher IDs and the
+root's singleton minter. Count the root as an XCH output once. Even if the bundle includes
+unroll spends, the vault signature alone doesn't guarantee when the NFTs will be minted.
+
 # Feature flags
 
 - `offer-compression`: Compressing and bech32m encoding offers, with functions such as
