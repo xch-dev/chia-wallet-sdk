@@ -707,8 +707,8 @@ mod tests {
     #[test]
     fn test_shared_payment_key_is_equal_exactly_when_the_payment_is() {
         let mut allocator = Allocator::new();
-        let memos = allocator.new_atom(&[1]).unwrap();
-        let same_memos = allocator.new_atom(&[1]).unwrap();
+        let memos = allocator.new_atom(&[1; 32]).unwrap();
+        let same_memos = allocator.new_atom(&[1; 32]).unwrap();
 
         let cat = |hidden_puzzle_hash| ClearSigningAsset::Cat {
             asset_id: Bytes32::new([1; 32]),
@@ -746,6 +746,35 @@ mod tests {
             },
         ];
 
+        // NFT metadata is compared by tree hash, so equal metadata at a different pointer is the same asset.
+        let nft = |metadata| ClearSigningAsset::Nft {
+            launcher_id: Bytes32::new([1; 32]),
+            metadata,
+            metadata_updater_puzzle_hash: Bytes32::default(),
+            royalty_puzzle_hash: Bytes32::default(),
+            royalty_basis_points: 0,
+        };
+        let nft_payment = payment(
+            nft(HashedPtr::from_ptr(&allocator, memos)),
+            2,
+            3,
+            4,
+            Memos::None,
+        );
+        let same_nft_payment = payment(
+            nft(HashedPtr::from_ptr(&allocator, same_memos)),
+            2,
+            3,
+            4,
+            Memos::None,
+        );
+        assert_ne!(memos, same_memos);
+        assert_eq!(nft_payment, same_nft_payment);
+        assert!(
+            HashSet::from([SharedPaymentKey::new(&nft_payment)])
+                .contains(&SharedPaymentKey::new(&same_nft_payment))
+        );
+
         for variant in &variants {
             assert_eq!(
                 SharedPaymentKey::new(variant) == SharedPaymentKey::new(&original),
@@ -775,14 +804,14 @@ mod tests {
             trade.add_shared_payment(&payment(amount));
         }
 
-        // Comparing each payment against each shared payment would take 10^10 comparisons.
+        // Comparing each payment against each shared payment would take 10^10 comparisons. The time is checked as
+        // it goes, so that a regression fails within the limit rather than after running them all.
         let start = Instant::now();
 
         for amount in 0..count {
             assert!(!trade.is_bound(&payment(amount)));
             assert!(trade.is_bound(&payment(count + amount)));
+            assert!(start.elapsed() < Duration::from_secs(10));
         }
-
-        assert!(start.elapsed() < Duration::from_secs(30));
     }
 }
