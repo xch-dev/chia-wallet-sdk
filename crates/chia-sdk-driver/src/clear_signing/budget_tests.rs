@@ -916,7 +916,7 @@ fn test_requested_payments_are_charged() -> Result<()> {
             parse_with_limits(&mut ctx, &alice, std::slice::from_ref(&full), limits)
         })?;
 
-        // Both passes are charged: the transaction's, and a linked offer's.
+        // The linked offer's pass is charged too, even though this transaction has no linked offer.
         assert_eq!(
             full_cost - empty_cost,
             2 * u64::from(COUNT) * steps_per_payment * STEP_COST,

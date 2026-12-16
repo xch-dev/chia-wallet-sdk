@@ -1148,8 +1148,8 @@ fn parse_vault(
     let p2_puzzle_hash_set = p2_puzzle_hashes.iter().copied().collect();
     let reserved_fee = facts.reserved_fees().try_into()?;
 
-    // Requested NFT payments are matched against every revealed owner of the NFT, both here and when building the
-    // linked offer.
+    // Every revealed notarized payment is hashed and matched against the asserted announcements, both here and when
+    // building the linked offer. The second pass is charged up front, whether or not there's a linked offer.
     reveals.charge_requested_payments()?;
     let asserted_payments = parse_asserted_requested_payments(&reveals, &facts, ctx)?;
     let trade = TradeContext::new(&verified_spends, &issuances);
