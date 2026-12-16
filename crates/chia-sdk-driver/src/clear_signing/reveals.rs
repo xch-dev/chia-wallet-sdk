@@ -14,7 +14,9 @@ use indexmap::{IndexMap, IndexSet};
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
-    AssetInfo, BagAsset, ClawbackV2, DriverError, P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, SecureTheBag, SettlementReveal, Spend, VAULT_AMOUNT, VaultVersion, ClearSigningLimits, CostBudget, STEP_COST,
+    AssetInfo, BagAsset, ClawbackV2, ClearSigningLimits, CostBudget, DriverError,
+    P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, STEP_COST,
+    SecureTheBag, SettlementReveal, Spend, VAULT_AMOUNT, VaultVersion,
 };
 
 /// The current custody hash and coin of the vault being signed for, which are revealed with
