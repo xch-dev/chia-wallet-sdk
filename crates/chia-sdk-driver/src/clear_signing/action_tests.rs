@@ -934,3 +934,189 @@ fn test_clear_signing_revoke_cat() -> Result<()> {
 
     Ok(())
 }
+
+fn assign(id: Id, owner: Option<Id>) -> Action {
+    Action::update_nft(id, vec![], Some(crate::TransferNftById::new(owner, vec![])))
+}
+
+#[test]
+fn test_clear_signing_owner_did_and_send() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 3)?;
+    let minted = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[
+            Action::create_empty_did(),
+            Action::mint_empty_nft(),
+            Action::mint_empty_nft(),
+        ],
+    )?;
+    let did = minted.outputs.dids[&Id::New(0)];
+    let first = minted.outputs.nfts[&Id::New(1)];
+    let second = minted.outputs.nfts[&Id::New(2)];
+    let mut spends = Spends::new(alice.p2_puzzle_hash);
+    spends.add(did);
+    spends.add(first);
+    spends.add(second);
+    let owner = Some(Id::Existing(did.info.launcher_id));
+    let destination = sim.bls(0).puzzle_hash;
+    let first_id = Id::Existing(first.info.launcher_id);
+    let actions = [
+        assign(first_id, owner),
+        assign(Id::Existing(second.info.launcher_id), owner),
+        Action::send(first_id, destination, 1, ctx.hint(destination)?),
+    ];
+    let result = alice.custom_spend(&mut sim, &mut ctx, &actions, spends, Conditions::new())?;
+    let tx = parse(&mut ctx, &alice, &result)?;
+    assert_eq!(tx.nft_owner_assignments.len(), 2);
+    for nft in [first, second] {
+        assert!(
+            tx.nft_owner_assignments
+                .contains(&crate::NftOwnerAssignment {
+                    coin_id: nft.coin.coin_id(),
+                    launcher_id: nft.info.launcher_id,
+                    previous_owner: None,
+                    new_owner: Some(did.info.launcher_id),
+                    approval: Some(crate::NftOwnerApproval::Did(did)),
+                })
+        );
+    }
+    assert_eq!(final_did(&tx).info.p2_puzzle_hash, alice.p2_puzzle_hash);
+    assert!(
+        child_nfts(&tx)
+            .iter()
+            .any(|child| child.info.launcher_id == first.info.launcher_id
+                && child.info.p2_puzzle_hash == destination)
+    );
+
+    // Remove one half of the proof, leaving the other NFT's announcements intact.
+    for remove_assertion in [true, false] {
+        let mut spends = tx.spends.clone();
+        let owner = spends
+            .iter_mut()
+            .find(|s| s.asset == ParsedAsset::Did(did))
+            .unwrap();
+        let crate::CustodyInfo::P2Singleton(p2) = &mut owner.custody else {
+            panic!()
+        };
+        let index = p2
+            .conditions
+            .iter()
+            .position(|c| {
+                if remove_assertion {
+                    matches!(c, chia_sdk_types::Condition::AssertPuzzleAnnouncement(_))
+                } else {
+                    matches!(c, chia_sdk_types::Condition::CreatePuzzleAnnouncement(_))
+                }
+            })
+            .unwrap();
+        p2.conditions.remove(index);
+        let changes = super::nft_ownership::owner_assignments(&spends);
+        assert_eq!(changes.iter().filter(|c| c.approval.is_some()).count(), 1);
+    }
+    let mut spends = tx.spends;
+    let owner = spends
+        .iter_mut()
+        .find(|s| s.asset == ParsedAsset::Did(did))
+        .unwrap();
+    let ParsedAsset::Did(owner) = &mut owner.asset else {
+        unreachable!()
+    };
+    owner.info.p2_puzzle_hash = destination;
+    assert!(
+        super::nft_ownership::owner_assignments(&spends)
+            .iter()
+            .all(|c| c.approval.is_none())
+    );
+    Ok(())
+}
+
+#[test]
+fn test_clear_signing_owner_nft_replace_and_clear() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+    let alice = TestVault::mint(&mut sim, &mut ctx, 3)?;
+    let minted = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[
+            Action::mint_empty_nft(),
+            Action::mint_nft(
+                crate::HashedPtr::NIL,
+                chia_sdk_types::puzzles::ANY_METADATA_UPDATER_HASH.into(),
+                Bytes32::default(),
+                0,
+                1,
+            ),
+            Action::mint_empty_nft(),
+        ],
+    )?;
+    let mut nft = minted.outputs.nfts[&Id::New(0)];
+    let handle = minted.outputs.nfts[&Id::New(1)];
+    let ordinary = minted.outputs.nfts[&Id::New(2)];
+    let id = Id::Existing(nft.info.launcher_id);
+    for (owner, approval) in [
+        (
+            Some(handle),
+            Some(crate::NftOwnerApproval::XcHandles(handle)),
+        ),
+        (
+            Some(ordinary),
+            Some(crate::NftOwnerApproval::OtherNft(ordinary.info.launcher_id)),
+        ),
+        (None, None),
+    ] {
+        let mut spends = Spends::new(alice.p2_puzzle_hash);
+        spends.add(nft);
+        if let Some(owner) = owner {
+            spends.add(owner);
+        }
+        let new_owner = owner.map(|o| o.info.launcher_id);
+        let mut result = alice.custom_spend(
+            &mut sim,
+            &mut ctx,
+            &[assign(id, new_owner.map(Id::Existing))],
+            spends,
+            Conditions::new(),
+        )?;
+        let tx = parse(&mut ctx, &alice, &result)?;
+        assert_eq!(
+            tx.nft_owner_assignments,
+            [crate::NftOwnerAssignment {
+                coin_id: nft.coin.coin_id(),
+                launcher_id: nft.info.launcher_id,
+                previous_owner: nft.info.current_owner,
+                new_owner,
+                approval,
+            }]
+        );
+        if let Some(owner) = owner {
+            use chia_puzzle_types::{Proof, singleton::SingletonSolution};
+            use clvm_traits::ToClvm;
+            use clvmr::NodePtr;
+
+            // The vault does not sign the approving singleton's lineage proof.
+            let spend = result
+                .spend_bundle
+                .coin_spends
+                .iter_mut()
+                .find(|s| s.coin == owner.coin)
+                .unwrap();
+            let ptr = spend.solution.to_clvm(&mut *ctx)?;
+            let mut solution: SingletonSolution<NodePtr> = ctx.extract(ptr)?;
+            let Proof::Lineage(proof) = &mut solution.lineage_proof else {
+                panic!("expected non-eve owner")
+            };
+            proof.parent_inner_puzzle_hash = Bytes32::default();
+            spend.solution = ctx.serialize(&solution)?;
+            let forged = parse(&mut ctx, &alice, &result)?;
+            assert_eq!(forged.nft_owner_assignments[0].new_owner, new_owner);
+            assert!(forged.nft_owner_assignments[0].approval.is_none());
+        }
+        nft = result.outputs.nfts[&id];
+        assert_eq!(nft.info.current_owner, new_owner);
+    }
+    Ok(())
+}

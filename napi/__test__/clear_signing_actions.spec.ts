@@ -27,6 +27,7 @@ import {
   Spend,
   SpendBundle,
   Spends,
+  TransferNftById,
   Vault,
   VaultTransaction,
 } from "../index.js";
@@ -97,7 +98,12 @@ class TestVault {
   }
 
   /** Builds the transaction, without submitting it. */
-  build(clvm: Clvm, spends: Spends, actions: Action[]): VaultSpend {
+  build(
+    clvm: Clvm,
+    spends: Spends,
+    actions: Action[],
+    omitMessageTo?: Buffer,
+  ): VaultSpend {
     const finished = spends.prepare(spends.apply(actions));
 
     const conditions = [
@@ -114,11 +120,13 @@ class TestVault {
       const delegatedSpend = clvm.delegatedSpend(pending.conditions());
 
       // Puzzle sender, coin receiver.
-      conditions.push(
-        clvm.sendMessage(23, delegatedSpend.puzzle.treeHash(), [
-          clvm.alloc(coin.coinId()),
-        ]),
-      );
+      if (!omitMessageTo?.equals(coin.coinId())) {
+        conditions.push(
+          clvm.sendMessage(23, delegatedSpend.puzzle.treeHash(), [
+            clvm.alloc(coin.coinId()),
+          ]),
+        );
+      }
 
       const mips = clvm.mipsSpend(coin, delegatedSpend);
       mips.singletonMember(
@@ -657,3 +665,89 @@ test("clear signs settling payments and royalties", (t) => {
   t.is(tx.externalPayments[1].royaltyBasisPoints, null);
   t.is(xchFlow(tx).paid, 130n);
 });
+
+for (const kind of ["did", "xchandles", "ordinary"]) {
+  test(`clear signing matches a verified ${kind} owner only`, (t) => {
+    const sim = new Simulator();
+    const clvm = new Clvm();
+    const alice = new TestVault(sim, clvm, 2n);
+    const mint = (hash: Buffer) =>
+      Action.mintNft(clvm, clvm.nil(), hash, alice.p2PuzzleHash, 0, 1n, null);
+    const { outputs } = alice.spend(sim, clvm, [
+      mint(Constants.nftMetadataUpdaterDefaultHash()),
+      kind === "did"
+        ? Action.createEmptyDid()
+        : mint(
+            kind === "xchandles"
+              ? Constants.anyMetadataUpdaterHash()
+              : Constants.nftMetadataUpdaterDefaultHash(),
+          ),
+    ]);
+    const nft = outputs.nft(Id.new(0n));
+    const id = Id.existing(nft.info.launcherId);
+    const owner =
+      kind === "did" ? outputs.did(Id.new(1n)) : outputs.nft(Id.new(1n));
+    const build = (omit?: Buffer) => {
+      const spends = alice.spends(clvm);
+      spends.addNft(nft);
+      if (kind === "did") spends.addDid(outputs.did(Id.new(1n)));
+      else spends.addNft(outputs.nft(Id.new(1n)));
+      return alice.build(
+        clvm,
+        spends,
+        [
+          Action.updateNft(
+            id,
+            [],
+            new TransferNftById(Id.existing(owner.info.launcherId), []),
+          ),
+        ],
+        omit,
+      );
+    };
+
+    // The same approval conditions are revealed, but the vault never authorized that spend.
+    const unlinked = alice.parse(clvm, build(owner.coin.coinId()));
+    t.deepEqual(
+      unlinked.nftOwnerAssignments[0].newOwner,
+      owner.info.launcherId,
+    );
+    t.is(unlinked.nftOwnerAssignments[0].approval, null);
+
+    const spend = build();
+    const tx = alice.parse(clvm, spend);
+    alice.submit(sim, spend);
+    t.is(tx.nftOwnerAssignments.length, 1);
+    const [change] = tx.nftOwnerAssignments;
+    t.deepEqual(change.coinId, nft.coin.coinId());
+    t.deepEqual(change.launcherId, nft.info.launcherId);
+    t.is(change.previousOwner, null);
+    t.deepEqual(change.newOwner, owner.info.launcherId);
+    const approval = change.approval!;
+    t.deepEqual(
+      approval.asDid()?.coin.coinId(),
+      kind === "did" ? owner.coin.coinId() : undefined,
+    );
+    t.deepEqual(
+      approval.asXchandles()?.coin.coinId(),
+      kind === "xchandles" ? owner.coin.coinId() : undefined,
+    );
+    t.deepEqual(
+      approval.asOtherNft(),
+      kind === "ordinary" ? owner.info.launcherId : null,
+    );
+
+    const spends = alice.spends(clvm);
+    spends.addNft(spend.outputs.nft(id));
+    const cleared = alice.spend(
+      sim,
+      clvm,
+      [Action.updateNft(id, [], new TransferNftById(null, []))],
+      spends,
+    );
+    const [removal] = cleared.tx.nftOwnerAssignments;
+    t.deepEqual(removal.previousOwner, owner.info.launcherId);
+    t.is(removal.newOwner, null);
+    t.is(removal.approval, null);
+  });
+}

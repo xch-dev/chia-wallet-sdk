@@ -25,6 +25,7 @@ mod inner_spend;
 mod issuance;
 mod linked_offer;
 mod memos;
+mod nft_ownership;
 mod parsed_spend;
 #[cfg(feature = "chip-0052")]
 mod partial_offer;
@@ -43,6 +44,7 @@ pub use inner_spend::*;
 pub use issuance::*;
 pub use linked_offer::*;
 pub use memos::*;
+pub use nft_ownership::*;
 pub use parsed_spend::*;
 pub use requested_payments::*;
 pub use reveals::*;
