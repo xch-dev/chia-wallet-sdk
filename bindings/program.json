@@ -18,7 +18,9 @@
         "args": {
           "solution": "Program",
           "max_cost": "u64",
-          "mempool_mode": "bool"
+          "mempool_mode": "bool",
+          "constants": "ConsensusConstants",
+          "height": "Option<u32>"
         },
         "return": "Output"
       },

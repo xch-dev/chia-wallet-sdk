@@ -89,7 +89,7 @@ TEST(curry_add_function) {
 
     auto add_mod = clvm->deserialize(from_hex("ff10ff02ff0580"));
     auto add_to_ten = add_mod->curry({clvm->int_("10")});
-    auto output = add_to_ten->run(clvm->list({clvm->int_("5")}), 10'000'000, true);
+    auto output = add_to_ten->run(clvm->list({clvm->int_("5")}), 10'000'000, true, sdk::ConsensusConstants::mainnet(), std::nullopt);
 
     CHECK(output->value()->to_int() == "15");
     CHECK(output->cost() == 1082);

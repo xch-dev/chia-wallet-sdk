@@ -3,14 +3,13 @@ use std::collections::HashSet;
 use chia_bls::{Signature, aggregate_verify};
 use chia_consensus::{
     allocator::make_allocator, flags::MEMPOOL_MODE, spendbundle_conditions::run_spendbundle,
-    spendbundle_validation::get_flags_for_height_and_constants,
 };
 use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend, Program, SpendBundle};
 use chia_puzzle_types::{Memos, singleton::SingletonArgs};
 use chia_sdk_types::{
     Condition, Conditions, Mod,
     conditions::{ReceiveMessage, SendMessage},
-    default_constants,
+    consensus_flags, default_constants,
     puzzles::{AddDelegatedPuzzleWrapper, AddDelegatedPuzzleWrapperSolution, ForceCoinMessageMod},
 };
 use chia_sdk_utils::Bech32;
@@ -734,12 +733,9 @@ pub fn verify_controlled_vault_signed_message(
         return Err(DriverError::WrongVaultPuzzleHash);
     }
 
-    // The consensus rules from before hard fork 2 are used, in mempool mode, so that operators and conditions that
-    // aren't known or active yet fail rather than being treated as no-ops.
-    let flags = get_flags_for_height_and_constants(
-        constants.hard_fork2_height.saturating_sub(1),
-        &constants,
-    ) | MEMPOOL_MODE;
+    // The latest consensus rules (before hard fork 2 until it activates) are used, in mempool mode, so that operators
+    // and conditions that aren't known or active yet fail rather than being treated as no-ops.
+    let flags = consensus_flags(&constants, None) | MEMPOOL_MODE;
     let mut allocator = make_allocator(flags);
 
     // The delegated spend is what the vault's signers signed, and its conditions must be exactly a vault message

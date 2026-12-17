@@ -41,7 +41,9 @@
 //! ## Running and compiling puzzles
 //!
 //! [`run_puzzle`] and [`run_puzzle_with_cost`] run a puzzle with a solution, which is useful for
-//! parsing a coin spend's conditions. [`compile_chialisp`](fn@compile_chialisp) and
+//! parsing a coin spend's conditions. They use the rules consensus runs puzzles with on mainnet
+//! now ([`default_clvm_flags`]); [`run_puzzle_with_flags`] and [`consensus_flags`] run them with
+//! the rules of another network or height. [`compile_chialisp`](fn@compile_chialisp) and
 //! [`compile_rue`](fn@compile_rue) (and the [`compile_chialisp!`] and [`compile_rue!`] macros,
 //! which implement [`Mod`] for an arguments type) compile source files at runtime, which is
 //! useful for prototyping and tests.

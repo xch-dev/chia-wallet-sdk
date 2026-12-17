@@ -1,9 +1,9 @@
 use chia_bls::SecretKey;
 use chia_consensus::consensus_constants::ConsensusConstants;
-use chia_consensus::flags::ConsensusFlags;
 use chia_consensus::validation_error::ErrorCode;
 use chia_protocol::{Bytes32, Coin, CoinSpend, CoinState, Program, SpendBundle};
 use chia_sdk_signer::AggSigConstants;
+use chia_sdk_types::consensus_flags;
 use indexmap::{IndexMap, IndexSet, indexset};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -404,7 +404,7 @@ impl Simulator {
             ValidationSettings {
                 constants: &self.config.constants,
                 max_cost: self.config.constants.max_block_cost_clvm / 2,
-                flags: ConsensusFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD,
+                flags: consensus_flags(&self.config.constants, None),
                 clock,
             },
         )
@@ -578,8 +578,10 @@ impl Simulator {
 mod tests {
     use std::slice;
 
+    use chia_bls::Signature;
     use chia_protocol::Bytes;
     use chia_sdk_types::{TESTNET11_CONSTANTS, conditions::AggSigMe, default_constants};
+    use hex_literal::hex;
 
     use crate::{sign_transaction, to_program, to_puzzle};
 
@@ -612,6 +614,44 @@ mod tests {
 
         // The simulator signs with its own network's additional data.
         sim.spend_coins(coin_spends, &[alice.sk])?;
+        assert_eq!(
+            sim.coin_state(coin.coin_id()).unwrap().spent_height,
+            Some(0)
+        );
+
+        Ok(())
+    }
+
+    /// The simulator runs puzzles with mainnet's rules from before hard fork 2 by default, so
+    /// `keccak256` can only be used inside the softfork guard, unless hard fork 2 is turned on.
+    #[test]
+    fn test_hard_fork2_rules() -> anyhow::Result<()> {
+        // (a (i (= (keccak256 (q . "foobar")) (q . hash)) (q . ()) (q x)) ())
+        let puzzle_reveal = Program::from(hex!(
+            "ff02ffff03ffff09ffff3effff0186666f6f62617280ffff01a038d18acb67d25c8bb9942764b62f18e17054f66a817bd4295423adf9ed98873e80ffff0180ffff01ff088080ff8080"
+        ).to_vec());
+        let puzzle_hash = clvm_utils::tree_hash_from_bytes(puzzle_reveal.as_ref())?.into();
+
+        let spend = |coin: Coin| {
+            let coin_spend = CoinSpend::new(coin, puzzle_reveal.clone(), Program::default());
+            SpendBundle::new(vec![coin_spend], Signature::default())
+        };
+
+        let mut sim = Simulator::new();
+        let coin = sim.new_coin(puzzle_hash, 1);
+        assert!(matches!(
+            sim.new_transaction(spend(coin)),
+            Err(SimulatorError::Validation(_))
+        ));
+
+        let mut constants = TESTNET11_CONSTANTS.clone();
+        constants.hard_fork2_height = 0;
+        let mut sim = Simulator::with_config(SimulatorConfig {
+            constants,
+            ..Default::default()
+        });
+        let coin = sim.new_coin(puzzle_hash, 1);
+        sim.new_transaction(spend(coin))?;
         assert_eq!(
             sim.coin_state(coin.coin_id()).unwrap().spent_height,
             Some(0)

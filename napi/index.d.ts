@@ -3638,7 +3638,7 @@ export declare class Program {
   unparse(): string
   serialize(): Buffer
   serializeWithBackrefs(): Buffer
-  run(solution: Program, maxCost: bigint, mempoolMode: boolean): Output
+  run(solution: Program, maxCost: bigint, mempoolMode: boolean, constants: ConsensusConstants, height?: number | undefined | null): Output
   curry(args: Array<Program>): Program
   uncurry(): CurriedProgram | null
   treeHash(): Buffer
