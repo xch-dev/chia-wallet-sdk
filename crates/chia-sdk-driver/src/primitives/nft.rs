@@ -16,8 +16,8 @@ use clvm_utils::tree_hash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
-    DriverError, HashedPtr, Layer, Puzzle, SettlementLayer, Singleton, SingletonInfo, Spend,
-    SpendContext, SpendWithConditions,
+    CostBudget, DriverError, HashedPtr, Layer, Puzzle, SettlementLayer, Singleton, SingletonInfo,
+    Spend, SpendContext, SpendWithConditions,
 };
 
 mod metadata_update;
@@ -344,8 +344,14 @@ impl Nft {
         parent_puzzle: Puzzle,
         parent_solution: NodePtr,
     ) -> Result<Option<Self>, DriverError> {
-        Self::parse_child_with_transfer(allocator, parent_coin, parent_puzzle, parent_solution)
-            .map(|parsed| parsed.map(|(nft, _)| nft))
+        Self::parse_child_with_transfer(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            &mut CostBudget::unmetered(),
+        )
+        .map(|parsed| parsed.map(|(nft, _)| nft))
     }
 
     pub(crate) fn parse_child_with_transfer(
@@ -353,6 +359,7 @@ impl Nft {
         parent_coin: Coin,
         parent_puzzle: Puzzle,
         parent_solution: NodePtr,
+        budget: &mut CostBudget,
     ) -> Result<Option<(Self, Option<TransferNft>)>, DriverError> {
         let Some((parent_info, p2_puzzle)) = NftInfo::parse(allocator, parent_puzzle)? else {
             return Ok(None);
@@ -367,6 +374,7 @@ impl Nft {
         let (info, create_coin, transfer) = parent_info.child_and_transfer_from_p2_spend(
             allocator,
             Spend::new(p2_puzzle.ptr(), p2_solution),
+            budget,
         )?;
 
         let nft = Self {

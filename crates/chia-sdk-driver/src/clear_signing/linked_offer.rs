@@ -105,7 +105,7 @@ pub fn build_linked_offer(
         }
 
         for payment in asserted_payments {
-            trade.add_shared_payment(payment.clone());
+            trade.add_shared_payment(payment);
         }
 
         let offer_payments = parse_asserted_requested_payments(reveals, &offer_facts, allocator)?;

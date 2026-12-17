@@ -2,13 +2,12 @@ use chia_protocol::Bytes32;
 use chia_sdk_types::{
     conditions::{NewMetadataInfo, NewMetadataOutput},
     puzzles::NftMetadataUpdater,
-    run_puzzle,
 };
 use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::tree_hash;
 use clvmr::{Allocator, NodePtr};
 
-use crate::{DriverError, Spend, SpendContext};
+use crate::{CostBudget, DriverError, Spend, SpendContext};
 
 /// An update that prepends a URI to an NFT's [`NftMetadata`](chia_puzzle_types::nft::NftMetadata)
 /// using the default metadata updater puzzle.
@@ -62,6 +61,28 @@ pub fn run_metadata_updater<M>(
 where
     M: ToClvm<Allocator> + FromClvm<Allocator>,
 {
+    run_metadata_updater_with_budget(
+        allocator,
+        current_metadata,
+        current_metadata_updater_puzzle_hash,
+        updater_puzzle_reveal,
+        updater_solution,
+        &mut CostBudget::unmetered(),
+    )
+}
+
+/// Runs an NFT metadata updater puzzle like [`run_metadata_updater`], drawing its cost from the budget.
+pub(crate) fn run_metadata_updater_with_budget<M>(
+    allocator: &mut Allocator,
+    current_metadata: &M,
+    current_metadata_updater_puzzle_hash: Bytes32,
+    updater_puzzle_reveal: NodePtr,
+    updater_solution: NodePtr,
+    budget: &mut CostBudget,
+) -> Result<NewMetadataInfo<M>, DriverError>
+where
+    M: ToClvm<Allocator> + FromClvm<Allocator>,
+{
     if tree_hash(allocator, updater_puzzle_reveal) != current_metadata_updater_puzzle_hash.into() {
         return Err(DriverError::MetadataUpdaterPuzzleHashMismatch);
     }
@@ -73,6 +94,6 @@ where
     ];
     let metadata_updater_solution = metadata_updater_solution.to_clvm(allocator)?;
 
-    let output = run_puzzle(allocator, updater_puzzle_reveal, metadata_updater_solution)?;
+    let output = budget.run(allocator, updater_puzzle_reveal, metadata_updater_solution)?;
     Ok(NewMetadataOutput::<M, NodePtr>::from_clvm(allocator, output)?.metadata_info)
 }

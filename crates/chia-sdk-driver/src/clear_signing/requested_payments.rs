@@ -1,12 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
 use chia_protocol::{Bytes32, Coin};
-use chia_puzzle_types::offer::{NotarizedPayment, Payment};
+use chia_puzzle_types::{
+    Memos,
+    offer::{NotarizedPayment, Payment},
+};
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use chia_sdk_types::{announcement_id, tree_hash_notarized_payment};
 use clvm_traits::clvm_list;
 use clvm_utils::ToTreeHash;
-use clvmr::Allocator;
+use clvmr::{Allocator, NodePtr};
 
 use super::revocable::is_revocable;
 use super::vault_transaction::{asset_from_parsed, child_coin_ids};
@@ -67,7 +70,7 @@ pub struct AssertedPayment {
 #[derive(Debug, Default, Clone)]
 pub struct TradeContext {
     bound_nonces: HashSet<Bytes32>,
-    shared_payments: Vec<AssertedNotarizedPayment>,
+    shared_payments: HashSet<SharedPaymentKey>,
     nft_royalties: HashMap<Bytes32, NftRoyalty>,
     settlement_amounts: HashMap<FungibleAsset, u128>,
 }
@@ -159,7 +162,7 @@ impl TradeContext {
 
         Self {
             bound_nonces,
-            shared_payments: Vec::new(),
+            shared_payments: HashSet::new(),
             nft_royalties: HashMap::new(),
             settlement_amounts: HashMap::new(),
         }
@@ -186,13 +189,45 @@ impl TradeContext {
 
     /// Records a payment that's also asserted somewhere else, so that a payment could satisfy both. Its payments
     /// aren't bound, whatever their nonce.
-    pub fn add_shared_payment(&mut self, payment: AssertedNotarizedPayment) {
-        self.shared_payments.push(payment);
+    pub fn add_shared_payment(&mut self, payment: &AssertedNotarizedPayment) {
+        self.shared_payments.insert(SharedPaymentKey::new(payment));
     }
 
     fn is_bound(&self, payment: &AssertedNotarizedPayment) -> bool {
         self.bound_nonces.contains(&payment.notarized_payment.nonce)
-            && !self.shared_payments.contains(payment)
+            && !self
+                .shared_payments
+                .contains(&SharedPaymentKey::new(payment))
+    }
+}
+
+/// A hashable stand-in for an [`AssertedNotarizedPayment`], equal exactly when the payments are, so that checking
+/// whether a payment is shared doesn't compare it against every shared payment.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SharedPaymentKey {
+    asset: ClearSigningAsset,
+    nonce: Bytes32,
+    payments: Vec<(Bytes32, u64, Option<NodePtr>)>,
+}
+
+impl SharedPaymentKey {
+    fn new(payment: &AssertedNotarizedPayment) -> Self {
+        Self {
+            asset: payment.asset,
+            nonce: payment.notarized_payment.nonce,
+            payments: payment
+                .notarized_payment
+                .payments
+                .iter()
+                .map(|payment| {
+                    let memos = match payment.memos {
+                        Memos::Some(memos) => Some(memos),
+                        Memos::None => None,
+                    };
+                    (payment.puzzle_hash, payment.amount, memos)
+                })
+                .collect(),
+        }
     }
 }
 
@@ -270,7 +305,7 @@ pub struct SplitAssertedPayments {
 
 /// An asset, as identified for clear signing. Unlike an asset id alone, this includes every detail that affects
 /// the asset's puzzle hash, so two assets with the same id but different details are different.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClearSigningAsset {
     /// XCH.
     Xch,
@@ -434,45 +469,42 @@ pub fn parse_asserted_requested_payments(
         let hash = tree_hash_notarized_payment(allocator, notarized_payment);
         let announcement_id = announcement_id(SETTLEMENT_PAYMENT_HASH.into(), hash);
 
-        let payment = AssertedNotarizedPayment {
-            asset: ClearSigningAsset::Xch,
-            notarized_payment: notarized_payment.clone(),
-        };
-
         if facts.is_puzzle_announcement_asserted(announcement_id)
             && seen_announcements.insert(announcement_id)
         {
-            payments.push(payment);
+            payments.push(AssertedNotarizedPayment {
+                asset: ClearSigningAsset::Xch,
+                notarized_payment: notarized_payment.clone(),
+            });
         }
     }
 
     for (&asset_id, notarized_payments) in &requested_payments.cats {
+        let Some(info) = asset_info.cat(asset_id) else {
+            continue;
+        };
+
+        let puzzle_hash = CatInfo::new(
+            asset_id,
+            info.hidden_puzzle_hash,
+            SETTLEMENT_PAYMENT_HASH.into(),
+        )
+        .puzzle_hash();
+
         for notarized_payment in notarized_payments {
-            let Some(info) = asset_info.cat(asset_id) else {
-                continue;
-            };
-
             let hash = tree_hash_notarized_payment(allocator, notarized_payment);
-            let puzzle_hash = CatInfo::new(
-                asset_id,
-                info.hidden_puzzle_hash,
-                SETTLEMENT_PAYMENT_HASH.into(),
-            )
-            .puzzle_hash();
             let announcement_id = announcement_id(puzzle_hash.into(), hash);
-
-            let payment = AssertedNotarizedPayment {
-                asset: ClearSigningAsset::Cat {
-                    asset_id,
-                    hidden_puzzle_hash: info.hidden_puzzle_hash,
-                },
-                notarized_payment: notarized_payment.clone(),
-            };
 
             if facts.is_puzzle_announcement_asserted(announcement_id)
                 && seen_announcements.insert(announcement_id)
             {
-                payments.push(payment);
+                payments.push(AssertedNotarizedPayment {
+                    asset: ClearSigningAsset::Cat {
+                        asset_id,
+                        hidden_puzzle_hash: info.hidden_puzzle_hash,
+                    },
+                    notarized_payment: notarized_payment.clone(),
+                });
             }
         }
     }
@@ -565,7 +597,8 @@ pub fn parse_asserted_requested_payments(
 
 #[cfg(test)]
 mod tests {
-    use chia_puzzle_types::Memos;
+    use std::time::{Duration, Instant};
+
     use rstest::rstest;
 
     use super::*;
@@ -669,5 +702,116 @@ mod tests {
 
         assert_eq!(split.external_payments.len(), 1);
         assert_eq!(split.external_payments[0].royalty_basis_points, None);
+    }
+
+    #[test]
+    fn test_shared_payment_key_is_equal_exactly_when_the_payment_is() {
+        let mut allocator = Allocator::new();
+        let memos = allocator.new_atom(&[1; 32]).unwrap();
+        let same_memos = allocator.new_atom(&[1; 32]).unwrap();
+
+        let cat = |hidden_puzzle_hash| ClearSigningAsset::Cat {
+            asset_id: Bytes32::new([1; 32]),
+            hidden_puzzle_hash,
+        };
+        let payment = |asset, nonce, puzzle_hash, amount, memos| AssertedNotarizedPayment {
+            asset,
+            notarized_payment: NotarizedPayment::new(
+                Bytes32::new([nonce; 32]),
+                vec![Payment::new(Bytes32::new([puzzle_hash; 32]), amount, memos)],
+            ),
+        };
+
+        let original = payment(cat(None), 2, 3, 4, Memos::Some(memos));
+        let variants = [
+            original.clone(),
+            payment(cat(Some(Bytes32::default())), 2, 3, 4, Memos::Some(memos)),
+            payment(ClearSigningAsset::Xch, 2, 3, 4, Memos::Some(memos)),
+            payment(cat(None), 5, 3, 4, Memos::Some(memos)),
+            payment(cat(None), 2, 5, 4, Memos::Some(memos)),
+            payment(cat(None), 2, 3, 5, Memos::Some(memos)),
+            payment(cat(None), 2, 3, 4, Memos::Some(same_memos)),
+            payment(cat(None), 2, 3, 4, Memos::None),
+            payment(cat(None), 2, 3, 4, Memos::Some(NodePtr::NIL)),
+            AssertedNotarizedPayment {
+                asset: cat(None),
+                notarized_payment: NotarizedPayment::new(Bytes32::new([2; 32]), Vec::new()),
+            },
+            AssertedNotarizedPayment {
+                asset: cat(None),
+                notarized_payment: NotarizedPayment::new(
+                    Bytes32::new([2; 32]),
+                    [original.notarized_payment.payments.as_slice(); 2].concat(),
+                ),
+            },
+        ];
+
+        // NFT metadata is compared by tree hash, so equal metadata at a different pointer is the same asset.
+        let nft = |metadata| ClearSigningAsset::Nft {
+            launcher_id: Bytes32::new([1; 32]),
+            metadata,
+            metadata_updater_puzzle_hash: Bytes32::default(),
+            royalty_puzzle_hash: Bytes32::default(),
+            royalty_basis_points: 0,
+        };
+        let nft_payment = payment(
+            nft(HashedPtr::from_ptr(&allocator, memos)),
+            2,
+            3,
+            4,
+            Memos::None,
+        );
+        let same_nft_payment = payment(
+            nft(HashedPtr::from_ptr(&allocator, same_memos)),
+            2,
+            3,
+            4,
+            Memos::None,
+        );
+        assert_ne!(memos, same_memos);
+        assert_eq!(nft_payment, same_nft_payment);
+        assert!(
+            HashSet::from([SharedPaymentKey::new(&nft_payment)])
+                .contains(&SharedPaymentKey::new(&same_nft_payment))
+        );
+
+        for variant in &variants {
+            assert_eq!(
+                SharedPaymentKey::new(variant) == SharedPaymentKey::new(&original),
+                *variant == original,
+                "{variant:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_shared_payments_are_looked_up_without_comparing_each() {
+        let nonce = Bytes32::new([1; 32]);
+        let count: u64 = 100_000;
+
+        let payment = |amount| AssertedNotarizedPayment {
+            asset: ClearSigningAsset::Xch,
+            notarized_payment: NotarizedPayment::new(
+                nonce,
+                vec![Payment::new(Bytes32::default(), amount, Memos::None)],
+            ),
+        };
+
+        let mut trade = TradeContext::default();
+        trade.bound_nonces.insert(nonce);
+
+        for amount in 0..count {
+            trade.add_shared_payment(&payment(amount));
+        }
+
+        // Comparing each payment against each shared payment would take 10^10 comparisons. The time is checked as
+        // it goes, so that a regression fails within the limit rather than after running them all.
+        let start = Instant::now();
+
+        for amount in 0..count {
+            assert!(!trade.is_bound(&payment(amount)));
+            assert!(trade.is_bound(&payment(count + amount)));
+            assert!(start.elapsed() < Duration::from_secs(10));
+        }
     }
 }

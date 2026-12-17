@@ -10,9 +10,10 @@ use clvm_utils::tree_hash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
-    AugmentedConditionLayer, ClawbackV2, DelegatedPuzzleFeederLayer, DriverError,
+    AugmentedConditionLayer, ClawbackV2, CostBudget, DelegatedPuzzleFeederLayer, DriverError,
     IndexWrapperLayer, Layer, P2ConditionsOrSingletonVersion, P2OneOfManyLayer, Puzzle,
-    RevealedP2Puzzle, Reveals, SingletonMemberLayer, Spend, parse_delegated_spend,
+    RevealedP2Puzzle, Reveals, SingletonMemberLayer, Spend,
+    clear_signing::delegated_spend::parse_delegated_spend_with_budget,
 };
 
 /// The custody of a coin's p2 puzzle, as parsed by [`parse_inner_spend`].
@@ -168,12 +169,29 @@ pub fn parse_inner_spend(
     puzzle: Puzzle,
     solution: NodePtr,
 ) -> Result<InnerSpend, DriverError> {
+    parse_inner_spend_with_budget(
+        reveals,
+        allocator,
+        puzzle,
+        solution,
+        &mut CostBudget::unmetered(),
+    )
+}
+
+/// Like [`parse_inner_spend`], but charges the budget for parsing the conditions first.
+pub(crate) fn parse_inner_spend_with_budget(
+    reveals: &Reveals,
+    allocator: &Allocator,
+    puzzle: Puzzle,
+    solution: NodePtr,
+    budget: &mut CostBudget,
+) -> Result<InnerSpend, DriverError> {
     let p2_puzzle_hash = puzzle.curried_puzzle_hash().into();
 
     if let Some(puzzle) = P2SingletonLayers::parse_puzzle(allocator, puzzle)? {
         let solution = P2SingletonLayers::parse_solution(allocator, solution)?;
         let delegated_spend = Spend::new(solution.delegated_puzzle, solution.delegated_solution);
-        let conditions = parse_delegated_spend(allocator, delegated_spend)?;
+        let conditions = parse_delegated_spend_with_budget(allocator, delegated_spend, budget)?;
 
         Ok(InnerSpend {
             clawback: None,
@@ -220,16 +238,23 @@ pub fn parse_inner_spend(
                             solution.solution,
                         )?;
 
-                    let inner_spend = parse_inner_spend(
+                    // This is checked before parsing the inner spend, rather than after, so that clawbacks nested
+                    // many times over can't recurse once per level and overflow the stack.
+                    if let Some(RevealedP2Puzzle::Clawback(_)) = reveals.p2_puzzle(
+                        augmented_condition_puzzle
+                            .inner_puzzle
+                            .curried_puzzle_hash(),
+                    ) {
+                        return Err(DriverError::NestedClawback);
+                    }
+
+                    let inner_spend = parse_inner_spend_with_budget(
                         reveals,
                         allocator,
                         augmented_condition_puzzle.inner_puzzle,
                         augmented_condition_solution.inner_solution,
+                        budget,
                     )?;
-
-                    if inner_spend.clawback.is_some() {
-                        return Err(DriverError::NestedClawback);
-                    }
 
                     result.custody = inner_spend.custody;
                 }
@@ -248,7 +273,8 @@ pub fn parse_inner_spend(
 
                 let delegated_spend =
                     Spend::new(solution.delegated_puzzle, solution.delegated_solution);
-                let conditions = parse_delegated_spend(allocator, delegated_spend)?;
+                let conditions =
+                    parse_delegated_spend_with_budget(allocator, delegated_spend, budget)?;
 
                 Ok(InnerSpend {
                     clawback: None,
@@ -265,13 +291,19 @@ pub fn parse_inner_spend(
             }
             #[cfg(feature = "chip-0052")]
             RevealedP2Puzzle::PartialOffer(info) => {
-                super::partial_offer::parse_partial_offer_spend(reveals, allocator, info, solution)
+                super::partial_offer::parse_partial_offer_spend(
+                    reveals, allocator, info, solution, budget,
+                )
             }
         }
     } else if <match_quote!(NodePtr)>::from_clvm(allocator, puzzle.ptr()).is_ok() {
         // A quoted puzzle whose conditions can't be clear signed is an error, rather than a puzzle that isn't
         // recognized, so that an asserted spend can't be left out of the transaction.
-        let conditions = parse_delegated_spend(allocator, Spend::new(puzzle.ptr(), solution))?;
+        let conditions = parse_delegated_spend_with_budget(
+            allocator,
+            Spend::new(puzzle.ptr(), solution),
+            budget,
+        )?;
 
         Ok(InnerSpend {
             clawback: None,

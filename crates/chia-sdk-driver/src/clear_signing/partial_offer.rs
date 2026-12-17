@@ -29,11 +29,11 @@ use chia_protocol::{Bytes32, Coin};
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
-    CustodyInfo, DriverError, InnerSpend, Layer, P2OneOfManyLayer, PartialOfferInfo, Puzzle,
-    RevealedP2Puzzle, Reveals, TransferType, VerifiedSpend, parse_inner_spend,
+    CostBudget, CustodyInfo, DriverError, InnerSpend, Layer, P2OneOfManyLayer, PartialOfferInfo,
+    Puzzle, RevealedP2Puzzle, Reveals, TransferType, VerifiedSpend,
 };
 
-use super::inner_spend::spent_leaf;
+use super::inner_spend::{parse_inner_spend_with_budget, spent_leaf};
 
 /// Parses the spend of a coin locked in a revealed partial offer.
 ///
@@ -47,6 +47,7 @@ pub(super) fn parse_partial_offer_spend(
     allocator: &Allocator,
     info: &PartialOfferInfo,
     solution: NodePtr,
+    budget: &mut CostBudget,
 ) -> Result<InnerSpend, DriverError> {
     let solution = P2OneOfManyLayer::parse_solution(allocator, solution)?;
     let leaf = spent_leaf(allocator, &info.merkle_tree(), &solution)?;
@@ -65,11 +66,12 @@ pub(super) fn parse_partial_offer_spend(
         return Err(DriverError::NestedPartialOffer);
     }
 
-    let inner_spend = parse_inner_spend(
+    let inner_spend = parse_inner_spend_with_budget(
         reveals,
         allocator,
         Puzzle::parse(allocator, solution.puzzle),
         solution.solution,
+        budget,
     )?;
 
     // The fill path can't receive the vault's message, so a maker custody that receives it keeps it. Whether that

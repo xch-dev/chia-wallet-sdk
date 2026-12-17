@@ -6,7 +6,7 @@ use clvmr::Allocator;
 use crate::PartialOfferInfo;
 use crate::{
     Bulletin, Cat, ClawbackInfo, ClawbackPath, CustodyInfo, DriverError, MetadataSingleton, Nft,
-    RevealedCoinSpend, Reveals, parse_inner_spend,
+    RevealedCoinSpend, Reveals, clear_signing::inner_spend::parse_inner_spend_with_budget,
 };
 
 /// A revealed coin spend, parsed into its asset and custody, before it's known whether the vault authorizes it.
@@ -93,7 +93,13 @@ pub fn parse_spend(
             solution,
         )?;
     } else if let Some((bulletin, parsed_inner_puzzle, parsed_inner_solution)) =
-        Bulletin::parse(allocator, spend.coin, spend.puzzle, spend.solution)?
+        Bulletin::parse_with_budget(
+            allocator,
+            spend.coin,
+            spend.puzzle,
+            spend.solution,
+            reveals.budget_mut(),
+        )?
     {
         asset = ParsedAsset::Bulletin(bulletin);
         inner_puzzle = parsed_inner_puzzle;
@@ -101,10 +107,20 @@ pub fn parse_spend(
     }
 
     if inner_puzzle.curried_puzzle_hash() == SETTLEMENT_PAYMENT_HASH.into() {
-        reveals.reveal_settlement_payment(allocator, spend.puzzle, inner_solution)?;
+        reveals.record_settlement_payment(allocator, spend.puzzle, inner_solution)?;
     }
 
-    let inner_spend = parse_inner_spend(reveals, allocator, inner_puzzle, inner_solution)?;
+    // The budget is taken out of the reveals while the inner spend is parsed, since it borrows them.
+    let mut budget = reveals.take_budget();
+    let inner_spend = parse_inner_spend_with_budget(
+        reveals,
+        allocator,
+        inner_puzzle,
+        inner_solution,
+        &mut budget,
+    );
+    reveals.restore_budget(budget);
+    let inner_spend = inner_spend?;
 
     #[cfg(feature = "chip-0052")]
     let partial_offer = super::partial_offer::parsed_partial_offer(

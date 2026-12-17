@@ -1,11 +1,13 @@
 use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::Memos;
-use chia_sdk_types::{Condition, Conditions, conditions::Remark, run_puzzle};
+use chia_sdk_types::{Condition, Conditions, conditions::Remark};
 use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
-use crate::{BulletinLayer, DriverError, HashedPtr, Layer, Puzzle, Spend, SpendContext};
+use crate::{
+    BulletinLayer, CostBudget, DriverError, HashedPtr, Layer, Puzzle, Spend, SpendContext,
+};
 
 /// A message posted by a [`Bulletin`], encoded as the list `(topic content)` in a `REMARK` condition.
 #[derive(Debug, Clone, PartialEq, Eq, ToClvm, FromClvm)]
@@ -138,6 +140,23 @@ impl Bulletin {
         puzzle: Puzzle,
         solution: NodePtr,
     ) -> Result<Option<(Self, Puzzle, NodePtr)>, DriverError> {
+        Self::parse_with_budget(
+            allocator,
+            coin,
+            puzzle,
+            solution,
+            &mut CostBudget::unmetered(),
+        )
+    }
+
+    /// Parses a [`Bulletin`] like [`parse`](Self::parse), drawing the cost of running the inner spend from the budget.
+    pub(crate) fn parse_with_budget(
+        allocator: &mut Allocator,
+        coin: Coin,
+        puzzle: Puzzle,
+        solution: NodePtr,
+        budget: &mut CostBudget,
+    ) -> Result<Option<(Self, Puzzle, NodePtr)>, DriverError> {
         let Some(bulletin_layer) = BulletinLayer::<HashedPtr>::parse_puzzle(allocator, puzzle)?
         else {
             return Ok(None);
@@ -145,11 +164,12 @@ impl Bulletin {
 
         let bulletin_solution = BulletinLayer::<NodePtr>::parse_solution(allocator, solution)?;
 
-        let output = run_puzzle(
+        let output = budget.run(
             allocator,
             bulletin_layer.inner_puzzle.ptr(),
             bulletin_solution,
         )?;
+        budget.charge_conditions(allocator, output)?;
         let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
 
         let mut messages = Vec::new();

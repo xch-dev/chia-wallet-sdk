@@ -924,6 +924,7 @@ module.exports.ClawbackInfo = nativeBinding.ClawbackInfo
 module.exports.ClawbackV2 = nativeBinding.ClawbackV2
 module.exports.ClearSigningAsset = nativeBinding.ClearSigningAsset
 module.exports.ClearSigningCat = nativeBinding.ClearSigningCat
+module.exports.ClearSigningLimits = nativeBinding.ClearSigningLimits
 module.exports.ClearSigningNft = nativeBinding.ClearSigningNft
 module.exports.ClearSigningOptions = nativeBinding.ClearSigningOptions
 module.exports.Clvm = nativeBinding.Clvm

@@ -8,13 +8,14 @@ use chia_sdk_types::{
     Condition, Conditions,
     conditions::{CreateCoin, RunCatTail},
     puzzles::RevocationSolution,
-    run_puzzle,
 };
 use clvm_traits::FromClvm;
 use clvm_utils::ToTreeHash;
 use clvmr::{Allocator, NodePtr};
 
-use crate::{CatLayer, DriverError, Layer, Puzzle, RevocationLayer, Spend, SpendContext};
+use crate::{
+    CatLayer, CostBudget, DriverError, Layer, Puzzle, RevocationLayer, Spend, SpendContext,
+};
 
 mod cat_info;
 mod cat_spend;
@@ -510,6 +511,24 @@ impl Cat {
         parent_puzzle: Puzzle,
         parent_solution: NodePtr,
     ) -> Result<Option<Vec<Self>>, DriverError> {
+        Self::parse_children_with_budget(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            &mut CostBudget::unmetered(),
+        )
+    }
+
+    /// Parses the children of a CAT spend like [`parse_children`](Self::parse_children), drawing the cost of running
+    /// the inner spend from the budget.
+    pub(crate) fn parse_children_with_budget(
+        allocator: &mut Allocator,
+        parent_coin: Coin,
+        parent_puzzle: Puzzle,
+        parent_solution: NodePtr,
+        budget: &mut CostBudget,
+    ) -> Result<Option<Vec<Self>>, DriverError> {
         let Some(parent_layer) = CatLayer::<Puzzle>::parse_puzzle(allocator, parent_puzzle)? else {
             return Ok(None);
         };
@@ -542,7 +561,8 @@ impl Cat {
             CatInfo::new(parent_layer.asset_id, hidden_puzzle_hash, p2_puzzle_hash),
         );
 
-        let output = run_puzzle(allocator, inner_spend.puzzle, inner_spend.solution)?;
+        let output = budget.run(allocator, inner_spend.puzzle, inner_spend.solution)?;
+        budget.charge_conditions(allocator, output)?;
         let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
 
         let outputs = conditions

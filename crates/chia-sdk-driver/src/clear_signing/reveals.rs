@@ -6,7 +6,7 @@ use std::{
 use chia_protocol::{Bytes32, Coin, CoinSpend};
 use chia_puzzle_types::singleton::SingletonArgs;
 use chia_sdk_types::announcement_id;
-use clvm_traits::{FromClvm, ToClvm};
+use clvm_traits::{FromClvm, ToClvm, match_quote};
 use clvm_utils::{ToTreeHash, TreeHash, tree_hash};
 use clvmr::{Allocator, NodePtr};
 use indexmap::{IndexMap, IndexSet};
@@ -14,9 +14,9 @@ use indexmap::{IndexMap, IndexSet};
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
-    AssetInfo, BagAsset, ClawbackV2, DriverError, P2ConditionsOrSingleton,
-    P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, SecureTheBag, SettlementReveal,
-    Spend, VAULT_AMOUNT, VaultVersion,
+    AssetInfo, BagAsset, ClawbackV2, ClearSigningLimits, CostBudget, DriverError,
+    P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, Puzzle, RequestedPayments, STEP_COST,
+    SecureTheBag, SettlementReveal, Spend, VAULT_AMOUNT, VaultVersion,
 };
 
 /// The current custody hash and coin of the vault being signed for, which are revealed with
@@ -121,6 +121,11 @@ pub struct RevealedControlledVault {
 /// returned [`SigningVault`](crate::SigningVault).
 ///
 /// By default, vault nonce 0 is revealed, so the vault's first p2 puzzle hash is known.
+///
+/// The [`ClearSigningLimits`] bound how much can be revealed, and how much work parsing can do. They're the defaults
+/// unless the reveals are created with [`with_limits`](Self::with_limits) or
+/// [`from_coin_spends_with_limits`](Self::from_coin_spends_with_limits). The cost budget is kept here, so that every
+/// puzzle run while parsing draws from the same one.
 #[derive(Debug, Clone)]
 pub struct Reveals {
     coin_spends: IndexMap<Bytes32, RevealedCoinSpend>,
@@ -132,11 +137,23 @@ pub struct Reveals {
     nft_owners: HashMap<Bytes32, IndexSet<Option<Bytes32>>>,
     vault_nonces: BTreeSet<usize>,
     controlled_vaults: IndexMap<Bytes32, RevealedControlledVault>,
+    controlled_vault_puzzle_hashes: HashMap<Bytes32, IndexSet<Bytes32>>,
     signing_vault: Option<RevealedSigningVault>,
+    limits: ClearSigningLimits,
+    reveal_count: usize,
+    reveal_bytes: usize,
+    budget: CostBudget,
 }
 
 impl Default for Reveals {
     fn default() -> Self {
+        Self::with_limits(ClearSigningLimits::default())
+    }
+}
+
+impl Reveals {
+    /// Creates empty reveals with the given limits. Vault nonce 0 is revealed, like with [`Reveals::default`].
+    pub fn with_limits(limits: ClearSigningLimits) -> Self {
         let mut vault_nonces = BTreeSet::new();
 
         vault_nonces.insert(0);
@@ -151,19 +168,32 @@ impl Default for Reveals {
             nft_owners: HashMap::new(),
             vault_nonces,
             controlled_vaults: IndexMap::new(),
+            controlled_vault_puzzle_hashes: HashMap::new(),
             signing_vault: None,
+            limits,
+            reveal_count: 0,
+            reveal_bytes: 0,
+            budget: CostBudget::new(limits.max_cost),
         }
     }
-}
 
-impl Reveals {
     /// Reveals every coin spend with [`Reveals::reveal_coin_spend`], for example the coin spends of a spend
     /// bundle.
     pub fn from_coin_spends(
         allocator: &mut Allocator,
         coin_spends: &[CoinSpend],
     ) -> Result<Self, DriverError> {
-        let mut reveals = Self::default();
+        Self::from_coin_spends_with_limits(allocator, coin_spends, ClearSigningLimits::default())
+    }
+
+    /// Reveals every coin spend like [`from_coin_spends`](Self::from_coin_spends), with the given limits rather than
+    /// the defaults.
+    pub fn from_coin_spends_with_limits(
+        allocator: &mut Allocator,
+        coin_spends: &[CoinSpend],
+        limits: ClearSigningLimits,
+    ) -> Result<Self, DriverError> {
+        let mut reveals = Self::with_limits(limits);
 
         for coin_spend in coin_spends {
             reveals.reveal_coin_spend(allocator, coin_spend)?;
@@ -188,11 +218,28 @@ impl Reveals {
     /// asserted. Note that requested payments are ignored if they aren't asserted. These must be settlement
     /// payments of XCH, a CAT, an NFT, an option contract, or a metadata singleton, or [`DriverError::UnsupportedRequestedAsset`] is
     /// returned.
+    ///
+    /// Returns [`DriverError::TooManyReveals`] or [`DriverError::RevealsTooLarge`] if revealing the coin spend would
+    /// go over the [`ClearSigningLimits`], before it's deserialized.
     pub fn reveal_coin_spend(
         &mut self,
         allocator: &mut Allocator,
         coin_spend: &CoinSpend,
     ) -> Result<(), DriverError> {
+        let size = coin_spend
+            .puzzle_reveal
+            .len()
+            .saturating_add(coin_spend.solution.len());
+
+        let reveal_bytes = self.reveal_bytes.saturating_add(size);
+
+        if reveal_bytes > self.limits.max_reveal_bytes {
+            return Err(DriverError::RevealsTooLarge);
+        }
+
+        self.count_reveal()?;
+        self.reveal_bytes = reveal_bytes;
+
         let puzzle = coin_spend.puzzle_reveal.to_clvm(allocator)?;
         let puzzle = Puzzle::parse(allocator, puzzle);
         let solution = coin_spend.solution.to_clvm(allocator)?;
@@ -204,7 +251,7 @@ impl Reveals {
         }
 
         if coin_spend.coin.parent_coin_info == Bytes32::default() {
-            self.reveal_settlement_payment(allocator, puzzle, solution)?;
+            self.record_settlement_payment(allocator, puzzle, solution)?;
         } else {
             self.coin_spends.insert(
                 coin_spend.coin.coin_id(),
@@ -225,7 +272,24 @@ impl Reveals {
     ///
     /// The current owner of a requested NFT is recorded too, since the settlement coin's puzzle hash (and therefore
     /// the announcement of its payments) commits to it.
+    ///
+    /// This counts as a reveal towards [`ClearSigningLimits::max_reveals`], and walking the solution is charged to the
+    /// cost budget, since it may stand for a much larger tree.
     pub fn reveal_settlement_payment(
+        &mut self,
+        allocator: &mut Allocator,
+        outer_puzzle: Puzzle,
+        inner_settlement_solution: NodePtr,
+    ) -> Result<(), DriverError> {
+        self.count_reveal()?;
+        self.budget
+            .charge_tree(allocator, inner_settlement_solution)?;
+        self.record_settlement_payment(allocator, outer_puzzle, inner_settlement_solution)
+    }
+
+    /// Records the payments of a settlement spend, whose solution comes from a coin spend that was deserialized from
+    /// bytes, so it doesn't need to be counted or charged again.
+    pub(crate) fn record_settlement_payment(
         &mut self,
         allocator: &mut Allocator,
         outer_puzzle: Puzzle,
@@ -402,6 +466,9 @@ impl Reveals {
     /// than the coin id, so the spend can be fast-forwarded onto a newer coin of the vault. The custody hash is still
     /// the vault's in that case, since the coin must have the same puzzle hash. The coin's amount must be
     /// [`VAULT_AMOUNT`], like every vault's.
+    ///
+    /// This counts as a reveal towards [`ClearSigningLimits::max_reveals`], and walking its delegated puzzle is charged
+    /// to the cost budget when the transaction is parsed.
     pub fn reveal_controlled_vault(
         &mut self,
         controlled_vault: RevealedControlledVault,
@@ -420,8 +487,100 @@ impl Reveals {
             return Err(DriverError::InvalidVaultAmount);
         }
 
-        self.controlled_vaults
-            .insert(controlled_vault.coin.coin_id(), controlled_vault);
+        self.count_reveal()?;
+
+        let coin_id = controlled_vault.coin.coin_id();
+
+        self.controlled_vault_puzzle_hashes
+            .entry(controlled_vault.coin.puzzle_hash)
+            .or_default()
+            .insert(coin_id);
+        self.controlled_vaults.insert(coin_id, controlled_vault);
+
+        Ok(())
+    }
+
+    /// The limits on what can be revealed, and on how much work parsing can do.
+    pub fn limits(&self) -> ClearSigningLimits {
+        self.limits
+    }
+
+    /// The cost budget that every puzzle run while parsing draws from.
+    pub(crate) fn budget_mut(&mut self) -> &mut CostBudget {
+        &mut self.budget
+    }
+
+    /// Charges the budget for walking the delegated puzzle of the vault being signed for, and of every revealed
+    /// controlled vault. They don't come from bytes, so they can share nodes and stand for much larger trees. Their
+    /// solutions are never hashed or parsed, so they aren't walked.
+    pub(crate) fn charge_delegated_puzzles(
+        &mut self,
+        allocator: &Allocator,
+        delegated_puzzle: NodePtr,
+    ) -> Result<(), DriverError> {
+        let delegated_puzzles = std::iter::once(delegated_puzzle).chain(
+            self.controlled_vaults
+                .values()
+                .map(|controlled_vault| controlled_vault.delegated_spend.puzzle),
+        );
+
+        for delegated_puzzle in delegated_puzzles {
+            self.budget.charge_tree(allocator, delegated_puzzle)?;
+
+            // The conditions of a delegated puzzle are parsed as well, once the tree is known not to be too large.
+            if let Ok((_, conditions)) =
+                <match_quote!(NodePtr)>::from_clvm(allocator, delegated_puzzle)
+            {
+                self.budget.charge_conditions(allocator, conditions)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Takes the budget out of the reveals, so that it can be charged while they're borrowed. It must be put back with
+    /// [`Reveals::restore_budget`]; until then, the reveals have no budget left.
+    pub(crate) fn take_budget(&mut self) -> CostBudget {
+        std::mem::replace(&mut self.budget, CostBudget::new(0))
+    }
+
+    /// Puts back the budget taken with [`Reveals::take_budget`].
+    pub(crate) fn restore_budget(&mut self, budget: CostBudget) {
+        self.budget = budget;
+    }
+
+    /// Charges the budget for matching the requested payments with
+    /// [`parse_asserted_requested_payments`](crate::parse_asserted_requested_payments), which hashes each revealed
+    /// notarized payment and computes an announcement id for it, or for an NFT's, one for each owner that a settlement
+    /// spend of the NFT was revealed with. Small notarized payments are cheap to reveal, so this isn't bounded by the
+    /// size of the reveals alone.
+    pub(crate) fn charge_requested_payments(&mut self) -> Result<(), DriverError> {
+        let requested_payments = &self.requested_payments;
+        let mut steps = requested_payments.xch.len() as u64;
+
+        for payments in requested_payments
+            .cats
+            .values()
+            .chain(requested_payments.options.values())
+        {
+            steps = steps.saturating_add(payments.len() as u64);
+        }
+
+        for (launcher_id, payments) in &requested_payments.nfts {
+            let owners = self.nft_owners.get(launcher_id).map_or(0, IndexSet::len);
+            steps = steps.saturating_add((owners as u64 + 1).saturating_mul(payments.len() as u64));
+        }
+
+        self.budget.charge(STEP_COST.saturating_mul(steps))
+    }
+
+    /// Counts a reveal, or returns [`DriverError::TooManyReveals`] if there are already as many as the limit allows.
+    fn count_reveal(&mut self) -> Result<(), DriverError> {
+        if self.reveal_count >= self.limits.max_reveals {
+            return Err(DriverError::TooManyReveals);
+        }
+
+        self.reveal_count += 1;
 
         Ok(())
     }
@@ -466,6 +625,15 @@ impl Reveals {
         self.bags.get(&(root_hash, asset)).map(AsRef::as_ref)
     }
 
+    /// Like [`Reveals::bag`], but shares the bag, so that the reveals can be borrowed mutably while it's in use.
+    pub(crate) fn shared_bag(
+        &self,
+        root_hash: Bytes32,
+        asset: BagAsset,
+    ) -> Option<Arc<SecureTheBag>> {
+        self.bags.get(&(root_hash, asset)).cloned()
+    }
+
     /// The custody hash and coin revealed for the vault being signed for, if any. These haven't been checked yet.
     pub fn signing_vault(&self) -> Option<RevealedSigningVault> {
         self.signing_vault
@@ -487,17 +655,16 @@ impl Reveals {
         &self,
         puzzle_hash: Bytes32,
     ) -> Result<Option<&RevealedControlledVault>, DriverError> {
-        let mut matches = self
-            .controlled_vaults
-            .values()
-            .filter(|controlled_vault| controlled_vault.coin.puzzle_hash == puzzle_hash);
+        let Some(coin_ids) = self.controlled_vault_puzzle_hashes.get(&puzzle_hash) else {
+            return Ok(None);
+        };
 
-        let controlled_vault = matches.next();
-
-        if matches.next().is_some() {
+        if coin_ids.len() > 1 {
             return Err(DriverError::DuplicateControlledVault);
         }
 
-        Ok(controlled_vault)
+        Ok(coin_ids
+            .first()
+            .and_then(|coin_id| self.controlled_vaults.get(coin_id)))
     }
 }
