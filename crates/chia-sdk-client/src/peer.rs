@@ -473,22 +473,37 @@ impl Peer {
             data: body.to_bytes()?.into(),
         };
 
-        // Waiting for the rate limit comes last, so that requests which had to wait for an id aren't
-        // all sent at once. The id is only assigned afterwards, since it would stay reserved if the
-        // request was dropped while waiting, even though there's nothing to reply to.
+        // Waiting for the rate limit comes after this, so that requests which had to wait for an id
+        // aren't all sent at once.
         let permit = self.0.requests.reserve().await;
         self.wait_for_rate_limit(&message).await;
+        let mut sink = self.0.sink.lock().await;
 
+        // The id is assigned right before sending, since it stays reserved until there's a reply, and
+        // there won't be one if the request is dropped before it's sent.
         let (sender, receiver) = oneshot::channel();
-        message.id = Some(self.0.requests.insert(permit, sender).await);
-        self.send_unlimited(&message).await?;
+        let id = self.0.requests.insert(permit, sender).await;
+        message.id = Some(id);
+        let result = sink.send(message.to_bytes()?.into()).await;
+        drop(sink);
+
+        if let Err(error) = result {
+            self.0.requests.remove(id).await;
+            return Err(error.into());
+        }
 
         Ok(receiver.await?)
     }
 
     async fn send_raw(&self, message: Message) -> Result<(), ClientError> {
         self.wait_for_rate_limit(&message).await;
-        self.send_unlimited(&message).await
+        self.0
+            .sink
+            .lock()
+            .await
+            .send(message.to_bytes()?.into())
+            .await?;
+        Ok(())
     }
 
     /// Waits until the message is within the rate limits, and counts it towards them.
@@ -502,17 +517,6 @@ impl Peer {
         {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-    }
-
-    /// Sends a message that has already been counted towards the rate limits.
-    async fn send_unlimited(&self, message: &Message) -> Result<(), ClientError> {
-        self.0
-            .sink
-            .lock()
-            .await
-            .send(message.to_bytes()?.into())
-            .await?;
-        Ok(())
     }
 
     /// Closes the websocket connection.
@@ -698,6 +702,12 @@ mod tests {
         Ok(())
     }
 
+    /// Makes a request that can't be sent yet, and stops waiting for it.
+    async fn drop_unsent(peer: &Peer) {
+        let request = peer.request_raw(RequestChildren::new(coin_id(1)));
+        assert!(timeout(Duration::from_millis(50), request).await.is_err());
+    }
+
     #[tokio::test]
     async fn test_request_dropped_before_sending_does_not_reserve_id() -> anyhow::Result<()> {
         // Nothing can be sent with these limits.
@@ -706,9 +716,25 @@ mod tests {
             ..PeerOptions::default()
         };
         let (peer, _receiver, _node) = connect(options).await?;
+        drop_unsent(&peer).await;
+        assert_eq!(peer.0.requests.len().await, 0);
 
-        let request = peer.request_raw(RequestChildren::new(coin_id(1)));
-        assert!(timeout(Duration::from_millis(50), request).await.is_err());
+        // Another message is still being sent.
+        let (peer, _receiver, _node) = connect(PeerOptions::default()).await?;
+        let sink = peer.0.sink.lock().await;
+        drop_unsent(&peer).await;
+        drop(sink);
+        assert_eq!(peer.0.requests.len().await, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_request_that_fails_to_send_does_not_reserve_id() -> anyhow::Result<()> {
+        let (peer, _receiver, _node) = connect(PeerOptions::default()).await?;
+        peer.close().await?;
+
+        let result = peer.request_raw(RequestChildren::new(coin_id(1))).await;
+        assert!(matches!(result, Err(ClientError::WebSocket(..))));
         assert_eq!(peer.0.requests.len().await, 0);
         Ok(())
     }
@@ -721,20 +747,22 @@ mod tests {
             rate_limit_factor: 1.0 / frequency,
             ..PeerOptions::default()
         };
-        let (peer, _receiver, mut node) = connect(options).await?;
+        let (peer, _receiver, _node) = connect(options).await?;
 
         let mut permits = Vec::new();
         for _ in 0..MAX_REQUESTS {
             permits.push(peer.0.requests.reserve().await);
         }
-        let waiting = peer.request_raw(RequestChildren::new(coin_id(1)));
-        assert!(timeout(Duration::from_millis(50), waiting).await.is_err());
-        drop(permits);
+        drop_unsent(&peer).await;
 
-        let next = request(&peer, coin_id(2));
-        let id = timeout(Duration::from_secs(10), node.receive(coin_id(2))).await??;
-        node.reply(id, coin_id(2)).await?;
-        assert_reply(next, coin_id(2)).await
+        let message = Message {
+            msg_type: ProtocolMessageTypes::RequestChildren,
+            id: None,
+            data: coin_id(1).to_vec().into(),
+        };
+        let mut rate_limiter = peer.0.outbound_rate_limiter.lock().await;
+        assert!(rate_limiter.handle_message(&message));
+        Ok(())
     }
 
     #[tokio::test]

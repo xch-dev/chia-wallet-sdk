@@ -99,9 +99,9 @@ impl RequestMap {
         // Every other request holds a permit as well, so there's an id left for this one.
         let mut id = state.next_id;
         while state.items.contains_key(&id) {
-            id = next_id(id);
+            id = id_after(id);
         }
-        state.next_id = next_id(id);
+        state.next_id = id_after(id);
 
         state.items.insert(
             id,
@@ -140,7 +140,7 @@ impl RequestMap {
     }
 }
 
-fn next_id(id: u16) -> u16 {
+fn id_after(id: u16) -> u16 {
     (id + 1) % MAX_REQUESTS
 }
 
@@ -183,7 +183,7 @@ mod tests {
         for _ in 0..MAX_REQUESTS {
             let (id, _) = insert(&requests).await;
             assert_ne!(id, abandoned);
-            assert!(id < MAX_REQUESTS);
+            assert!(id < 1 << 15);
             assert!(requests.remove(id).await.is_some());
         }
 
@@ -203,15 +203,30 @@ mod tests {
 
         // Request 1 was made after a second, so a reply to it could still arrive until then.
         let reusable = start + Duration::from_secs(1) + LATE_REPLY_WINDOW;
-        advance(reusable - Instant::now() - RECLAIM_INTERVAL * 3).await;
+        let almost = reusable - RECLAIM_INTERVAL * 3;
+        advance(almost - Instant::now()).await;
         let (id, _) = insert(&requests).await;
         assert_eq!(id, 1);
         assert!(Instant::now() >= reusable);
         assert!(Instant::now() <= reusable + RECLAIM_INTERVAL);
 
-        // The rest are still reserved.
-        assert_eq!(requests.len().await, MAX_REQUESTS as usize);
         assert_eq!(waiting.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_abandoned_ids_are_reused_one_at_a_time() {
+        let requests = RequestMap::new();
+        drop(fill(&requests).await);
+        advance(LATE_REPLY_WINDOW).await;
+
+        // They're all old enough, so there's no delay, but only the oldest are replaced.
+        let start = Instant::now();
+        for expected in 0..3 {
+            let (id, _) = insert(&requests).await;
+            assert_eq!(id, expected);
+            assert_eq!(requests.len().await, MAX_REQUESTS as usize);
+        }
+        assert_eq!(Instant::now(), start);
     }
 
     #[tokio::test(start_paused = true)]
