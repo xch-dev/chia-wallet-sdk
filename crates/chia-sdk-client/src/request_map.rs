@@ -1,11 +1,21 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use chia_protocol::Message;
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::{
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore, oneshot},
+    time::{Instant, timeout},
+};
+
+/// How old an abandoned request has to be before its id can be reused without a reply.
+const LATE_REPLY_WINDOW: Duration = Duration::from_mins(10);
+
+/// How often to look for an abandoned request to replace while every id is taken.
+const RECLAIM_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub(crate) struct Request {
     sender: oneshot::Sender<Message>,
+    created_at: Instant,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -13,49 +23,198 @@ impl Request {
     pub(crate) fn send(self, message: Message) {
         self.sender.send(message).ok();
     }
+
+    fn is_reclaimable(&self) -> bool {
+        self.sender.is_closed() && self.created_at.elapsed() >= LATE_REPLY_WINDOW
+    }
 }
 
+/// The requests that haven't been replied to yet, by id.
+///
+/// A request that nobody is waiting for anymore is abandoned, but the peer can still reply to it.
+/// Its id stays reserved until then, so that the reply isn't mistaken for the reply to another
+/// request, or for one that was never requested.
+///
+/// If the peer never replies, the id is only reused once there are no others left and the request
+/// is older than [`LATE_REPLY_WINDOW`]. This limits how many abandoned requests there can be.
 #[derive(Debug)]
 pub(crate) struct RequestMap {
-    items: Mutex<HashMap<u16, Request>>,
+    state: Mutex<State>,
+    /// Held while getting a permit, so that only one request at a time looks for an id to reclaim.
+    turn: Mutex<()>,
     semaphore: Arc<Semaphore>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    items: HashMap<u16, Request>,
+    /// Ids are assigned in order, so that each one goes unused for as long as possible.
+    next_id: u16,
 }
 
 impl RequestMap {
     pub(crate) fn new() -> Self {
         Self {
-            items: Mutex::new(HashMap::new()),
+            state: Mutex::new(State::default()),
+            turn: Mutex::new(()),
             semaphore: Arc::new(Semaphore::new(u16::MAX as usize)),
         }
     }
 
+    /// Reserves an id for a request. If every id is taken, this waits until a request is replied
+    /// to, or an abandoned one can be replaced.
     pub(crate) async fn insert(&self, sender: oneshot::Sender<Message>) -> u16 {
-        let permit = self
-            .semaphore
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("semaphore closed");
+        let permit = self.acquire().await;
+        let mut state = self.state.lock().await;
 
-        let mut items = self.items.lock().await;
+        // Every item holds a permit, and there are fewer permits than ids, so one is always free.
+        let mut id = state.next_id;
+        while state.items.contains_key(&id) {
+            id = id.wrapping_add(1);
+        }
+        state.next_id = id.wrapping_add(1);
 
-        items.retain(|_, v| !v.sender.is_closed());
-
-        let index = (0..=u16::MAX)
-            .find(|i| !items.contains_key(i))
-            .expect("exceeded expected number of requests");
-
-        items.insert(
-            index,
+        state.items.insert(
+            id,
             Request {
                 sender,
+                created_at: Instant::now(),
                 _permit: permit,
             },
         );
-        index
+        id
+    }
+
+    async fn acquire(&self) -> OwnedSemaphorePermit {
+        let _turn = self.turn.lock().await;
+
+        loop {
+            if let Ok(permit) = self.semaphore.clone().try_acquire_owned() {
+                return permit;
+            }
+
+            if self.reclaim_oldest().await {
+                continue;
+            }
+
+            let permit = self.semaphore.clone().acquire_owned();
+            if let Ok(permit) = timeout(RECLAIM_INTERVAL, permit).await {
+                return permit.expect("semaphore closed");
+            }
+        }
     }
 
     pub(crate) async fn remove(&self, id: u16) -> Option<Request> {
-        self.items.lock().await.remove(&id)
+        self.state.lock().await.items.remove(&id)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn len(&self) -> usize {
+        self.state.lock().await.items.len()
+    }
+
+    /// Frees the id of the oldest abandoned request, if it's old enough. The others stay reserved,
+    /// since their replies could still arrive. Returns whether an id was freed.
+    async fn reclaim_oldest(&self) -> bool {
+        let mut state = self.state.lock().await;
+
+        let oldest = state
+            .items
+            .iter()
+            .filter(|(_, request)| request.is_reclaimable())
+            .min_by_key(|(_, request)| request.created_at)
+            .map(|(id, _)| *id);
+
+        oldest.is_some_and(|id| state.items.remove(&id).is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::{sync::oneshot::error::TryRecvError, time::advance};
+
+    use super::*;
+
+    const IDS: usize = u16::MAX as usize;
+
+    /// Makes as many requests as there can be at once, which leaves only the last id unassigned.
+    /// The first few are each older than the next.
+    async fn fill(requests: &RequestMap) -> Vec<oneshot::Receiver<Message>> {
+        let mut receivers = Vec::with_capacity(IDS);
+        for expected in 0..u16::MAX {
+            let (sender, receiver) = oneshot::channel();
+            assert_eq!(requests.insert(sender).await, expected);
+            receivers.push(receiver);
+            if expected < 5 {
+                advance(Duration::from_secs(1)).await;
+            }
+        }
+        receivers
+    }
+
+    /// Makes a request that's expected to get an id without waiting for long.
+    async fn insert(requests: &RequestMap) -> Option<u16> {
+        let (sender, _) = oneshot::channel();
+        timeout(RECLAIM_INTERVAL * 3, requests.insert(sender))
+            .await
+            .ok()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_abandoned_id_is_reserved_until_reply() {
+        let requests = RequestMap::new();
+        let (sender, receiver) = oneshot::channel();
+        let abandoned = requests.insert(sender).await;
+        drop(receiver);
+
+        // Its age doesn't matter while other ids are free, even after going through all of them.
+        advance(LATE_REPLY_WINDOW * 2).await;
+        for _ in 0..=IDS {
+            let id = requests.insert(oneshot::channel().0).await;
+            assert_ne!(id, abandoned);
+            assert!(requests.remove(id).await.is_some());
+        }
+
+        assert!(requests.remove(abandoned).await.is_some());
+        assert!(requests.remove(abandoned).await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_oldest_abandoned_ids_are_reused_when_none_are_left() {
+        let requests = RequestMap::new();
+        let mut receivers = fill(&requests).await;
+
+        // The first request is the oldest, but it's still waiting for a reply.
+        let mut waiting = receivers.remove(0);
+        drop(receivers);
+
+        // The replies could still arrive.
+        assert_eq!(insert(&requests).await, None);
+        assert_eq!(requests.len().await, IDS);
+
+        // Requests 1 and 2 are replaced, and the ids continue after the last one that was assigned.
+        advance(LATE_REPLY_WINDOW).await;
+        assert_eq!(insert(&requests).await, Some(u16::MAX));
+        assert_eq!(insert(&requests).await, Some(1));
+
+        // The rest are still reserved.
+        assert_eq!(requests.len().await, IDS);
+        assert!(requests.remove(2).await.is_none());
+        assert!(requests.remove(3).await.is_some());
+        assert_eq!(waiting.try_recv(), Err(TryRecvError::Empty));
+        assert!(requests.remove(0).await.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_ids_are_not_reused_while_waiting_for_replies() {
+        let requests = RequestMap::new();
+        let _receivers = fill(&requests).await;
+
+        advance(LATE_REPLY_WINDOW * 2).await;
+        assert_eq!(insert(&requests).await, None);
+
+        // A reply makes room for another request.
+        assert!(requests.remove(7).await.is_some());
+        assert_eq!(insert(&requests).await, Some(u16::MAX));
     }
 }
