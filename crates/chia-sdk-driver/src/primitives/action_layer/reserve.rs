@@ -3,15 +3,14 @@ use chia_puzzle_types::{LineageProof, cat::CatArgs, singleton::SingletonSolution
 use chia_sdk_types::{
     conditions::CreateCoin,
     puzzles::{P2DelegatedBySingletonLayerArgs, P2DelegatedBySingletonLayerSolution},
-    run_puzzle,
 };
 use clvm_traits::{FromClvm, ToClvm, clvm_quote, clvm_tuple, match_tuple};
 use clvm_utils::TreeHash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
-    ActionLayer, Cat, CatInfo, CatSpend, DriverError, Layer, P2DelegatedBySingletonLayer, Spend,
-    SpendContext,
+    ActionLayer, Cat, CatInfo, CatSpend, CostBudget, DriverError, Layer,
+    P2DelegatedBySingletonLayer, Spend, SpendContext,
 };
 
 /// A CAT that holds funds on behalf of a controller singleton.
@@ -193,10 +192,11 @@ impl Reserve {
 
         let mut state = (NodePtr::NIL, controller_initial_state);
         let mut reserve_conditions = Vec::new();
+        let mut budget = CostBudget::for_runs(1);
         for raw_action in inner_solution.action_spends {
             let actual_solution = ctx.alloc(&clvm_tuple!(state, raw_action.solution))?;
 
-            let output = run_puzzle(ctx, raw_action.puzzle, actual_solution)?;
+            let output = budget.run(ctx, raw_action.puzzle, actual_solution)?;
 
             let (new_state, conditions) =
                 ctx.extract::<match_tuple!((NodePtr, S), Vec<(i64, NodePtr)>)>(output)?;

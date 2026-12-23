@@ -1,17 +1,17 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chia_protocol::{Bytes32, Coin, CoinSpend, SpendBundle};
 use chia_puzzle_types::offer::SettlementPaymentsSolution;
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
-use chia_sdk_types::{Condition, conditions::TradePrice, puzzles::SettlementPayment, run_puzzle};
-use clvm_traits::{FromClvm, ToClvm};
+use chia_sdk_types::{conditions::TradePrice, puzzles::SettlementPayment};
+use clvm_traits::ToClvm;
 use clvm_utils::ToTreeHash;
 use clvmr::{Allocator, NodePtr};
 use hex_literal::hex;
 use indexmap::IndexSet;
 
 use crate::{
-    Arbitrage, AssetInfo, CatInfo, DriverError, Layer, MetadataSingletonInfo, NftInfo,
+    Arbitrage, AssetInfo, CatInfo, CostBudget, DriverError, Layer, MetadataSingletonInfo, NftInfo,
     OfferAmounts, OfferCoins, OptionInfo, Puzzle, RequestedPayments, RoyaltyInfo, SingletonInfo,
     SpendContext, calculate_min_trade_price, calculate_nft_royalty, coin_amount,
 };
@@ -20,6 +20,15 @@ use crate::{
 /// insecure, so they are rejected when parsed.
 pub const OLD_SETTLEMENT_PAYMENT_HASH: [u8; 32] =
     hex!("bae24162efbd568f89bc7a340798a6118df0189eb9e3f8697bcea27af99f8f79");
+
+/// A payment in an offer that pays the royalty of an NFT, if it matches the NFT's royalty info.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PrepaidRoyalty {
+    launcher_id: Bytes32,
+    puzzle_hash: Bytes32,
+    asset_id: Option<Bytes32>,
+    amount: u64,
+}
 
 /// A parsed offer, which is a partial spend bundle that trades the offered coins for the
 /// requested payments.
@@ -160,14 +169,14 @@ impl Offer {
     /// spend bundle can no longer be included in a block.
     pub fn cancellable_coin_spends(&self) -> Result<Vec<CoinSpend>, DriverError> {
         let mut allocator = Allocator::new();
+        let mut budget = CostBudget::for_runs(1);
         let mut created_coin_ids = HashSet::new();
 
         for coin_spend in &self.spend_bundle.coin_spends {
             let puzzle = coin_spend.puzzle_reveal.to_clvm(&mut allocator)?;
             let solution = coin_spend.solution.to_clvm(&mut allocator)?;
 
-            let output = run_puzzle(&mut allocator, puzzle, solution)?;
-            let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
+            let conditions = budget.run_conditions(&mut allocator, puzzle, solution)?;
 
             for condition in conditions {
                 if let Some(create_coin) = condition.into_create_coin() {
@@ -204,6 +213,7 @@ impl Offer {
     /// be taken by a spend bundle that makes up the difference.
     pub fn fee(&self) -> Result<i128, DriverError> {
         let mut allocator = Allocator::new();
+        let mut budget = CostBudget::for_runs(1);
         let mut removals = 0;
         let mut additions = 0;
 
@@ -213,8 +223,7 @@ impl Offer {
             let puzzle = coin_spend.puzzle_reveal.to_clvm(&mut allocator)?;
             let solution = coin_spend.solution.to_clvm(&mut allocator)?;
 
-            let output = run_puzzle(&mut allocator, puzzle, solution)?;
-            let conditions = Vec::<Condition>::from_clvm(&allocator, output)?;
+            let conditions = budget.run_conditions(&mut allocator, puzzle, solution)?;
 
             for condition in conditions {
                 if let Some(create_coin) = condition.into_create_coin() {
@@ -301,6 +310,7 @@ impl Offer {
     /// requested NFT has no asset info.
     pub fn offered_royalty_amounts(&self) -> Result<OfferAmounts, DriverError> {
         let mut amounts = OfferAmounts::new();
+        let mut royalty_puzzle_hashes = HashMap::new();
 
         for &launcher_id in self.requested_payments.nfts.keys() {
             let nft = self
@@ -308,8 +318,12 @@ impl Offer {
                 .nft(launcher_id)
                 .ok_or(DriverError::MissingAssetInfo)?;
 
-            for (asset_id, amount) in self.prepaid_royalties(launcher_id, nft.royalty_puzzle_hash) {
-                amounts.add_amount(asset_id, amount.into());
+            royalty_puzzle_hashes.insert(launcher_id, nft.royalty_puzzle_hash);
+        }
+
+        for royalty in self.prepaid_royalties() {
+            if royalty_puzzle_hashes.get(&royalty.launcher_id) == Some(&royalty.puzzle_hash) {
+                amounts.add_amount(royalty.asset_id, royalty.amount.into());
             }
         }
 
@@ -382,9 +396,12 @@ impl Offer {
             requested_nfts.len(),
         ];
 
-        self.prepaid_royalties(launcher_id, nft.royalty_puzzle_hash)
-            .filter_map(|(asset_id, royalty)| {
-                let offered = match asset_id {
+        self.prepaid_royalties()
+            .filter(|royalty| {
+                royalty.launcher_id == launcher_id && royalty.puzzle_hash == nft.royalty_puzzle_hash
+            })
+            .filter_map(|royalty| {
+                let offered = match royalty.asset_id {
                     Some(asset_id) => offered_amounts.cats.get(&asset_id).copied().unwrap_or(0),
                     None => offered_amounts.xch,
                 };
@@ -395,13 +412,17 @@ impl Offer {
                     .filter_map(|split| u64::try_from(offered / split as u128).ok())
                     .find(|&amount| {
                         calculate_nft_royalty(amount, nft.royalty_basis_points)
-                            == u128::from(royalty)
+                            == u128::from(royalty.amount)
                     })
-                    .or_else(|| calculate_min_trade_price(royalty, nft.royalty_basis_points))?;
+                    .or_else(|| {
+                        calculate_min_trade_price(royalty.amount, nft.royalty_basis_points)
+                    })?;
 
                 Some(TradePrice::new(
                     amount,
-                    self.asset_info.settlement_puzzle_hash(asset_id).ok()?,
+                    self.asset_info
+                        .settlement_puzzle_hash(royalty.asset_id)
+                        .ok()?,
                 ))
             })
             .collect()
@@ -412,6 +433,8 @@ impl Offer {
     /// every identical assertion, and royalties already prepaid in the offer are left out.
     fn owed_royalties(&self) -> Result<IndexSet<(Option<Bytes32>, RoyaltyInfo, u64)>, DriverError> {
         let mut owed = IndexSet::new();
+        let asset_ids = self.asset_info.settlement_asset_ids()?;
+        let prepaid_royalties: HashSet<_> = self.prepaid_royalties().collect();
 
         for (&launcher_id, nft) in &self.offered_coins.nfts {
             let royalty = RoyaltyInfo::new(
@@ -423,9 +446,9 @@ impl Offer {
             let trade_prices = self.offered_coins.nft_trade_prices.get(&launcher_id);
 
             for trade_price in trade_prices.into_iter().flatten() {
-                let asset_id = self
-                    .asset_info
-                    .settlement_asset_id(trade_price.puzzle_hash)?;
+                let &asset_id = asset_ids
+                    .get(&trade_price.puzzle_hash)
+                    .ok_or(DriverError::UnknownSettlementAsset(trade_price.puzzle_hash))?;
 
                 let amount = calculate_nft_royalty(trade_price.amount, royalty.basis_points);
 
@@ -435,10 +458,12 @@ impl Offer {
 
                 let amount = coin_amount(amount)?;
 
-                if !self
-                    .prepaid_royalties(launcher_id, royalty.puzzle_hash)
-                    .any(|prepaid| prepaid == (asset_id, amount))
-                {
+                if !prepaid_royalties.contains(&PrepaidRoyalty {
+                    launcher_id,
+                    puzzle_hash: royalty.puzzle_hash,
+                    asset_id,
+                    amount,
+                }) {
                     owed.insert((asset_id, royalty, amount));
                 }
             }
@@ -447,21 +472,21 @@ impl Offer {
         Ok(owed)
     }
 
-    fn prepaid_royalties(
-        &self,
-        launcher_id: Bytes32,
-        royalty_puzzle_hash: Bytes32,
-    ) -> impl Iterator<Item = (Option<Bytes32>, u64)> {
+    /// Every payment that could be a royalty which is already paid for an NFT.
+    fn prepaid_royalties(&self) -> impl Iterator<Item = PrepaidRoyalty> {
         self.offered_coins
             .prepaid_royalties
             .fungible()
-            .filter(move |(_, notarized_payment)| notarized_payment.nonce == launcher_id)
-            .flat_map(move |(asset_id, notarized_payment)| {
+            .flat_map(|(asset_id, notarized_payment)| {
                 notarized_payment
                     .payments
                     .iter()
-                    .filter(move |payment| payment.puzzle_hash == royalty_puzzle_hash)
-                    .map(move |payment| (asset_id, payment.amount))
+                    .map(move |payment| PrepaidRoyalty {
+                        launcher_id: notarized_payment.nonce,
+                        puzzle_hash: payment.puzzle_hash,
+                        asset_id,
+                        amount: payment.amount,
+                    })
             })
     }
 
@@ -566,6 +591,7 @@ impl Offer {
         requested_asset_info: AssetInfo,
     ) -> Result<Self, DriverError> {
         let mut offered_coins = OfferCoins::new();
+        let mut budget = OfferCoins::parse_budget();
         let mut asset_info = requested_asset_info;
 
         let spent_coin_ids: HashSet<Bytes32> = spend_bundle
@@ -577,13 +603,14 @@ impl Offer {
         for coin_spend in &spend_bundle.coin_spends {
             let (puzzle, solution) = deserialize_coin_spend(allocator, coin_spend)?;
 
-            offered_coins.parse(
+            offered_coins.parse_with_budget(
                 allocator,
                 &mut asset_info,
                 &spent_coin_ids,
                 coin_spend.coin,
                 puzzle,
                 solution,
+                &mut budget,
             )?;
         }
 
@@ -607,7 +634,9 @@ impl Offer {
         let mut input_spend_bundle =
             SpendBundle::new(Vec::new(), spend_bundle.aggregated_signature.clone());
         let mut offered_coins = OfferCoins::new();
+        let mut budget = OfferCoins::parse_budget();
         let mut requested_payments = RequestedPayments::new();
+        let mut requested_budget = CostBudget::for_runs(1);
         let mut asset_info = AssetInfo::new();
 
         let spent_coin_ids: HashSet<Bytes32> = spend_bundle
@@ -627,17 +656,24 @@ impl Offer {
 
             if coin_spend.coin.parent_coin_info == Bytes32::default() {
                 check_not_old_settlement_payment(allocator, puzzle)?;
-                requested_payments.parse(allocator, &mut asset_info, puzzle, solution)?;
+                requested_payments.parse_with_budget(
+                    allocator,
+                    &mut asset_info,
+                    puzzle,
+                    solution,
+                    &mut requested_budget,
+                )?;
             } else {
                 input_spend_bundle.coin_spends.push(coin_spend.clone());
 
-                offered_coins.parse(
+                offered_coins.parse_with_budget(
                     allocator,
                     &mut asset_info,
                     &spent_coin_ids,
                     coin_spend.coin,
                     puzzle,
                     solution,
+                    &mut budget,
                 )?;
             }
         }

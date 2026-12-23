@@ -21,7 +21,7 @@ pub fn parse_delegated_spend(
     allocator: &Allocator,
     delegated_spend: Spend,
 ) -> Result<Vec<Condition>, DriverError> {
-    parse_delegated_spend_with_budget(allocator, delegated_spend, &mut CostBudget::unmetered())
+    parse_delegated_spend_with_budget(allocator, delegated_spend, &mut CostBudget::for_runs(1))
 }
 
 /// Like [`parse_delegated_spend`], but charges the budget for parsing the conditions first.

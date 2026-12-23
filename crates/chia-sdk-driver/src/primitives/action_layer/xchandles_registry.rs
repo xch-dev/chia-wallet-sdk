@@ -11,14 +11,16 @@ use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 
 use crate::{
-    ActionLayer, ActionLayerSolution, ActionSingleton, DelegatedStateAction, DriverError, Layer,
-    Puzzle, SingletonAction, Spend, SpendContext, XchandlesActionLog,
+    ActionLayer, ActionLayerSolution, ActionSingleton, CostBudget, DelegatedStateAction,
+    DriverError, Layer, Puzzle, SingletonAction, Spend, SpendContext, XchandlesActionLog,
     XchandlesDelegatedStateActionLog, XchandlesExecuteUpdateAction, XchandlesExpireAction,
     XchandlesExtendAction, XchandlesInitiateUpdateAction, XchandlesOracleAction,
     XchandlesRefundAction, XchandlesRegisterAction, eve_singleton_inner_puzzle,
 };
 
-use super::{Slot, XchandlesConstants, XchandlesRegistryInfo, XchandlesRegistryState};
+use super::{
+    ActionIdentifier, Slot, XchandlesConstants, XchandlesRegistryInfo, XchandlesRegistryState,
+};
 
 /// The actions queued for the next spend of an [`XchandlesRegistry`], and their effects.
 #[derive(Debug, Clone)]
@@ -90,6 +92,62 @@ pub struct XchandlesRegistry {
     pub pending_spend: XchandlesPendingSpendInfo,
 }
 
+/// Which of the actions an action puzzle is.
+#[derive(Debug, Clone, Copy)]
+enum ActionKind {
+    Expire,
+    Extend,
+    Oracle,
+    Register,
+    InitiateUpdate,
+    ExecuteUpdate,
+    Refund,
+    DelegatedState,
+}
+
+impl ActionKind {
+    /// Hashes each of the actions, to identify the ones in a spend.
+    fn identifier(constants: &XchandlesConstants) -> ActionIdentifier<Self> {
+        ActionIdentifier::new(vec![
+            (
+                XchandlesExtendAction::from_constants(constants).tree_hash(),
+                Self::Extend,
+            ),
+            (
+                XchandlesOracleAction::from_constants(constants).tree_hash(),
+                Self::Oracle,
+            ),
+            (
+                XchandlesInitiateUpdateAction::from_constants(constants).tree_hash(),
+                Self::InitiateUpdate,
+            ),
+            (
+                XchandlesExecuteUpdateAction::from_constants(constants).tree_hash(),
+                Self::ExecuteUpdate,
+            ),
+            (
+                XchandlesRefundAction::from_constants(constants).tree_hash(),
+                Self::Refund,
+            ),
+            (
+                XchandlesExpireAction::from_constants(constants).tree_hash(),
+                Self::Expire,
+            ),
+            (
+                XchandlesRegisterAction::from_constants(constants).tree_hash(),
+                Self::Register,
+            ),
+            (
+                <DelegatedStateAction as SingletonAction<XchandlesRegistry>>::from_constants(
+                    constants,
+                )
+                .tree_hash(),
+                Self::DelegatedState,
+            ),
+        ])
+    }
+}
+
 impl XchandlesRegistry {
     /// Creates a new [`XchandlesRegistry`] with no pending actions.
     pub fn new(coin: Coin, proof: Proof, info: XchandlesRegistryInfo) -> Self {
@@ -133,6 +191,38 @@ impl XchandlesRegistry {
         ),
         DriverError,
     > {
+        let action = ActionKind::identifier(&constants).identify(ctx, action_spend.puzzle)?;
+        Self::action_delta(
+            ctx,
+            &mut CostBudget::for_runs(2),
+            action,
+            action_spend,
+            current_state_and_ephemeral,
+            &constants,
+        )
+    }
+
+    /// Runs an action spend like [`pending_info_delta_from_spend`](Self::pending_info_delta_from_spend), for an action
+    /// that has already been identified. The actions of a spend share the budget.
+    #[allow(clippy::type_complexity)]
+    fn action_delta(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        action: ActionKind,
+        action_spend: Spend,
+        current_state_and_ephemeral: (NodePtr, XchandlesRegistryState),
+        constants: &XchandlesConstants,
+    ) -> Result<
+        (
+            (NodePtr, XchandlesRegistryState), // pending state
+            XchandlesActionLog,                // action log
+            Vec<XchandlesHandleSlotValue>,     // created handle slot values
+            Vec<XchandlesUpdateSlotValue>,     // created update slot values
+            Vec<XchandlesHandleSlotValue>,     // spent handle slot values
+            Vec<XchandlesUpdateSlotValue>,     // spent update slot values
+        ),
+        DriverError,
+    > {
         let mut created_handle_slots = vec![];
         let mut created_update_slots = vec![];
         let mut spent_handle_slots = vec![];
@@ -140,120 +230,103 @@ impl XchandlesRegistry {
 
         let state = current_state_and_ephemeral.1;
 
-        let expire_action = XchandlesExpireAction::from_constants(&constants);
-        let expire_action_hash = expire_action.tree_hash();
-
-        let extend_action = XchandlesExtendAction::from_constants(&constants);
-        let extend_action_hash = extend_action.tree_hash();
-
-        let oracle_action = XchandlesOracleAction::from_constants(&constants);
-        let oracle_action_hash = oracle_action.tree_hash();
-
-        let register_action = XchandlesRegisterAction::from_constants(&constants);
-        let register_action_hash = register_action.tree_hash();
-
-        let initiate_update_action = XchandlesInitiateUpdateAction::from_constants(&constants);
-        let initiate_update_action_hash = initiate_update_action.tree_hash();
-
-        let execute_update_action = XchandlesExecuteUpdateAction::from_constants(&constants);
-        let execute_update_action_hash = execute_update_action.tree_hash();
-
-        let refund_action = XchandlesRefundAction::from_constants(&constants);
-        let refund_action_hash = refund_action.tree_hash();
-
-        let delegated_state_action =
-            <DelegatedStateAction as SingletonAction<XchandlesRegistry>>::from_constants(
-                &constants,
-            );
-        let delegated_state_action_hash = delegated_state_action.tree_hash();
-
         let actual_solution = ctx.alloc(&clvm_tuple!(
             current_state_and_ephemeral,
             action_spend.solution
         ))?;
 
-        let output = ctx.run(action_spend.puzzle, actual_solution)?;
+        let output = budget.run(ctx, action_spend.puzzle, actual_solution)?;
         let (new_state_and_ephemeral, _) =
             ctx.extract::<match_tuple!((NodePtr, XchandlesRegistryState), NodePtr)>(output)?;
 
-        let raw_action_hash = ctx.tree_hash(action_spend.puzzle);
+        // The log copies the handle, which actions can share.
+        budget.charge_copied(ctx, action_spend.solution)?;
 
-        let log = if raw_action_hash == extend_action_hash {
-            let action_log = XchandlesActionLog::Extend(XchandlesExtendAction::get_log(
-                ctx,
-                action_spend.solution,
-            )?);
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
+        let log = match action {
+            ActionKind::Extend => {
+                let action_log = XchandlesActionLog::Extend(
+                    XchandlesExtendAction::get_log_with_budget(ctx, budget, action_spend.solution)?,
+                );
+                action_log.extend_spent_handle_slots(&mut spent_handle_slots);
+                action_log.extend_created_handle_slots(&mut created_handle_slots);
 
-            action_log
-        } else if raw_action_hash == oracle_action_hash {
-            let action_log = XchandlesActionLog::Oracle(XchandlesOracleAction::get_log(
-                ctx,
-                action_spend.solution,
-            )?);
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
+                action_log
+            }
+            ActionKind::Oracle => {
+                let action_log = XchandlesActionLog::Oracle(XchandlesOracleAction::get_log(
+                    ctx,
+                    action_spend.solution,
+                )?);
+                action_log.extend_spent_handle_slots(&mut spent_handle_slots);
+                action_log.extend_created_handle_slots(&mut created_handle_slots);
 
-            action_log
-        } else if raw_action_hash == initiate_update_action_hash {
-            let action_log = XchandlesActionLog::InitiateUpdate(
-                XchandlesInitiateUpdateAction::get_log(ctx, action_spend.solution, &constants)?,
-            );
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
-            action_log.extend_created_update_slots(&mut created_update_slots);
+                action_log
+            }
+            ActionKind::InitiateUpdate => {
+                let action_log = XchandlesActionLog::InitiateUpdate(
+                    XchandlesInitiateUpdateAction::get_log(ctx, action_spend.solution, constants)?,
+                );
+                action_log.extend_spent_handle_slots(&mut spent_handle_slots);
+                action_log.extend_created_handle_slots(&mut created_handle_slots);
+                action_log.extend_created_update_slots(&mut created_update_slots);
 
-            action_log
-        } else if raw_action_hash == execute_update_action_hash {
-            let action_log = XchandlesActionLog::ExecuteUpdate(
-                XchandlesExecuteUpdateAction::get_log(ctx, action_spend.solution)?,
-            );
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_spent_update_slots(&mut spent_update_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
+                action_log
+            }
+            ActionKind::ExecuteUpdate => {
+                let action_log = XchandlesActionLog::ExecuteUpdate(
+                    XchandlesExecuteUpdateAction::get_log(ctx, action_spend.solution)?,
+                );
+                action_log.extend_spent_handle_slots(&mut spent_handle_slots);
+                action_log.extend_spent_update_slots(&mut spent_update_slots);
+                action_log.extend_created_handle_slots(&mut created_handle_slots);
 
-            action_log
-        } else if raw_action_hash == refund_action_hash {
-            let action_log = XchandlesActionLog::Refund(XchandlesRefundAction::get_log(
-                ctx,
-                action_spend.solution,
-            )?);
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
+                action_log
+            }
+            ActionKind::Refund => {
+                let action_log = XchandlesActionLog::Refund(
+                    XchandlesRefundAction::get_log_with_budget(ctx, budget, action_spend.solution)?,
+                );
+                action_log.extend_spent_handle_slots(&mut spent_handle_slots);
+                action_log.extend_created_handle_slots(&mut created_handle_slots);
 
-            action_log
-        } else if raw_action_hash == expire_action_hash {
-            let action_log = XchandlesActionLog::Expire(XchandlesExpireAction::get_log(
-                ctx,
-                action_spend.solution,
-                state,
-            )?);
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
+                action_log
+            }
+            ActionKind::Expire => {
+                let action_log =
+                    XchandlesActionLog::Expire(XchandlesExpireAction::get_log_with_budget(
+                        ctx,
+                        budget,
+                        action_spend.solution,
+                        state,
+                    )?);
+                action_log.extend_spent_handle_slots(&mut spent_handle_slots);
+                action_log.extend_created_handle_slots(&mut created_handle_slots);
 
-            action_log
-        } else if raw_action_hash == register_action_hash {
-            let action_log = XchandlesActionLog::Register(XchandlesRegisterAction::get_log(
-                ctx,
-                action_spend.solution,
-            )?);
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
+                action_log
+            }
+            ActionKind::Register => {
+                let action_log =
+                    XchandlesActionLog::Register(XchandlesRegisterAction::get_log_with_budget(
+                        ctx,
+                        budget,
+                        action_spend.solution,
+                    )?);
+                action_log.extend_spent_handle_slots(&mut spent_handle_slots);
+                action_log.extend_created_handle_slots(&mut created_handle_slots);
 
-            action_log
-        } else if raw_action_hash == delegated_state_action_hash {
-            // delegated state action has no effect on slots
-            let sol = ctx.extract::<DelegatedStateActionSolution<XchandlesRegistryState>>(
-                action_spend.solution,
-            )?;
+                action_log
+            }
+            ActionKind::DelegatedState => {
+                // delegated state action has no effect on slots
+                let sol = ctx.extract::<DelegatedStateActionSolution<XchandlesRegistryState>>(
+                    action_spend.solution,
+                )?;
 
-            XchandlesActionLog::DelegatedState(XchandlesDelegatedStateActionLog {
-                old_state: current_state_and_ephemeral.1,
-                new_state: sol.new_state,
-            })
-        } else {
-            return Err(DriverError::InvalidMerkleProof);
+                XchandlesActionLog::DelegatedState(XchandlesDelegatedStateActionLog {
+                    old_state: current_state_and_ephemeral.1,
+                    new_state: sol.new_state,
+                })
+            }
         };
 
         Ok((
@@ -288,12 +361,19 @@ impl XchandlesRegistry {
             inner_solution,
         )?;
 
+        let mut identifier = ActionKind::identifier(&constants);
+        let mut budget = CostBudget::for_runs(2);
+
         for raw_action in &inner_solution.action_spends {
-            let res = Self::pending_info_delta_from_spend(
+            let action = identifier.identify(ctx, raw_action.puzzle)?;
+
+            let res = Self::action_delta(
                 ctx,
+                &mut budget,
+                action,
                 *raw_action,
                 state_incl_ephemeral,
-                constants,
+                &constants,
             )?;
 
             state_incl_ephemeral = res.0;

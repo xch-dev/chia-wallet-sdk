@@ -114,6 +114,31 @@ impl MerkleTree {
         Self { root, proofs }
     }
 
+    /// Calculates the root hash of the merkle tree for a list of leaves, which is the same as creating the tree and
+    /// getting its [`root`](MerkleTree::root). This takes much less time and memory for a long list, since it doesn't
+    /// build the proofs.
+    ///
+    /// ```rust
+    /// # use chia_protocol::Bytes32;
+    /// # use chia_sdk_types::MerkleTree;
+    /// let leaves = [Bytes32::new([1; 32]), Bytes32::new([2; 32])];
+    /// assert_eq!(MerkleTree::calculate_root(&leaves), MerkleTree::new(&leaves).root());
+    /// ```
+    pub fn calculate_root(leaves: &[Bytes32]) -> Bytes32 {
+        match leaves {
+            [] => Bytes32::default(),
+            [leaf] => MerkleTree::sha256(&[HASH_LEAF_PREFIX, leaf]),
+            _ => {
+                let (left, right) = leaves.split_at(leaves.len().div_ceil(2));
+                MerkleTree::sha256(&[
+                    HASH_TREE_PREFIX,
+                    &MerkleTree::calculate_root(left),
+                    &MerkleTree::calculate_root(right),
+                ])
+            }
+        }
+    }
+
     /// Get the precomputed root hash of the merkle tree. Typically this will
     /// be stored in the curried arguments of a puzzle.
     pub fn root(&self) -> Bytes32 {
@@ -201,6 +226,20 @@ mod tests {
     use super::*;
     use hex_literal::hex;
     use rstest::rstest;
+
+    #[test]
+    fn test_calculate_root() {
+        let leaves: Vec<_> = (0..70).map(|i| Bytes32::new([i; 32])).collect();
+
+        for len in 0..=leaves.len() {
+            let leaves = &leaves[..len];
+            assert_eq!(
+                MerkleTree::calculate_root(leaves),
+                MerkleTree::new(leaves).root(),
+                "{len} leaves"
+            );
+        }
+    }
 
     #[rstest]
     #[case::no_leaves(&[],

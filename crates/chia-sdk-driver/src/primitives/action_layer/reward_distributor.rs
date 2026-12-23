@@ -6,29 +6,32 @@ use chia_puzzle_types::{
     LineageProof, Proof,
     singleton::{SingletonSolution, SingletonStruct},
 };
+use chia_sdk_types::Condition;
 use chia_sdk_types::puzzles::{
     RawActionLayerSolution, ReserveFinalizerSolution, RewardDistributorCommitmentSlotValue,
     RewardDistributorDepositSlotValue, RewardDistributorEntrySlotValue,
     RewardDistributorRewardSlotValue, RewardDistributorSlotNonce, SlotInfo,
 };
-use chia_sdk_types::{Condition, Conditions, tree_hash_ptr};
 use clvm_traits::{FromClvm, clvm_tuple, match_tuple};
 use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 
 use crate::{
-    ActionLayer, ActionLayerSolution, ActionSingleton, Cat, CatSpend, DriverError, Layer, Puzzle,
-    RewardDistributorActionLog, RewardDistributorAddEntryAction,
+    ActionLayer, ActionLayerSolution, ActionSingleton, Cat, CatSpend, CostBudget, DriverError,
+    Layer, Puzzle, RewardDistributorActionLog, RewardDistributorAddEntryAction,
     RewardDistributorAddIncentivesAction, RewardDistributorCommitIncentivesAction,
     RewardDistributorInitiatePayoutAction, RewardDistributorNewEpochAction,
     RewardDistributorRefreshAction, RewardDistributorRemoveEntryAction,
     RewardDistributorStakeAction, RewardDistributorStateTransition, RewardDistributorSyncAction,
     RewardDistributorType, RewardDistributorUnstakeAction,
     RewardDistributorWithdrawIncentivesAction, SingletonAction, SingletonLayer, Slot, Spend,
-    SpendContext,
+    SpendContext, run_conditions,
 };
 
-use super::{Reserve, RewardDistributorConstants, RewardDistributorInfo, RewardDistributorState};
+use super::{
+    ActionIdentifier, Reserve, RewardDistributorConstants, RewardDistributorInfo,
+    RewardDistributorState,
+};
 
 /// The actions queued for the next spend of a [`RewardDistributor`], and their effects.
 #[derive(Debug, Clone)]
@@ -144,6 +147,74 @@ pub struct RewardDistributor {
     pub pending_spend: RewardDistributorPendingSpendInfo,
 }
 
+/// Which of the actions an action puzzle is.
+#[derive(Debug, Clone, Copy)]
+enum ActionKind {
+    NewEpoch,
+    CommitIncentives,
+    AddEntry,
+    RemoveEntry,
+    Stake,
+    Unstake,
+    WithdrawIncentives,
+    InitiatePayout,
+    AddIncentives,
+    Sync,
+    Refresh,
+}
+
+impl ActionKind {
+    /// Hashes each of the actions, to identify the ones in a spend.
+    fn identifier(constants: &RewardDistributorConstants) -> ActionIdentifier<Self> {
+        ActionIdentifier::new(vec![
+            (
+                RewardDistributorNewEpochAction::from_constants(constants).tree_hash(),
+                Self::NewEpoch,
+            ),
+            (
+                RewardDistributorCommitIncentivesAction::from_constants(constants).tree_hash(),
+                Self::CommitIncentives,
+            ),
+            (
+                RewardDistributorAddEntryAction::from_constants(constants).tree_hash(),
+                Self::AddEntry,
+            ),
+            (
+                RewardDistributorStakeAction::from_constants(constants).tree_hash(),
+                Self::Stake,
+            ),
+            (
+                RewardDistributorRemoveEntryAction::from_constants(constants).tree_hash(),
+                Self::RemoveEntry,
+            ),
+            (
+                RewardDistributorUnstakeAction::from_constants(constants).tree_hash(),
+                Self::Unstake,
+            ),
+            (
+                RewardDistributorWithdrawIncentivesAction::from_constants(constants).tree_hash(),
+                Self::WithdrawIncentives,
+            ),
+            (
+                RewardDistributorInitiatePayoutAction::from_constants(constants).tree_hash(),
+                Self::InitiatePayout,
+            ),
+            (
+                RewardDistributorRefreshAction::from_constants(constants).tree_hash(),
+                Self::Refresh,
+            ),
+            (
+                RewardDistributorAddIncentivesAction::from_constants(constants).tree_hash(),
+                Self::AddIncentives,
+            ),
+            (
+                RewardDistributorSyncAction::from_constants(constants).tree_hash(),
+                Self::Sync,
+            ),
+        ])
+    }
+}
+
 impl RewardDistributor {
     /// Creates a new [`RewardDistributor`] with no pending actions.
     pub fn new(coin: Coin, proof: Proof, info: RewardDistributorInfo, reserve: Reserve) -> Self {
@@ -172,6 +243,30 @@ impl RewardDistributor {
         current_state_and_ephemeral: (NodePtr, RewardDistributorState),
         constants: RewardDistributorConstants,
     ) -> Result<RewardDistributorPendingSpendInfo, DriverError> {
+        let action = ActionKind::identifier(&constants).identify(ctx, action_spend.puzzle)?;
+        Self::action_delta(
+            ctx,
+            &mut CostBudget::for_runs(1),
+            action,
+            action_spend,
+            current_state_and_ephemeral,
+            &constants,
+        )
+    }
+
+    /// Runs an action spend like [`pending_info_delta_from_spend`](Self::pending_info_delta_from_spend), for an action
+    /// that has already been identified. The actions of a spend share the budget.
+    ///
+    /// The logs of staking and unstaking run a puzzle that the action has just run, so that can't cost more than the budget.
+    #[allow(clippy::type_complexity)]
+    fn action_delta(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        action: ActionKind,
+        action_spend: Spend,
+        current_state_and_ephemeral: (NodePtr, RewardDistributorState),
+        constants: &RewardDistributorConstants,
+    ) -> Result<RewardDistributorPendingSpendInfo, DriverError> {
         let mut spent_reward_slots = vec![];
         let mut spent_commitment_slots = vec![];
         let mut spent_entry_slots = vec![];
@@ -182,49 +277,12 @@ impl RewardDistributor {
         let mut created_entry_slots = vec![];
         let mut created_deposit_slots = vec![];
 
-        let new_epoch_action = RewardDistributorNewEpochAction::from_constants(&constants);
-        let new_epoch_hash = new_epoch_action.tree_hash();
-
-        let commit_incentives_action =
-            RewardDistributorCommitIncentivesAction::from_constants(&constants);
-        let commit_incentives_hash = commit_incentives_action.tree_hash();
-
-        let add_entry_action = RewardDistributorAddEntryAction::from_constants(&constants);
-        let add_entry_hash = add_entry_action.tree_hash();
-
-        let remove_entry_action = RewardDistributorRemoveEntryAction::from_constants(&constants);
-        let remove_entry_hash = remove_entry_action.tree_hash();
-
-        let stake_action = RewardDistributorStakeAction::from_constants(&constants);
-        let stake_hash = stake_action.tree_hash();
-
-        let unstake_action = RewardDistributorUnstakeAction::from_constants(&constants);
-        let unstake_hash = unstake_action.tree_hash();
-
-        let withdraw_incentives_action =
-            RewardDistributorWithdrawIncentivesAction::from_constants(&constants);
-        let withdraw_incentives_hash = withdraw_incentives_action.tree_hash();
-
-        let initiate_payout_action =
-            RewardDistributorInitiatePayoutAction::from_constants(&constants);
-        let initiate_payout_hash = initiate_payout_action.tree_hash();
-
-        let add_incentives_action =
-            RewardDistributorAddIncentivesAction::from_constants(&constants);
-        let add_incentives_hash = add_incentives_action.tree_hash();
-
-        let sync_action = RewardDistributorSyncAction::from_constants(&constants);
-        let sync_hash = sync_action.tree_hash();
-
-        let refresh_action = RewardDistributorRefreshAction::from_constants(&constants);
-        let refresh_hash = refresh_action.tree_hash();
-
         let actual_solution = ctx.alloc(&clvm_tuple!(
             current_state_and_ephemeral,
             action_spend.solution
         ))?;
 
-        let output = ctx.run(action_spend.puzzle, actual_solution)?;
+        let output = budget.run(ctx, action_spend.puzzle, actual_solution)?;
         let (new_state_and_ephemeral, _) =
             ctx.extract::<match_tuple!((NodePtr, RewardDistributorState), NodePtr)>(output)?;
 
@@ -233,94 +291,80 @@ impl RewardDistributor {
             new_state: new_state_and_ephemeral.1,
         };
 
-        let raw_action_hash = ctx.tree_hash(action_spend.puzzle);
-
-        let log = if raw_action_hash == new_epoch_hash {
-            RewardDistributorActionLog::NewEpoch(RewardDistributorNewEpochAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
-            )?)
-        } else if raw_action_hash == commit_incentives_hash {
-            RewardDistributorActionLog::CommitIncentives(
+        let log = match action {
+            ActionKind::NewEpoch => RewardDistributorActionLog::NewEpoch(
+                RewardDistributorNewEpochAction::get_log(ctx, action_spend.solution, changes)?,
+            ),
+            ActionKind::CommitIncentives => RewardDistributorActionLog::CommitIncentives(
                 RewardDistributorCommitIncentivesAction::get_log(
                     ctx,
                     action_spend.solution,
                     changes,
                     constants.epoch_seconds,
                 )?,
-            )
-        } else if raw_action_hash == add_entry_hash {
-            RewardDistributorActionLog::AddEntry(RewardDistributorAddEntryAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
-            )?)
-        } else if raw_action_hash == stake_hash {
-            RewardDistributorActionLog::Stake(RewardDistributorStakeAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
-                constants.reward_distributor_type,
-            )?)
-        } else if raw_action_hash == remove_entry_hash {
-            RewardDistributorActionLog::RemoveEntry(RewardDistributorRemoveEntryAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
-            )?)
-        } else if raw_action_hash == unstake_hash {
-            RewardDistributorActionLog::Unstake(RewardDistributorUnstakeAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
-                constants.launcher_id,
-                constants.reward_distributor_type,
-                current_state_and_ephemeral.0,
-            )?)
-        } else if raw_action_hash == withdraw_incentives_hash {
-            RewardDistributorActionLog::WithdrawIncentives(
+            ),
+            ActionKind::AddEntry => RewardDistributorActionLog::AddEntry(
+                RewardDistributorAddEntryAction::get_log(ctx, action_spend.solution, changes)?,
+            ),
+            ActionKind::Stake => {
+                RewardDistributorActionLog::Stake(RewardDistributorStakeAction::get_log(
+                    ctx,
+                    action_spend.solution,
+                    changes,
+                    constants.reward_distributor_type,
+                )?)
+            }
+            ActionKind::RemoveEntry => RewardDistributorActionLog::RemoveEntry(
+                RewardDistributorRemoveEntryAction::get_log(ctx, action_spend.solution, changes)?,
+            ),
+            ActionKind::Unstake => {
+                RewardDistributorActionLog::Unstake(RewardDistributorUnstakeAction::get_log(
+                    ctx,
+                    action_spend.solution,
+                    changes,
+                    constants.launcher_id,
+                    constants.reward_distributor_type,
+                    current_state_and_ephemeral.0,
+                )?)
+            }
+            ActionKind::WithdrawIncentives => RewardDistributorActionLog::WithdrawIncentives(
                 RewardDistributorWithdrawIncentivesAction::get_log(
                     ctx,
                     action_spend.solution,
                     changes,
                     constants.withdrawal_share_bps,
                 )?,
-            )
-        } else if raw_action_hash == initiate_payout_hash {
-            RewardDistributorActionLog::InitiatePayout(
+            ),
+            ActionKind::InitiatePayout => RewardDistributorActionLog::InitiatePayout(
                 RewardDistributorInitiatePayoutAction::get_log(
                     ctx,
                     action_spend.solution,
                     changes,
                 )?,
-            )
-        } else if raw_action_hash == refresh_hash {
-            let RewardDistributorType::CuratedNft {
-                store_launcher_id, ..
-            } = constants.reward_distributor_type
-            else {
-                return Err(DriverError::InvalidMerkleProof);
-            };
+            ),
+            ActionKind::Refresh => {
+                let RewardDistributorType::CuratedNft {
+                    store_launcher_id, ..
+                } = constants.reward_distributor_type
+                else {
+                    return Err(DriverError::InvalidMerkleProof);
+                };
 
-            RewardDistributorActionLog::RefreshNftsFromDl(RewardDistributorRefreshAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
-                store_launcher_id,
-            )?)
-        } else if raw_action_hash == add_incentives_hash {
-            RewardDistributorActionLog::AddIncentives(
+                RewardDistributorActionLog::RefreshNftsFromDl(
+                    RewardDistributorRefreshAction::get_log(
+                        ctx,
+                        action_spend.solution,
+                        changes,
+                        store_launcher_id,
+                    )?,
+                )
+            }
+            ActionKind::AddIncentives => RewardDistributorActionLog::AddIncentives(
                 RewardDistributorAddIncentivesAction::get_log(ctx, action_spend.solution, changes)?,
-            )
-        } else if raw_action_hash == sync_hash {
-            RewardDistributorActionLog::Sync(RewardDistributorSyncAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
-            )?)
-        } else {
-            return Err(DriverError::InvalidMerkleProof);
+            ),
+            ActionKind::Sync => RewardDistributorActionLog::Sync(
+                RewardDistributorSyncAction::get_log(ctx, action_spend.solution, changes)?,
+            ),
         };
 
         log.extend_spent_slots(
@@ -368,12 +412,19 @@ impl RewardDistributor {
             inner_solution,
         )?;
 
+        let mut identifier = ActionKind::identifier(&constants);
+        let mut budget = CostBudget::for_runs(1);
+
         for raw_action in &inner_solution.action_spends {
-            let delta = Self::pending_info_delta_from_spend(
+            let action = identifier.identify(ctx, raw_action.puzzle)?;
+
+            let delta = Self::action_delta(
                 ctx,
+                &mut budget,
+                action,
                 *raw_action,
                 pending_spend_info.latest_state,
-                constants,
+                &constants,
             )?;
 
             pending_spend_info.add_delta(delta);
@@ -576,11 +627,10 @@ impl RewardDistributor {
             return Err(DriverError::Custom("Eve coin not a singleton".to_string()));
         };
 
-        let eve_coin_inner_puzzle_hash = tree_hash_ptr(ctx, eve_coin_puzzle.inner_puzzle);
+        let eve_coin_inner_puzzle_hash = ctx.tree_hash(eve_coin_puzzle.inner_puzzle);
 
         let eve_coin_solution_ptr = ctx.alloc(&eve_coin_spend.solution)?;
-        let eve_coin_output = ctx.run(eve_coin_puzzle_ptr, eve_coin_solution_ptr)?;
-        let eve_coin_output = ctx.extract::<Conditions<NodePtr>>(eve_coin_output)?;
+        let eve_coin_output = run_conditions(ctx, eve_coin_puzzle_ptr, eve_coin_solution_ptr)?;
 
         let Some(Condition::CreateCoin(odd_create_coin)) = eve_coin_output.into_iter().find(|c| {
             if let Condition::CreateCoin(create_coin) = c {

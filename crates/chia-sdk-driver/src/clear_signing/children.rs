@@ -10,9 +10,9 @@ use clvmr::NodePtr;
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
-    BURN_PUZZLE_HASH, BagAsset, BagFormat, BagPayment, Cat, DriverError, Nft, ParsedAsset,
-    ParsedMemos, RevealedCoinSpend, RevealedP2Puzzle, Reveals, STEP_COST, SpendContext,
-    parse_memos,
+    BURN_PUZZLE_HASH, BagAsset, BagFormat, BagPayment, Cat, DriverError, Nft, PUZZLE_HASH_COST,
+    ParsedAsset, ParsedMemos, RevealedCoinSpend, RevealedP2Puzzle, Reveals, STEP_COST,
+    SpendContext, parse_memos,
 };
 
 /// A coin created by a verified spend.
@@ -299,7 +299,7 @@ pub(crate) fn charge_and_parse_memos(
 
 /// The cost of parsing a child, which can hash its puzzle and a clawback's puzzle (about 20 µs together, where the
 /// default [`max_cost`](crate::ClearSigningLimits::max_cost) is meant to take about 400 ms).
-pub(crate) const CHILD_COST: u64 = 100 * STEP_COST;
+pub(crate) const CHILD_COST: u64 = PUZZLE_HASH_COST;
 
 /// The bag asset is the asset of the child coin, or [`None`] if the child is an NFT, which can't be a bag.
 fn calculate_transfer_type(

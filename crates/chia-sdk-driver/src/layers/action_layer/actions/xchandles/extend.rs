@@ -14,11 +14,11 @@ use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
 use crate::{
-    DriverError, SingletonAction, Slot, Spend, SpendContext, XchandlesConstants, XchandlesRegistry,
-    XchandlesRegistryCreatedAnnouncementPrefix,
+    CostBudget, DriverError, SingletonAction, Slot, Spend, SpendContext, XchandlesConstants,
+    XchandlesRegistry, XchandlesRegistryCreatedAnnouncementPrefix,
 };
 
-use super::{XchandlesExtendActionLog, run_pricing_output};
+use super::{XchandlesExtendActionLog, run_pricing_output_with_budget};
 
 /// The `XCHandles` action that extends the registration of a handle.
 ///
@@ -83,6 +83,15 @@ impl XchandlesExtendAction {
         ctx: &mut SpendContext,
         solution: NodePtr,
     ) -> Result<XchandlesExtendActionLog, DriverError> {
+        Self::get_log_with_budget(ctx, &mut CostBudget::for_runs(1), solution)
+    }
+
+    /// Parses an action solution like [`get_log`](Self::get_log), and charges the pricing puzzle to the budget.
+    pub(crate) fn get_log_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        solution: NodePtr,
+    ) -> Result<XchandlesExtendActionLog, DriverError> {
         let solution =
             ctx.extract::<XchandlesExtendActionSolution<NodePtr, NodePtr, NodePtr, ()>>(solution)?;
 
@@ -98,8 +107,9 @@ impl XchandlesExtendAction {
             solution.rest.resolved_launcher_id,
         );
 
-        let (total_price, registered_time) = run_pricing_output(
+        let (total_price, registered_time) = run_pricing_output_with_budget(
             ctx,
+            budget,
             solution.pricing_puzzle_and_solution.puzzle,
             solution.pricing_puzzle_and_solution.solution,
         )?;

@@ -1,11 +1,11 @@
-use crate::{CatLayer, DriverError, HashedPtr, Layer, Puzzle, Spend, SpendContext};
+use crate::{CatLayer, CostBudget, DriverError, HashedPtr, Layer, Puzzle, Spend, SpendContext};
 use chia_consensus::make_aggsig_final_message::u64_to_bytes;
 use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend};
 use chia_puzzle_types::{
     CoinProof, LineageProof, Memos,
     cat::{CatArgs, CatSolution},
 };
-use chia_sdk_types::{Condition, Conditions};
+use chia_sdk_types::Condition;
 use chia_sha2::Sha256;
 use clvm_traits::FromClvm;
 use clvm_utils::TreeHash;
@@ -414,8 +414,8 @@ impl StreamedAsset {
         // if parent is not CAT/XCH streaming coin,
         // check if parent created eve streaming asset
         let parent_puzzle_ptr = parent_puzzle.ptr();
-        let output = ctx.run(parent_puzzle_ptr, parent_solution)?;
-        let conds = ctx.extract::<Conditions<NodePtr>>(output)?;
+        let mut budget = CostBudget::for_runs(1);
+        let conds = budget.run_conditions(ctx, parent_puzzle_ptr, parent_solution)?;
 
         let (asset_id, proof) = if let Ok(Some(parent_layer)) =
             CatLayer::<HashedPtr>::parse_puzzle(ctx, parent_puzzle)
@@ -441,7 +441,7 @@ impl StreamedAsset {
                 continue;
             };
 
-            let memos = ctx.extract::<Vec<Bytes>>(memos)?;
+            let memos = budget.parse_atoms(ctx, memos)?;
             let Some(candidate_info) = StreamingPuzzleInfo::from_memos(&memos)? else {
                 continue;
             };
@@ -482,6 +482,7 @@ mod tests {
 
     use chia_protocol::Bytes;
     use chia_sdk_test::{Benchmark, Simulator};
+    use chia_sdk_types::Conditions;
     use clvm_utils::tree_hash;
     use clvmr::serde::node_from_bytes;
     use rstest::rstest;

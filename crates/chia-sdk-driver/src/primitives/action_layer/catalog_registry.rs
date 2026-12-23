@@ -8,11 +8,13 @@ use clvmr::NodePtr;
 
 use crate::{
     ActionLayer, ActionLayerSolution, ActionSingleton, CatalogActionLog,
-    CatalogDelegatedStateActionLog, CatalogRefundAction, CatalogRegisterAction,
+    CatalogDelegatedStateActionLog, CatalogRefundAction, CatalogRegisterAction, CostBudget,
     DelegatedStateAction, DriverError, Layer, Puzzle, SingletonAction, Spend, SpendContext,
 };
 
-use super::{CatalogRegistryConstants, CatalogRegistryInfo, CatalogRegistryState, Slot};
+use super::{
+    ActionIdentifier, CatalogRegistryConstants, CatalogRegistryInfo, CatalogRegistryState, Slot,
+};
 
 /// The actions queued for the next spend of a [`CatalogRegistry`], and their effects.
 #[derive(Debug, Clone)]
@@ -77,6 +79,37 @@ pub struct CatalogRegistry {
     pub pending_spend: CatalogPendingSpendInfo,
 }
 
+/// Which of the actions an action puzzle is.
+#[derive(Debug, Clone, Copy)]
+enum ActionKind {
+    Register,
+    Refund,
+    DelegatedState,
+}
+
+impl ActionKind {
+    /// Hashes each of the actions, to identify the ones in a spend.
+    fn identifier(constants: &CatalogRegistryConstants) -> ActionIdentifier<Self> {
+        ActionIdentifier::new(vec![
+            (
+                CatalogRegisterAction::from_constants(constants).tree_hash(),
+                Self::Register,
+            ),
+            (
+                CatalogRefundAction::from_constants(constants).tree_hash(),
+                Self::Refund,
+            ),
+            (
+                <DelegatedStateAction as SingletonAction<CatalogRegistry>>::from_constants(
+                    constants,
+                )
+                .tree_hash(),
+                Self::DelegatedState,
+            ),
+        ])
+    }
+}
+
 impl CatalogRegistry {
     /// Creates a new [`CatalogRegistry`] with no pending actions.
     pub fn new(coin: Coin, proof: Proof, info: CatalogRegistryInfo) -> Self {
@@ -113,62 +146,80 @@ impl CatalogRegistry {
         ),
         DriverError,
     > {
+        let action = ActionKind::identifier(&constants).identify(ctx, action_spend.puzzle)?;
+        Self::action_delta(
+            ctx,
+            &mut CostBudget::for_runs(1),
+            action,
+            action_spend,
+            current_state_and_ephemeral,
+        )
+    }
+
+    /// Runs an action spend like [`pending_info_delta_from_spend`](Self::pending_info_delta_from_spend), for an action
+    /// that has already been identified. The actions of a spend share the budget.
+    #[allow(clippy::type_complexity)]
+    fn action_delta(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        action: ActionKind,
+        action_spend: Spend,
+        current_state_and_ephemeral: (NodePtr, CatalogRegistryState),
+    ) -> Result<
+        (
+            (NodePtr, CatalogRegistryState),
+            CatalogActionLog,
+            Vec<CatalogSlotValue>, // created slot values
+            Vec<CatalogSlotValue>, // spent slot values
+        ),
+        DriverError,
+    > {
         let mut created_slots = vec![];
         let mut spent_slots = vec![];
 
         let state = current_state_and_ephemeral.1;
-
-        let register_action = CatalogRegisterAction::from_constants(&constants);
-        let register_hash = register_action.tree_hash();
-
-        let refund_action = CatalogRefundAction::from_constants(&constants);
-        let refund_hash = refund_action.tree_hash();
-
-        let delegated_state_action =
-            <DelegatedStateAction as SingletonAction<CatalogRegistry>>::from_constants(&constants);
-        let delegated_state_hash = delegated_state_action.tree_hash();
 
         let actual_solution = ctx.alloc(&clvm_tuple!(
             current_state_and_ephemeral,
             action_spend.solution
         ))?;
 
-        let output = ctx.run(action_spend.puzzle, actual_solution)?;
+        let output = budget.run(ctx, action_spend.puzzle, actual_solution)?;
         let (new_state_and_ephemeral, _) =
             ctx.extract::<match_tuple!((NodePtr, CatalogRegistryState), NodePtr)>(output)?;
 
-        let raw_action_hash = ctx.tree_hash(action_spend.puzzle);
+        let log = match action {
+            ActionKind::Register => {
+                let action_log = CatalogActionLog::Register(CatalogRegisterAction::get_log(
+                    ctx,
+                    action_spend.solution,
+                    state.registration_price,
+                )?);
+                action_log.extend_spent_slots(&mut spent_slots);
+                action_log.extend_created_slots(&mut created_slots);
 
-        let log = if raw_action_hash == register_hash {
-            let action_log = CatalogActionLog::Register(CatalogRegisterAction::get_log(
-                ctx,
-                action_spend.solution,
-                state.registration_price,
-            )?);
-            action_log.extend_spent_slots(&mut spent_slots);
-            action_log.extend_created_slots(&mut created_slots);
+                action_log
+            }
+            ActionKind::Refund => {
+                let action_log = CatalogActionLog::Refund(CatalogRefundAction::get_log(
+                    ctx,
+                    action_spend.solution,
+                    state,
+                )?);
+                action_log.extend_spent_slots(&mut spent_slots);
+                action_log.extend_created_slots(&mut created_slots);
+                action_log
+            }
+            ActionKind::DelegatedState => {
+                let sol = ctx.extract::<DelegatedStateActionSolution<CatalogRegistryState>>(
+                    action_spend.solution,
+                )?;
 
-            action_log
-        } else if raw_action_hash == refund_hash {
-            let action_log = CatalogActionLog::Refund(CatalogRefundAction::get_log(
-                ctx,
-                action_spend.solution,
-                state,
-            )?);
-            action_log.extend_spent_slots(&mut spent_slots);
-            action_log.extend_created_slots(&mut created_slots);
-            action_log
-        } else if raw_action_hash == delegated_state_hash {
-            let sol = ctx.extract::<DelegatedStateActionSolution<CatalogRegistryState>>(
-                action_spend.solution,
-            )?;
-
-            CatalogActionLog::DelegatedState(CatalogDelegatedStateActionLog {
-                old_state: current_state_and_ephemeral.1,
-                new_state: sol.new_state,
-            })
-        } else {
-            return Err(DriverError::InvalidMerkleProof);
+                CatalogActionLog::DelegatedState(CatalogDelegatedStateActionLog {
+                    old_state: current_state_and_ephemeral.1,
+                    new_state: sol.new_state,
+                })
+            }
         };
 
         Ok((new_state_and_ephemeral, log, created_slots, spent_slots))
@@ -194,13 +245,14 @@ impl CatalogRegistry {
             inner_solution,
         )?;
 
+        let mut identifier = ActionKind::identifier(&constants);
+        let mut budget = CostBudget::for_runs(1);
+
         for raw_action in &inner_solution.action_spends {
-            let res = Self::pending_info_delta_from_spend(
-                ctx,
-                *raw_action,
-                state_incl_ephemeral,
-                constants,
-            )?;
+            let action = identifier.identify(ctx, raw_action.puzzle)?;
+
+            let res =
+                Self::action_delta(ctx, &mut budget, action, *raw_action, state_incl_ephemeral)?;
 
             state_incl_ephemeral = res.0;
             logs.push(res.1);

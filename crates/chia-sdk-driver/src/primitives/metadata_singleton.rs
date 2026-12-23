@@ -6,14 +6,15 @@ use chia_puzzle_types::{
     singleton::SingletonSolution,
 };
 use chia_puzzles::NFT_OWNERSHIP_LAYER_HASH;
-use chia_sdk_types::{Condition, Conditions, conditions::CreateCoin, run_puzzle};
+use chia_sdk_types::{Condition, Conditions, conditions::CreateCoin};
 use clvm_traits::{ClvmDecoder, FromClvm, MatchByte};
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
-    DriverError, HashedPtr, Launcher, Layer, NftStateLayer, Puzzle, SettlementLayer, Singleton,
-    SingletonInfo, SingletonLayer, Spend, SpendContext, SpendWithConditions, run_metadata_updater,
+    CostBudget, DriverError, HashedPtr, Launcher, Layer, NftStateLayer, Puzzle, SettlementLayer,
+    Singleton, SingletonInfo, SingletonLayer, Spend, SpendContext, SpendWithConditions,
+    run_metadata_updater_with_budget,
 };
 
 /// The layers of a [`MetadataSingleton`]: a [`SingletonLayer`] and an [`NftStateLayer`], around the
@@ -125,8 +126,18 @@ impl MetadataSingletonInfo {
         allocator: &mut Allocator,
         spend: Spend,
     ) -> Result<Option<(Self, CreateCoin<NodePtr>)>, DriverError> {
-        let output = run_puzzle(allocator, spend.puzzle, spend.solution)?;
-        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
+        self.child_from_p2_spend_with_budget(allocator, spend, &mut CostBudget::for_runs(1))
+    }
+
+    /// Parses the child of a [`MetadataSingletonInfo`] like [`child_from_p2_spend`](Self::child_from_p2_spend),
+    /// drawing the cost of running the p2 spend and metadata updater from the budget.
+    pub(crate) fn child_from_p2_spend_with_budget(
+        &self,
+        allocator: &mut Allocator,
+        spend: Spend,
+        budget: &mut CostBudget,
+    ) -> Result<Option<(Self, CreateCoin<NodePtr>)>, DriverError> {
+        let conditions = budget.run_conditions(allocator, spend.puzzle, spend.solution)?;
 
         let mut create_coin = None;
         let mut new_metadata = None;
@@ -177,12 +188,13 @@ impl MetadataSingletonInfo {
         let mut info = *self;
 
         if let Some(new_metadata) = new_metadata {
-            let metadata_info = run_metadata_updater(
+            let metadata_info = run_metadata_updater_with_budget(
                 allocator,
                 &self.metadata,
                 self.metadata_updater_puzzle_hash,
                 new_metadata.updater_puzzle_reveal,
                 new_metadata.updater_solution,
+                budget,
             )?;
             info.metadata = metadata_info.new_metadata;
             info.metadata_updater_puzzle_hash = metadata_info.new_updater_puzzle_hash;
@@ -344,15 +356,35 @@ impl MetadataSingleton {
         parent_puzzle: Puzzle,
         parent_solution: NodePtr,
     ) -> Result<Option<Self>, DriverError> {
+        Self::parse_child_with_budget(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            &mut CostBudget::for_runs(1),
+        )
+    }
+
+    /// Parses the child of a [`MetadataSingleton`] like [`parse_child`](Self::parse_child), drawing the cost of
+    /// running the p2 spend and metadata updater from the budget.
+    pub(crate) fn parse_child_with_budget(
+        allocator: &mut Allocator,
+        parent_coin: Coin,
+        parent_puzzle: Puzzle,
+        parent_solution: NodePtr,
+        budget: &mut CostBudget,
+    ) -> Result<Option<Self>, DriverError> {
         let Some((parent, p2_puzzle, p2_solution)) =
             Self::parse(allocator, parent_coin, parent_puzzle, parent_solution)?
         else {
             return Ok(None);
         };
 
-        let child = parent
-            .info
-            .child_from_p2_spend(allocator, Spend::new(p2_puzzle.ptr(), p2_solution))?;
+        let child = parent.info.child_from_p2_spend_with_budget(
+            allocator,
+            Spend::new(p2_puzzle.ptr(), p2_solution),
+            budget,
+        )?;
         Ok(child.map(|(info, create_coin)| parent.child_with(info, create_coin.amount)))
     }
 
