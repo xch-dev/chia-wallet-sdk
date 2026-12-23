@@ -473,12 +473,14 @@ impl Peer {
             data: body.to_bytes()?.into(),
         };
 
-        // The id is assigned after this, since a request that's dropped before it's sent would
-        // otherwise reserve an id that never gets a reply.
+        // Waiting for the rate limit comes last, so that requests which had to wait for an id aren't
+        // all sent at once. The id is only assigned afterwards, since it would stay reserved if the
+        // request was dropped while waiting, even though there's nothing to reply to.
+        let permit = self.0.requests.reserve().await;
         self.wait_for_rate_limit(&message).await;
 
         let (sender, receiver) = oneshot::channel();
-        message.id = Some(self.0.requests.insert(sender).await);
+        message.id = Some(self.0.requests.insert(permit, sender).await);
         self.send_unlimited(&message).await?;
 
         Ok(receiver.await?)
@@ -575,6 +577,7 @@ mod tests {
     use tokio_tungstenite::{accept_async, connect_async};
 
     use super::*;
+    use crate::request_map::MAX_REQUESTS;
 
     /// The full node's side of a connection, which answers requests when it's told to.
     struct Node(WebSocketStream<TcpStream>);
@@ -708,6 +711,30 @@ mod tests {
         assert!(timeout(Duration::from_millis(50), request).await.is_err());
         assert_eq!(peer.0.requests.len().await, 0);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_request_waiting_for_id_does_not_count_towards_rate_limit() -> anyhow::Result<()> {
+        // This is only enough for one request.
+        let frequency = V2_RATE_LIMITS.tx[&ProtocolMessageTypes::RequestChildren].frequency;
+        let options = PeerOptions {
+            rate_limit_factor: 1.0 / frequency,
+            ..PeerOptions::default()
+        };
+        let (peer, _receiver, mut node) = connect(options).await?;
+
+        let mut permits = Vec::new();
+        for _ in 0..MAX_REQUESTS {
+            permits.push(peer.0.requests.reserve().await);
+        }
+        let waiting = peer.request_raw(RequestChildren::new(coin_id(1)));
+        assert!(timeout(Duration::from_millis(50), waiting).await.is_err());
+        drop(permits);
+
+        let next = request(&peer, coin_id(2));
+        let id = timeout(Duration::from_secs(10), node.receive(coin_id(2))).await??;
+        node.reply(id, coin_id(2)).await?;
+        assert_reply(next, coin_id(2)).await
     }
 
     #[tokio::test]
