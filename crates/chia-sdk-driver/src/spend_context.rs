@@ -4,9 +4,9 @@ use std::{
 };
 
 use chia_protocol::{Bytes32, Coin, CoinSpend, Program};
-use chia_sdk_types::{Conditions, Mod, conditions::Memos, run_puzzle};
+use chia_sdk_types::{Conditions, Mod, conditions::Memos, run_puzzle, tree_hash_ptr};
 use clvm_traits::{FromClvm, ToClvm, clvm_quote};
-use clvm_utils::{CurriedProgram, TreeHash, tree_hash};
+use clvm_utils::{CurriedProgram, TreeHash};
 use clvmr::{
     Allocator, NodePtr,
     allocator::Checkpoint,
@@ -138,7 +138,7 @@ impl SpendContext {
 
     /// Calculates the tree hash of the value at a pointer.
     pub fn tree_hash(&self, ptr: NodePtr) -> TreeHash {
-        tree_hash(&self.allocator, ptr)
+        tree_hash_ptr(&self.allocator, ptr)
     }
 
     /// Runs a puzzle with a solution, and returns the output.

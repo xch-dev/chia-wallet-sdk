@@ -2,9 +2,9 @@ use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::{
     LineageProof, Memos, Proof, did::DidSolution, singleton::SingletonSolution,
 };
-use chia_sdk_types::{Condition, Conditions, run_puzzle};
+use chia_sdk_types::{Condition, Conditions, run_puzzle, tree_hash_ptr};
 use clvm_traits::{FromClvm, ToClvm};
-use clvm_utils::{ToTreeHash, tree_hash};
+use clvm_utils::ToTreeHash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
@@ -350,7 +350,7 @@ impl Did {
         let (hint, _) = <(Bytes32, NodePtr)>::from_clvm(allocator, memos)?;
 
         let metadata_ptr = did_layer.metadata.to_clvm(allocator)?;
-        let metadata_hash = tree_hash(allocator, metadata_ptr);
+        let metadata_hash = tree_hash_ptr(allocator, metadata_ptr);
         let did_layer_hashed = did_layer.with_metadata(metadata_hash);
 
         let parent_inner_puzzle_hash = did_layer_hashed.tree_hash().into();

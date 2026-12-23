@@ -9,10 +9,10 @@ use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use chia_sdk_types::{
     Conditions,
     conditions::{TradePrice, TransferNft},
+    tree_hash_ptr,
 };
 use chia_sha2::Sha256;
 use clvm_traits::{ToClvm, clvm_list};
-use clvm_utils::tree_hash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
@@ -444,7 +444,7 @@ pub fn assignment_puzzle_announcement_id(
     let mut hasher = Sha256::new();
     hasher.update(nft_full_puzzle_hash);
     hasher.update([0xad, 0x4c]);
-    hasher.update(tree_hash(&allocator, new_nft_owner_args));
+    hasher.update(tree_hash_ptr(&allocator, new_nft_owner_args));
 
     Bytes32::new(hasher.finalize())
 }

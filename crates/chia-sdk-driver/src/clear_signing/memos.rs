@@ -1,8 +1,7 @@
 use chia_protocol::Bytes32;
 use chia_puzzle_types::Memos;
-use chia_sdk_types::{Condition, conditions::CreateCoin};
+use chia_sdk_types::{Condition, conditions::CreateCoin, tree_hash_ptr};
 use clvm_traits::FromClvm;
-use clvm_utils::tree_hash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{ClawbackV2, RevealedP2Puzzle, Reveals, clear_signing::parse_conditions};
@@ -78,7 +77,7 @@ pub fn parse_memos(
             <(Bytes32, (NodePtr, NodePtr))>::from_clvm(allocator, memos)
         && let Some(conditions) = parse_conditions(allocator, memo)
         && p2_conditions_or_singleton
-            .match_conditions_hash(tree_hash(allocator, memo))
+            .match_conditions_hash(tree_hash_ptr(allocator, memo))
             .is_some()
     {
         return ParsedMemos {
@@ -128,7 +127,7 @@ fn parse_memo_list(allocator: &Allocator, memos: NodePtr) -> Vec<String> {
 mod tests {
     use chialisp::classic::clvm_tools::binutils::assemble;
     use clvm_traits::{ToClvm, clvm_quote};
-    use clvm_utils::ToTreeHash;
+    use clvm_utils::{ToTreeHash, tree_hash};
     use rstest::rstest;
 
     use crate::{P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion};

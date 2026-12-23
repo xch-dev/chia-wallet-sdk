@@ -1,7 +1,6 @@
 use chia_protocol::{Bytes32, CoinSpend};
-use chia_sdk_types::{Condition, default_clvm_flags, is_debug_dialect_enabled};
+use chia_sdk_types::{Condition, default_clvm_flags, is_debug_dialect_enabled, tree_hash_ptr};
 use clvm_traits::{FromClvm, ToClvm};
-use clvm_utils::tree_hash;
 use clvmr::{Allocator, ChiaDialect, dialect::Dialect, run_program};
 use rue_lir::DebugDialect;
 use tracing::debug;
@@ -47,10 +46,9 @@ impl RequiredSignature {
     /// ```
     /// use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend, Program};
     /// use chia_sdk_signer::{AggSigConstants, RequiredSignature, SecpPublicKey};
-    /// use chia_sdk_types::{TESTNET11_CONSTANTS, run_puzzle};
+    /// use chia_sdk_types::{TESTNET11_CONSTANTS, run_puzzle, tree_hash_ptr};
     /// use chia_secp::K1SecretKey;
     /// use clvm_traits::{FromClvm, ToClvm, clvm_list, clvm_quote};
-    /// use clvm_utils::tree_hash;
     /// use clvmr::Allocator;
     ///
     /// let mut allocator = Allocator::new();
@@ -67,7 +65,8 @@ impl RequiredSignature {
     /// )
     /// .to_clvm(&mut allocator)?;
     /// let puzzle_reveal = Program::from_clvm(&allocator, puzzle)?;
-    /// let coin = Coin::new(Bytes32::new([0; 32]), tree_hash(&allocator, puzzle).into(), 1);
+    /// let puzzle_hash = tree_hash_ptr(&allocator, puzzle).into();
+    /// let coin = Coin::new(Bytes32::new([0; 32]), puzzle_hash, 1);
     ///
     /// // Use a placeholder signature in the solution while calculating what to sign.
     /// let placeholder = Bytes::new(vec![0; 64]).to_clvm(&mut allocator)?;
@@ -127,7 +126,7 @@ impl RequiredSignature {
     ) -> Result<Vec<Self>, SignerError> {
         let puzzle = coin_spend.puzzle_reveal.to_clvm(allocator)?;
 
-        let puzzle_hash = Bytes32::from(tree_hash(allocator, puzzle));
+        let puzzle_hash = Bytes32::from(tree_hash_ptr(allocator, puzzle));
         if puzzle_hash != coin_spend.coin.puzzle_hash {
             return Err(SignerError::PuzzleHashMismatch {
                 expected: coin_spend.coin.puzzle_hash,
@@ -199,6 +198,7 @@ mod tests {
     };
     use chia_secp::K1SecretKey;
     use clvm_traits::{clvm_list, clvm_quote};
+    use clvm_utils::tree_hash;
     use clvmr::NodePtr;
     use hex_literal::hex;
 

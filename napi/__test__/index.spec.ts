@@ -19,6 +19,8 @@ import {
   SpendBundle,
   spendBundleCost,
   toHex,
+  treeHashAtom,
+  treeHashPair,
 } from "../index.js";
 
 test("calculate coin id", (t) => {
@@ -471,4 +473,51 @@ test("handle nft metadata nil and populated encodings", (t) => {
   t.true(parsed !== null && bytesEqual(parsed.metadataHash!, metadataHash));
   t.deepEqual(parsed?.licenseUris, ["https://example.com/license.txt"]);
   t.true(parsed !== null && bytesEqual(parsed.licenseHash!, licenseHash));
+});
+
+test("hash a program that shares nodes", (t) => {
+  const clvm = new Clvm();
+
+  let program = clvm.nil();
+  let hash = treeHashAtom(new Uint8Array());
+
+  // Each pair contains the previous one twice, so this stands for a tree with 2^100 leaves
+  for (let i = 0; i < 100; i++) {
+    program = clvm.pair(program, program);
+    hash = treeHashPair(hash, hash);
+  }
+
+  t.true(bytesEqual(program.treeHash(), hash));
+  t.true(bytesEqual(program.puzzle().puzzleHash, hash));
+
+  // The full tree is too large to write out
+  t.throws(() => program.serialize());
+  t.throws(() => program.unparse());
+
+  t.is(clvm.pair(clvm.nil(), clvm.nil()).unparse(), "(())");
+});
+
+test("unparse values of every shape", (t) => {
+  const clvm = new Clvm();
+
+  for (const text of [
+    "()",
+    "1",
+    "-1",
+    '"hello"',
+    "0x00",
+    "0xffffffff",
+    "(a (q . 2) (c 5 ()))",
+    "(a (q 2 5) 1)",
+    "(q 2 3 . 4)",
+    "((a 5 7) (a 5 7) 2 . 9)",
+    "(() ((())))",
+  ]) {
+    t.is(clvm.parse(text).unparse(), text);
+  }
+
+  // Each item is a level of the tree, so this would be too deep to write recursively.
+  const items = 200_000;
+  const list = clvm.deserialize(fromHex("ff80".repeat(items) + "80"));
+  t.is(list.unparse(), `(${"() ".repeat(items - 1)}())`);
 });

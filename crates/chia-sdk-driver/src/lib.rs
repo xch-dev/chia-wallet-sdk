@@ -3,6 +3,7 @@
 #![allow(clippy::large_stack_arrays)]
 #![doc = include_str!("../docs.md")]
 #![cfg_attr(not(test), warn(missing_docs))]
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod action_system;
 mod actions;

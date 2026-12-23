@@ -32,10 +32,11 @@ use chia_sdk_types::{
         PasskeyMemberPuzzleAssert, PreventConditionOpcode, R1Member, R1MemberPuzzleAssert,
         SingletonMember, SingletonMemberWithMode, Timelock,
     },
+    tree_hash_ptr,
 };
 use chia_secp::{K1PublicKey, R1PublicKey};
 use clvm_traits::{FromClvm, ToClvm, apply_constants};
-use clvm_utils::{ToTreeHash, TreeCache, TreeHash, tree_hash_cached};
+use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
@@ -867,10 +868,7 @@ impl MemberMemo<NodePtr> {
             }
         }
 
-        // The cache keeps this linear if the memo shares subtrees.
-        if tree_hash_cached(allocator, self.memo, &mut TreeCache::default())
-            == self.puzzle_hash.into()
-        {
+        if tree_hash_ptr(allocator, self.memo) == self.puzzle_hash.into() {
             return Some(ParsedMember::Custom(self.memo));
         }
 

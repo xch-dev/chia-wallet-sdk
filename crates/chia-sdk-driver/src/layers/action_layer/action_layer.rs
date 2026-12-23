@@ -8,10 +8,10 @@ use chia_sdk_types::{
         DefaultFinalizer1stCurryArgs, DefaultFinalizer2ndCurryArgs, RESERVE_FINALIZER_PUZZLE_HASH,
         RawActionLayerSolution, ReserveFinalizer1stCurryArgs, ReserveFinalizer2ndCurryArgs,
     },
-    run_puzzle,
+    run_puzzle, tree_hash_ptr,
 };
 use clvm_traits::{FromClvm, ToClvm, clvm_tuple, match_tuple};
-use clvm_utils::{CurriedProgram, TreeHash, tree_hash};
+use clvm_utils::{CurriedProgram, TreeHash};
 use clvmr::{Allocator, NodePtr, SExp};
 
 use crate::{DriverError, Layer, Puzzle, Spend, SpendContext};
@@ -451,7 +451,7 @@ where
                     finalizer_1st_curry.args,
                 )?;
 
-                let reserve_amount_from_state_program_hash = tree_hash(
+                let reserve_amount_from_state_program_hash = tree_hash_ptr(
                     allocator,
                     finalizer_1st_curry_args.reserve_amount_from_state_program,
                 );

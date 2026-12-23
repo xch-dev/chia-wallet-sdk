@@ -1,5 +1,6 @@
+use chia_sdk_types::tree_hash_ptr;
 use clvm_traits::{FromClvm, FromClvmError};
-use clvm_utils::{CurriedProgram, ToTreeHash, TreeHash, tree_hash};
+use clvm_utils::{CurriedProgram, ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
 use crate::{DriverError, Layer, SpendContext};
@@ -52,7 +53,7 @@ impl Puzzle {
         CurriedPuzzle::parse(allocator, puzzle).map_or_else(
             || {
                 Self::Raw(RawPuzzle {
-                    puzzle_hash: tree_hash(allocator, puzzle),
+                    puzzle_hash: tree_hash_ptr(allocator, puzzle),
                     ptr: puzzle,
                 })
             },
@@ -144,10 +145,10 @@ impl CurriedPuzzle {
     /// Parses a curried puzzle, returning [`None`] if the puzzle isn't curried.
     pub fn parse(allocator: &Allocator, puzzle: NodePtr) -> Option<Self> {
         let curried = CurriedProgram::from_clvm(allocator, puzzle).ok()?;
-        let mod_hash = tree_hash(allocator, curried.program);
+        let mod_hash = tree_hash_ptr(allocator, curried.program);
         let curried_puzzle_hash = CurriedProgram {
             program: mod_hash,
-            args: tree_hash(allocator, curried.args),
+            args: tree_hash_ptr(allocator, curried.args),
         }
         .tree_hash();
 

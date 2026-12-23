@@ -1,0 +1,7 @@
+[[disallowed-methods]]
+path = "clvm_utils::tree_hash"
+reason = "`chia_sdk_types::tree_hash_ptr` returns the same hash, and only hashes shared nodes once"
+
+[[disallowed-methods]]
+path = "clvm_utils::tree_hash_cached"
+reason = "`chia_sdk_types::tree_hash_ptr` returns the same hash, and only allocates a cache for large values"

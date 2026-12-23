@@ -204,23 +204,24 @@ impl CostBudget {
     }
 }
 
+/// Builds a value where each level is a pair of the level below it with itself, so the tree it stands for has
+/// `2^levels` leaves while the allocator only holds `levels` pairs.
+#[cfg(test)]
+pub(crate) fn shared_tree(allocator: &mut Allocator, levels: usize) -> NodePtr {
+    let mut node = NodePtr::NIL;
+
+    for _ in 0..levels {
+        node = allocator.new_pair(node, node).unwrap();
+    }
+
+    node
+}
+
 #[cfg(test)]
 mod tests {
     use clvm_traits::{ToClvm, clvm_quote};
 
     use super::*;
-
-    /// Builds a value where each level is a pair of the level below it with itself, so the tree it stands for has
-    /// `2^levels` leaves while the allocator only holds `levels` pairs.
-    fn shared_tree(allocator: &mut Allocator, levels: usize) -> NodePtr {
-        let mut node = NodePtr::NIL;
-
-        for _ in 0..levels {
-            node = allocator.new_pair(node, node).unwrap();
-        }
-
-        node
-    }
 
     #[test]
     fn test_charge_tree() -> anyhow::Result<()> {

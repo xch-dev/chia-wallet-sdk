@@ -76,6 +76,7 @@
 //!   `AuctionBidActionArgs`, which run on the action layer. This enables `action-layer`.
 
 #![cfg_attr(not(test), warn(missing_docs))]
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod puzzles;
 
@@ -86,6 +87,7 @@ mod merkle_tree;
 mod payment_assertion;
 mod puzzle_mod;
 mod run_puzzle;
+mod tree_hash;
 
 pub use condition::*;
 pub use constants::*;
@@ -94,6 +96,7 @@ pub use merkle_tree::*;
 pub use payment_assertion::*;
 pub use puzzle_mod::*;
 pub use run_puzzle::*;
+pub use tree_hash::*;
 
 #[doc(hidden)]
 pub mod __internals {
