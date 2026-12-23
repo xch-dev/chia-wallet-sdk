@@ -16,15 +16,15 @@ use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
 use crate::{
-    DriverError, PrecommitCoin, PrecommitLayer, SingletonAction, Slot, Spend, SpendContext,
-    XchandlesConstants, XchandlesPrecommitValue, XchandlesRegistry,
+    CostBudget, DriverError, PrecommitCoin, PrecommitLayer, SingletonAction, Slot, Spend,
+    SpendContext, XchandlesConstants, XchandlesPrecommitValue, XchandlesRegistry,
     XchandlesRegistryCreatedAnnouncementPrefix, XchandlesRegistryReceivedMessagePrefix,
     XchandlesRegistryState,
 };
 
 use super::{
     super::checked_add, XchandlesExpireActionLog, XchandlesPrecommitValueLog, new_expiration,
-    parse_pricing_solution, run_pricing_output,
+    parse_pricing_solution, run_pricing_output_with_budget,
 };
 
 /// The `XCHandles` action that registers an expired handle to a new owner.
@@ -72,6 +72,7 @@ impl XchandlesExpireAction {
     #[allow(clippy::type_complexity)]
     pub(crate) fn representable_slots(
         ctx: &mut SpendContext,
+        budget: &mut CostBudget,
         solution: NodePtr,
     ) -> Result<(Vec<XchandlesHandleSlotValue>, Vec<XchandlesHandleSlotValue>), DriverError> {
         let solution = ctx.extract::<XchandlesExpireActionSolution<
@@ -104,7 +105,7 @@ impl XchandlesExpireAction {
 
         let created_counter = checked_add(solution.counter, 1)?;
         let launcher_ids = solution.other_precommit_data.launcher_ids;
-        let created = new_expiration(ctx, &pricing).map(|expiration| {
+        let created = new_expiration(ctx, budget, &pricing)?.map(|expiration| {
             XchandlesHandleSlotValue::new(
                 created_counter,
                 handle_hash,
@@ -164,6 +165,16 @@ impl XchandlesExpireAction {
         solution: NodePtr,
         state: XchandlesRegistryState,
     ) -> Result<XchandlesExpireActionLog, DriverError> {
+        Self::get_log_with_budget(ctx, &mut CostBudget::for_runs(1), solution, state)
+    }
+
+    /// Parses an action solution like [`get_log`](Self::get_log), and charges the pricing puzzle to the budget.
+    pub(crate) fn get_log_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        solution: NodePtr,
+        state: XchandlesRegistryState,
+    ) -> Result<XchandlesExpireActionLog, DriverError> {
         let solution = ctx.extract::<XchandlesExpireActionSolution<
             NodePtr,
             NodePtr,
@@ -175,6 +186,7 @@ impl XchandlesExpireAction {
 
         let pricing_solution = parse_pricing_solution(
             ctx,
+            budget,
             solution.expired_handle_pricing_puzzle_and_solution.solution,
         )?;
 
@@ -188,8 +200,9 @@ impl XchandlesExpireAction {
             solution.old_rest.resolved_launcher_id,
         );
 
-        let (total_price, registered_time) = run_pricing_output(
+        let (total_price, registered_time) = run_pricing_output_with_budget(
             ctx,
+            budget,
             solution.expired_handle_pricing_puzzle_and_solution.puzzle,
             solution.expired_handle_pricing_puzzle_and_solution.solution,
         )?;

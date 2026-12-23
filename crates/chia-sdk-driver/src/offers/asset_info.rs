@@ -92,17 +92,21 @@ impl AssetInfo {
         &self,
         settlement_puzzle_hash: Bytes32,
     ) -> Result<Option<Bytes32>, DriverError> {
-        if settlement_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into() {
-            return Ok(None);
-        }
-
-        self.cats
-            .keys()
-            .find(|&&asset_id| {
-                self.settlement_puzzle_hash(Some(asset_id)).ok() == Some(settlement_puzzle_hash)
-            })
-            .map(|&asset_id| Some(asset_id))
+        self.settlement_asset_ids()?
+            .remove(&settlement_puzzle_hash)
             .ok_or(DriverError::UnknownSettlementAsset(settlement_puzzle_hash))
+    }
+
+    /// The asset id of each known CAT, and `None` for XCH, by the puzzle hash of its settlement coins. This is faster
+    /// than calling [`settlement_asset_id`](Self::settlement_asset_id) many times.
+    pub(crate) fn settlement_asset_ids(
+        &self,
+    ) -> Result<HashMap<Bytes32, Option<Bytes32>>, DriverError> {
+        [None]
+            .into_iter()
+            .chain(self.cats.keys().copied().map(Some))
+            .map(|asset_id| Ok((self.settlement_puzzle_hash(asset_id)?, asset_id)))
+            .collect()
     }
 
     /// Adds the info of a CAT.
@@ -297,5 +301,31 @@ impl MetadataSingletonAssetInfo {
             metadata,
             metadata_updater_puzzle_hash,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_settlement_asset_id() -> anyhow::Result<()> {
+        let asset_ids = [Bytes32::new([1; 32]), Bytes32::new([2; 32])];
+        let mut asset_info = AssetInfo::new();
+        asset_info.insert_cat(asset_ids[0], CatAssetInfo::new(None))?;
+        asset_info.insert_cat(asset_ids[1], CatAssetInfo::new(Some(Bytes32::new([3; 32]))))?;
+
+        for asset_id in [None, Some(asset_ids[0]), Some(asset_ids[1])] {
+            let puzzle_hash = asset_info.settlement_puzzle_hash(asset_id)?;
+            assert_eq!(asset_info.settlement_asset_id(puzzle_hash)?, asset_id);
+        }
+
+        let unknown = Bytes32::new([4; 32]);
+        assert!(matches!(
+            asset_info.settlement_asset_id(unknown),
+            Err(DriverError::UnknownSettlementAsset(puzzle_hash)) if puzzle_hash == unknown
+        ));
+
+        Ok(())
     }
 }

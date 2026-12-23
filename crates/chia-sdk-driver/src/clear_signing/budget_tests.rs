@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use chia_consensus::opcodes::AGG_SIG_COST;
 use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend, Program};
 use chia_puzzle_types::{
     Memos,
@@ -26,14 +27,14 @@ use clvm_utils::ToTreeHash;
 use clvmr::{NodePtr, reduction::Reduction};
 
 use super::children::{CHILD_COST, charge_and_parse_memos};
-use crate::cost_budget::{AGG_SIG_COST, CostBudget};
 use crate::{
     Action, BagAsset, BagFormat, BagPayment, BulletinLayer, CLEAR_SIGNING_DEFAULT_MAX_COST,
     CLEAR_SIGNING_DEFAULT_MAX_REVEAL_BYTES, CLEAR_SIGNING_DEFAULT_MAX_REVEALS, ClawbackV2,
-    ClearSigningLimits, DriverError, HashedPtr, Id, Layer, NftInfo, P2ConditionsOrSingleton,
-    P2ConditionsOrSingletonVersion, ParsedAsset, Puzzle, RevealedControlledVault, Reveals,
-    STEP_COST, SecureTheBag, Spend, SpendContext, TestP2Puzzle, TestVault, TransferType,
-    VAULT_AMOUNT, VaultTransaction, parse_children, parse_spend, parse_vault_transaction,
+    ClearSigningLimits, CostBudget, DriverError, HashedPtr, Id, Layer, NftInfo,
+    P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, ParsedAsset, Puzzle,
+    RevealedControlledVault, Reveals, STEP_COST, SecureTheBag, Spend, SpendContext, TestP2Puzzle,
+    TestVault, TransferType, VAULT_AMOUNT, VaultTransaction, parse_children, parse_spend,
+    parse_vault_transaction,
 };
 use crate::{Cat, CatInfo, CatSpend, Nft, SingletonInfo};
 use chia_puzzle_types::{LineageProof, Proof};
@@ -547,9 +548,9 @@ fn children_cost(ctx: &mut SpendContext, reveals: &mut Reveals, coin_id: Bytes32
         .conditions()
         .to_vec();
 
-    let before = reveals.budget_mut().remaining().unwrap();
+    let before = reveals.budget_mut().remaining();
     parse_children(reveals, ctx, &parsed.asset, spend, &conditions)?;
-    Ok(before - reveals.budget_mut().remaining().unwrap())
+    Ok(before - reveals.budget_mut().remaining())
 }
 
 /// The coin spend in the transaction whose coin has the puzzle hash of an asset, rather than of the vault.
@@ -1224,13 +1225,13 @@ fn test_fixed_conditions_in_memos_are_charged() -> Result<()> {
 
     // Without the reveal, the memos aren't parsed as fixed conditions, so nothing is charged.
     let mut reveals = Reveals::default();
-    let before = reveals.budget_mut().remaining().unwrap();
+    let before = reveals.budget_mut().remaining();
     charge_and_parse_memos(&mut reveals, &ctx, create_coin, false)?;
-    assert_eq!(reveals.budget_mut().remaining().unwrap(), before);
+    assert_eq!(reveals.budget_mut().remaining(), before);
 
     reveals.reveal_p2_conditions_or_singleton(p2);
     charge_and_parse_memos(&mut reveals, &ctx, create_coin, false)?;
-    assert!(before - reveals.budget_mut().remaining().unwrap() >= AGG_SIGS * AGG_SIG_COST);
+    assert!(before - reveals.budget_mut().remaining() >= AGG_SIGS * AGG_SIG_COST);
 
     Ok(())
 }
@@ -1256,7 +1257,7 @@ fn agg_sigs(ctx: &mut SpendContext, count: u64, rest: &Conditions) -> Result<Nod
 fn charged(f: impl FnOnce(&mut CostBudget) -> Result<()>) -> Result<u64> {
     let mut budget = CostBudget::new(u64::MAX);
     f(&mut budget)?;
-    Ok(u64::MAX - budget.remaining().unwrap())
+    Ok(u64::MAX - budget.remaining())
 }
 
 #[test]
@@ -1347,9 +1348,9 @@ fn test_agg_sigs_in_delegated_puzzles_are_charged() -> Result<()> {
     // A delegated puzzle, which is parsed as a quoted list of conditions.
     let delegated_puzzle = ctx.alloc(&clvm_quote!(conditions))?;
     let mut reveals = Reveals::default();
-    let before = reveals.budget_mut().remaining().unwrap();
+    let before = reveals.budget_mut().remaining();
     reveals.charge_delegated_puzzles(&ctx, delegated_puzzle)?;
-    assert!(before - reveals.budget_mut().remaining().unwrap() >= AGG_SIGS * AGG_SIG_COST);
+    assert!(before - reveals.budget_mut().remaining() >= AGG_SIGS * AGG_SIG_COST);
 
     Ok(())
 }

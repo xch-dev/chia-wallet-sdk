@@ -359,7 +359,7 @@ impl Nft {
             parent_coin,
             parent_puzzle,
             parent_solution,
-            &mut CostBudget::unmetered(),
+            &mut CostBudget::for_runs(1),
         )
         .map(|parsed| parsed.map(|(nft, _)| nft))
     }

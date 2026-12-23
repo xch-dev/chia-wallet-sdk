@@ -25,7 +25,10 @@ mod spend_with_conditions;
 pub use action_system::*;
 pub use actions::*;
 pub use clear_signing::*;
-pub(crate) use cost_budget::{CostBudget, STEP_COST};
+pub use cost_budget::run_conditions;
+pub(crate) use cost_budget::{
+    CostBudget, PUZZLE_HASH_COST, STEP_COST, is_over_budget, ok_within_budget,
+};
 pub use driver_error::*;
 pub use hashed_ptr::*;
 pub use internal_custody::*;

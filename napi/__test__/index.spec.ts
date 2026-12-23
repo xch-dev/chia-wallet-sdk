@@ -12,6 +12,7 @@ import {
   HandleNftMetadata,
   NftMetadata,
   NftMint,
+  P2ParentCoin,
   PublicKey,
   SecretKey,
   Signature,
@@ -520,4 +521,48 @@ test("unparse values of every shape", (t) => {
   const items = 200_000;
   const list = clvm.deserialize(fromHex("ff80".repeat(items) + "80"));
   t.is(list.unparse(), `(${"() ".repeat(items - 1)}())`);
+});
+
+test("only parse values that can be serialized", (t) => {
+  const clvm = new Clvm();
+
+  // The list has the same value many times, and parsing it copies each of them
+  const value = clvm.string("a".repeat(10_000));
+  const repeat = (count: number) => clvm.list(Array(count).fill(value));
+
+  const metadata = (count: number) =>
+    clvm.list([clvm.pair(clvm.string("u"), repeat(count))]);
+  t.is(metadata(100).parseNftMetadata()?.dataUris.length, 100);
+  t.is(metadata(1000).parseNftMetadata(), null);
+
+  t.is(metadata(100).parseHandleNftMetadata()?.imageUris.length, 100);
+  t.is(metadata(1000).parseHandleNftMetadata(), null);
+
+  const merkleRoot = (count: number) =>
+    clvm.pair(
+      clvm.int(-13n),
+      clvm.pair(clvm.atom(new Uint8Array(32)), repeat(count)),
+    );
+  t.is(merkleRoot(100).parseUpdateDatastoreMerkleRoot()?.memos.length, 100);
+  t.is(merkleRoot(1000).parseUpdateDatastoreMerkleRoot(), null);
+});
+
+test("parse the memos of a p2 parent coin", (t) => {
+  const clvm = new Clvm();
+  const value = clvm.string("a".repeat(10_000));
+
+  const parse = (count: number) => {
+    const createCoin = clvm.createCoin(
+      P2ParentCoin.puzzleHash(null),
+      1n,
+      clvm.list(Array(count).fill(value)),
+    );
+    const puzzle = clvm.pair(clvm.int(1n), clvm.list([createCoin])).puzzle();
+    const coin = new Coin(new Uint8Array(32), puzzle.puzzleHash, 1n);
+    return puzzle.parseChildP2Parent(coin, clvm.nil());
+  };
+
+  t.is(parse(100)?.p2ParentCoin.coin.amount, 1n);
+  t.is(parse(100)?.memos.length, 100);
+  t.throws(() => parse(1000));
 });

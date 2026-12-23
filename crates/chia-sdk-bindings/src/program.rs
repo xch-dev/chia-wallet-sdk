@@ -53,6 +53,12 @@ pub(crate) fn check_context(
     Ok(())
 }
 
+/// Whether the full tree of a value is small enough to be serialized. Values can share nodes, so parsing one into a type
+/// that copies what's in it could otherwise take far more memory than the value does.
+pub(crate) fn is_serializable(ctx: &SpendContext, node: NodePtr) -> bool {
+    node_to_bytes(ctx, node).is_ok()
+}
+
 /// Writes a value as text, like `disassemble` in `chialisp` does. That's recursive, even for each item of a list, so a
 /// long list would overflow the stack.
 fn disassemble(allocator: &Allocator, node: NodePtr) -> String {
@@ -390,6 +396,9 @@ impl Program {
 
     pub fn parse_nft_metadata(&self) -> Result<Option<NftMetadata>> {
         let ctx = self.0.lock().unwrap();
+        if !is_serializable(&ctx, self.1) {
+            return Ok(None);
+        }
         let value = NftMetadata::from_clvm(&**ctx, self.1);
         Ok(value.ok())
     }
@@ -406,6 +415,9 @@ impl Program {
 
     pub fn parse_handle_nft_metadata(&self) -> Result<Option<HandleNftMetadata>> {
         let ctx = self.0.lock().unwrap();
+        if !is_serializable(&ctx, self.1) {
+            return Ok(None);
+        }
         let value = HandleNftMetadata::from_clvm(&**ctx, self.1);
         Ok(value.ok())
     }

@@ -31,6 +31,9 @@ pub struct ParsedMemos {
 /// If `requires_hint` is true (for CATs and NFTs), a leading 32 byte memo is treated as the hint and removed. It's also
 /// used as the [`hinted`](ClawbackV2::hinted) flag of a clawback, which must match the coin's puzzle hash. The hint is
 /// always removed when a clawback or fixed conditions memo follows it.
+///
+/// Every memo is copied, so memos that share nodes can take much more memory than they do in the allocator. The memos of
+/// a puzzle's output need to be limited before calling this, which clear signing does with its cost budget.
 pub fn parse_memos(
     reveals: &Reveals,
     allocator: &Allocator,

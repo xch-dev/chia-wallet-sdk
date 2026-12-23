@@ -16,6 +16,8 @@ pub(crate) use canonical::Canonical;
 pub use list::*;
 pub use messages::*;
 
+// `CostBudget::charge_conditions` in `chia-sdk-driver` limits how much parsing a list of conditions can copy. If a field
+// can be any size and isn't a `T` (such as `Bytes` or a `Vec`), it has to be charged there.
 conditions! {
     /// A condition that can be output by a puzzle, parsed into its typed representation.
     ///

@@ -3,7 +3,10 @@ import test from "ava";
 import {
   AggSigConstants,
   Clvm,
+  Coin,
+  CoinSpend,
   ConsensusConstants,
+  fromHex,
   k1MemberHash,
   K1Pair,
   MemberConfig,
@@ -265,4 +268,26 @@ test("sign and validate a spend on a custom network", (t) => {
 
   sim.newTransaction(new SpendBundle(coinSpends, sign(sim.aggSigConstants())));
   t.is(sim.unspentCoins(alice.puzzleHash, false).length, 1);
+});
+
+test("limit the total cost of calculating required signatures", (t) => {
+  const clvm = new Clvm();
+
+  // An operator that consensus doesn't know, which does nothing but cost 3 billion.
+  const costly = (rest: string) => `ff04ffff85b2d05dff0080ff${rest}80`;
+  const puzzle = clvm.deserialize(
+    fromHex(`ff02ffff01ff0180ff${costly(costly("80"))}80`),
+  );
+  const coin = new Coin(new Uint8Array(32), puzzle.treeHash(), 1n);
+  const coinSpend = new CoinSpend(
+    coin,
+    puzzle.serialize(),
+    clvm.nil().serialize(),
+  );
+  const constants = AggSigConstants.mainnet();
+
+  t.is(clvm.requiredSignatures([coinSpend], constants).bls.length, 0);
+  t.throws(() => clvm.requiredSignatures([coinSpend, coinSpend], constants), {
+    message: /cost/i,
+  });
 });

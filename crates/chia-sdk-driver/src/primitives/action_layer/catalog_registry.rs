@@ -3,17 +3,19 @@ use chia_protocol::{Bytes32, Coin, CoinSpend, SpendBundle};
 use chia_puzzle_types::{LineageProof, Proof, singleton::SingletonSolution};
 use chia_sdk_types::puzzles::{CatalogSlotValue, SlotInfo};
 use clvm_traits::{clvm_tuple, match_tuple};
-use clvm_utils::{ToTreeHash, TreeHash};
+use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 
 use crate::{
     ActionLayer, ActionLayerSolution, ActionSingleton, CatalogActionLog,
     CatalogDelegatedStateActionLog, CatalogRefundAction, CatalogRegisterAction,
-    CatalogUnparsedActionLog, DelegatedStateAction, DriverError, Layer, Puzzle, SingletonAction,
-    Spend, SpendContext, parse_singleton_solution,
+    CatalogUnparsedActionLog, CostBudget, DelegatedStateAction, DriverError, Layer, Puzzle,
+    SingletonAction, Spend, SpendContext, is_over_budget, parse_singleton_solution,
 };
 
-use super::{CatalogRegistryConstants, CatalogRegistryInfo, CatalogRegistryState, Slot};
+use super::{
+    ActionIdentifier, CatalogRegistryConstants, CatalogRegistryInfo, CatalogRegistryState, Slot,
+};
 
 /// The actions queued for the next spend of a [`CatalogRegistry`], and their effects.
 #[derive(Debug, Clone)]
@@ -78,6 +80,41 @@ pub struct CatalogRegistry {
     pub pending_spend: CatalogPendingSpendInfo,
 }
 
+/// How many times parsing a spend can use up the cost that it has in a block: once to select the actions and parse
+/// their proofs, and once to run them.
+const SPEND_RUNS: u64 = 2;
+
+/// Which of the actions an action puzzle is.
+#[derive(Debug, Clone, Copy)]
+enum ActionKind {
+    Register,
+    Refund,
+    DelegatedState,
+}
+
+impl ActionKind {
+    /// Hashes each of the actions, to identify the ones in a spend.
+    fn identifier(constants: &CatalogRegistryConstants) -> ActionIdentifier<Self> {
+        ActionIdentifier::new(vec![
+            (
+                CatalogRegisterAction::from_constants(constants).tree_hash(),
+                Self::Register,
+            ),
+            (
+                CatalogRefundAction::from_constants(constants).tree_hash(),
+                Self::Refund,
+            ),
+            (
+                <DelegatedStateAction as SingletonAction<CatalogRegistry>>::from_constants(
+                    constants,
+                )
+                .tree_hash(),
+                Self::DelegatedState,
+            ),
+        ])
+    }
+}
+
 impl CatalogRegistry {
     /// Creates a new [`CatalogRegistry`] with no pending actions.
     pub fn new(coin: Coin, proof: Proof, info: CatalogRegistryInfo) -> Self {
@@ -114,17 +151,20 @@ impl CatalogRegistry {
         ),
         DriverError,
     > {
-        let (new_state_and_ephemeral, action_puzzle_hash) =
-            Self::run_action(ctx, action_spend, current_state_and_ephemeral)?;
+        let (_, action) = ActionKind::identifier(&constants).identify(ctx, action_spend.puzzle)?;
+        let new_state_and_ephemeral = Self::run_action(
+            ctx,
+            &mut CostBudget::for_runs(1),
+            action_spend,
+            current_state_and_ephemeral,
+        )?;
 
         let log = Self::action_log(
             ctx,
             action_spend.solution,
-            action_puzzle_hash,
+            action,
             (current_state_and_ephemeral.1, new_state_and_ephemeral.1),
-            constants,
-        )?
-        .ok_or(DriverError::InvalidMerkleProof)?;
+        )?;
 
         let mut created_slots = vec![];
         let mut spent_slots = vec![];
@@ -135,68 +175,81 @@ impl CatalogRegistry {
         Ok((new_state_and_ephemeral, log, created_slots, spent_slots))
     }
 
-    /// Runs an action, and returns the new state and the action's puzzle hash.
+    /// Runs an action, and returns the new state.
     fn run_action(
         ctx: &mut SpendContext,
+        budget: &mut CostBudget,
         action_spend: Spend,
         current_state_and_ephemeral: (NodePtr, CatalogRegistryState),
-    ) -> Result<((NodePtr, CatalogRegistryState), TreeHash), DriverError> {
+    ) -> Result<(NodePtr, CatalogRegistryState), DriverError> {
         let actual_solution = ctx.alloc(&clvm_tuple!(
             current_state_and_ephemeral,
             action_spend.solution
         ))?;
 
-        let output = ctx.run(action_spend.puzzle, actual_solution)?;
+        let output = budget.run(ctx, action_spend.puzzle, actual_solution)?;
         let (new_state_and_ephemeral, _) =
             ctx.extract::<match_tuple!((NodePtr, CatalogRegistryState), NodePtr)>(output)?;
 
-        Ok((new_state_and_ephemeral, ctx.tree_hash(action_spend.puzzle)))
+        Ok(new_state_and_ephemeral)
     }
 
-    /// Parses an action that has been run. Returns [`None`] if it isn't one of the registry's actions.
+    /// Parses an action that has been run.
     fn action_log(
         ctx: &mut SpendContext,
         solution: NodePtr,
-        action_puzzle_hash: TreeHash,
+        action: ActionKind,
         (old_state, new_state): (CatalogRegistryState, CatalogRegistryState),
-        constants: CatalogRegistryConstants,
-    ) -> Result<Option<CatalogActionLog>, DriverError> {
-        let register_action = CatalogRegisterAction::from_constants(&constants);
-        let register_hash = register_action.tree_hash();
-
-        let refund_action = CatalogRefundAction::from_constants(&constants);
-        let refund_hash = refund_action.tree_hash();
-
-        let delegated_state_action =
-            <DelegatedStateAction as SingletonAction<CatalogRegistry>>::from_constants(&constants);
-        let delegated_state_hash = delegated_state_action.tree_hash();
-
-        let log = if action_puzzle_hash == register_hash {
-            CatalogActionLog::Register(CatalogRegisterAction::get_log(
+    ) -> Result<CatalogActionLog, DriverError> {
+        Ok(match action {
+            ActionKind::Register => CatalogActionLog::Register(CatalogRegisterAction::get_log(
                 ctx,
                 solution,
                 old_state.registration_price,
-            )?)
-        } else if action_puzzle_hash == refund_hash {
-            CatalogActionLog::Refund(CatalogRefundAction::get_log(ctx, solution, old_state)?)
-        } else if action_puzzle_hash == delegated_state_hash {
-            CatalogActionLog::DelegatedState(CatalogDelegatedStateActionLog {
-                old_state,
-                new_state,
-            })
-        } else {
-            return Ok(None);
-        };
-
-        Ok(Some(log))
+            )?),
+            ActionKind::Refund => {
+                CatalogActionLog::Refund(CatalogRefundAction::get_log(ctx, solution, old_state)?)
+            }
+            ActionKind::DelegatedState => {
+                CatalogActionLog::DelegatedState(CatalogDelegatedStateActionLog {
+                    old_state,
+                    new_state,
+                })
+            }
+        })
     }
 
     /// Parses all of the actions in an action-layer inner solution into a [`CatalogPendingSpendInfo`].
     ///
     /// An action that runs but can't be parsed is included as a [`CatalogActionLog::Unparsed`], and
     /// its slots are left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DriverError::CostBudgetExceeded`] if the actions cost more to parse than any that fit in a block, rather
+    /// than leaving out the ones after that. Also returns an error if an action fails, or isn't one of the registry's actions.
     pub fn pending_info_from_spend(
         ctx: &mut SpendContext,
+        inner_solution: NodePtr,
+        initial_state: CatalogRegistryState,
+        constants: CatalogRegistryConstants,
+        signature: Signature,
+    ) -> Result<CatalogPendingSpendInfo, DriverError> {
+        Self::pending_info_with_budget(
+            ctx,
+            &mut CostBudget::for_runs(SPEND_RUNS),
+            inner_solution,
+            initial_state,
+            constants,
+            signature,
+        )
+    }
+
+    /// Parses all of the actions like [`pending_info_from_spend`](Self::pending_info_from_spend), and charges them to
+    /// the budget.
+    fn pending_info_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
         inner_solution: NodePtr,
         initial_state: CatalogRegistryState,
         constants: CatalogRegistryConstants,
@@ -209,23 +262,27 @@ impl CatalogRegistry {
         let mut state_incl_ephemeral: (NodePtr, CatalogRegistryState) =
             (NodePtr::NIL, initial_state);
 
-        let inner_solution = ActionLayer::<CatalogRegistryState, NodePtr>::parse_spend_solution(
-            ctx,
-            inner_solution,
-        )?;
+        let inner_solution =
+            ActionLayer::<CatalogRegistryState, NodePtr>::parse_spend_solution_with_budget(
+                ctx,
+                budget,
+                inner_solution,
+            )?;
+
+        let mut identifier = ActionKind::identifier(&constants);
 
         for raw_action in &inner_solution.action_spends {
-            let (new_state, action_puzzle_hash) =
-                Self::run_action(ctx, *raw_action, state_incl_ephemeral)?;
+            let (action_puzzle_hash, action) = identifier.identify(ctx, raw_action.puzzle)?;
+            let new_state = Self::run_action(ctx, budget, *raw_action, state_incl_ephemeral)?;
 
             let log = match Self::action_log(
                 ctx,
                 raw_action.solution,
-                action_puzzle_hash,
+                action,
                 (state_incl_ephemeral.1, new_state.1),
-                constants,
             ) {
-                Ok(log) => log.ok_or(DriverError::InvalidMerkleProof)?,
+                Ok(log) => log,
+                Err(error) if is_over_budget(&error) => return Err(error),
                 Err(error) => CatalogActionLog::Unparsed(CatalogUnparsedActionLog {
                     action_puzzle_hash: action_puzzle_hash.into(),
                     error: error.to_string(),
@@ -263,6 +320,24 @@ impl CatalogRegistry {
         constants: CatalogRegistryConstants,
         signature: Signature,
     ) -> Result<Option<Self>, DriverError> {
+        Self::from_spend_with_budget(
+            ctx,
+            &mut CostBudget::for_runs(SPEND_RUNS),
+            spend,
+            constants,
+            signature,
+        )
+    }
+
+    /// Parses a spend like [`from_spend`](Self::from_spend), and charges it to the budget. All of the spends in a mempool
+    /// item have to fit in the same block, so they share it.
+    fn from_spend_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        spend: &CoinSpend,
+        constants: CatalogRegistryConstants,
+        signature: Signature,
+    ) -> Result<Option<Self>, DriverError> {
         let coin = spend.coin;
 
         if coin.amount != 1 {
@@ -280,8 +355,9 @@ impl CatalogRegistry {
         let solution = parse_singleton_solution(ctx, solution_ptr)?;
         let proof = solution.lineage_proof;
 
-        let pending_spend = Self::pending_info_from_spend(
+        let pending_spend = Self::pending_info_with_budget(
             ctx,
+            budget,
             solution.inner_solution,
             info.state,
             constants,
@@ -366,12 +442,17 @@ impl CatalogRegistry {
         mempool_item: SpendBundle,
         constants: CatalogRegistryConstants,
     ) -> Result<Option<Self>, DriverError> {
+        let mut budget = CostBudget::for_runs(SPEND_RUNS);
         let mut registry = None;
 
         for spend in &mempool_item.coin_spends {
-            if let Some(parsed_registry) =
-                Self::from_spend(ctx, spend, constants, Signature::default())?
-            {
+            if let Some(parsed_registry) = Self::from_spend_with_budget(
+                ctx,
+                &mut budget,
+                spend,
+                constants,
+                Signature::default(),
+            )? {
                 registry = Some(parsed_registry);
                 break;
             }
@@ -388,8 +469,9 @@ impl CatalogRegistry {
             .iter()
             .find(|c| c.coin.amount != 0 && c.coin.parent_coin_info == registry.coin.coin_id())
         {
-            let Some(new_registry) = Self::from_spend(
+            let Some(new_registry) = Self::from_spend_with_budget(
                 ctx,
+                &mut budget,
                 registry_spend,
                 registry.info.constants,
                 Signature::default(),

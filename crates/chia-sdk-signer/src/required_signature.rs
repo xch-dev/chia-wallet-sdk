@@ -1,16 +1,19 @@
+use chia_consensus::opcodes::{AGG_SIG_COST, AGG_SIG_ME, AGG_SIG_PARENT};
 use chia_protocol::{Bytes32, CoinSpend};
-use chia_sdk_types::{Condition, default_clvm_flags, is_debug_dialect_enabled, tree_hash_ptr};
+use chia_sdk_types::{
+    Condition, MAINNET_CONSTANTS, default_clvm_flags, is_debug_dialect_enabled, tree_hash_ptr,
+};
 use clvm_traits::{FromClvm, ToClvm};
-use clvmr::{Allocator, ChiaDialect, dialect::Dialect, run_program};
+use clvmr::{
+    Allocator, ChiaDialect, NodePtr, dialect::Dialect, error::EvalErr, reduction::Reduction,
+    run_program,
+};
 use rue_lir::DebugDialect;
 use tracing::debug;
 
 use crate::{
     AggSigConstants, RequiredBlsSignature, RequiredSecpSignature, SecpDialect, SignerError,
 };
-
-/// The maximum cost allowed when running a puzzle to calculate required signatures.
-const MAX_COST: u64 = 11_000_000_000;
 
 /// A signature that must be provided for a coin spend to be valid.
 ///
@@ -38,6 +41,9 @@ impl RequiredSignature {
     /// The puzzle reveal must hash to the coin's puzzle hash, otherwise
     /// [`SignerError::PuzzleHashMismatch`] is returned. This prevents a malicious
     /// spend from using a fake puzzle to request a signature that is valid for the real coin.
+    ///
+    /// Running the puzzle and its `AGG_SIG_*` conditions can't cost more than a block allows, otherwise
+    /// [`SignerError::Eval`] is returned with [`EvalErr::CostExceeded`].
     ///
     /// # Example
     ///
@@ -94,11 +100,33 @@ impl RequiredSignature {
         coin_spend: &CoinSpend,
         constants: &AggSigConstants,
     ) -> Result<Vec<Self>, SignerError> {
+        let mut remaining_cost = MAINNET_CONSTANTS.max_block_cost_clvm;
+        Self::from_coin_spend_with_cost(allocator, coin_spend, constants, &mut remaining_cost)
+    }
+
+    /// Calculates the required signatures like [`from_coin_spend`](Self::from_coin_spend), and subtracts the cost of
+    /// doing so from `remaining_cost`.
+    ///
+    /// Use the same `remaining_cost` for every coin spend in a transaction, starting with the maximum CLVM cost of a
+    /// block (`max_block_cost_clvm` in the consensus constants). This is what
+    /// [`from_coin_spends`](Self::from_coin_spends) does, but calling this directly shows which coin spend needs each
+    /// signature. Fails with [`EvalErr::CostExceeded`] if there isn't enough cost left.
+    pub fn from_coin_spend_with_cost(
+        allocator: &mut Allocator,
+        coin_spend: &CoinSpend,
+        constants: &AggSigConstants,
+        remaining_cost: &mut u64,
+    ) -> Result<Vec<Self>, SignerError> {
         if is_debug_dialect_enabled() {
             let dialect = DebugDialect::new(default_clvm_flags(), false);
 
-            let result =
-                Self::from_coin_spend_with_dialect(allocator, coin_spend, constants, &dialect);
+            let result = Self::from_coin_spend_with_dialect(
+                allocator,
+                coin_spend,
+                constants,
+                &dialect,
+                remaining_cost,
+            );
 
             if result.is_err() {
                 let coin_id = coin_spend.coin.coin_id();
@@ -114,6 +142,7 @@ impl RequiredSignature {
                 coin_spend,
                 constants,
                 &ChiaDialect::new(default_clvm_flags()),
+                remaining_cost,
             )
         }
     }
@@ -123,6 +152,7 @@ impl RequiredSignature {
         coin_spend: &CoinSpend,
         constants: &AggSigConstants,
         dialect: &D,
+        remaining_cost: &mut u64,
     ) -> Result<Vec<Self>, SignerError> {
         let puzzle = coin_spend.puzzle_reveal.to_clvm(allocator)?;
 
@@ -136,13 +166,24 @@ impl RequiredSignature {
 
         let solution = coin_spend.solution.to_clvm(allocator)?;
         let dialect = SecpDialect::new(dialect);
-        let output = run_program(allocator, &dialect, puzzle, solution, MAX_COST)?.1;
-        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
+
+        // A maximum cost of 0 means that there's no limit, so it must not be passed to CLVM.
+        if *remaining_cost == 0 {
+            return Err(EvalErr::CostExceeded.into());
+        }
+
+        let Reduction(cost, output) =
+            run_program(allocator, &dialect, puzzle, solution, *remaining_cost)?;
+        charge(remaining_cost, cost)?;
 
         let mut result = Vec::new();
 
-        for condition in conditions {
-            let Some(agg_sig) = condition.into_agg_sig() else {
+        for condition in agg_sig_conditions(allocator, output)? {
+            charge(remaining_cost, AGG_SIG_COST)?;
+
+            let Some(agg_sig) =
+                Condition::<NodePtr>::from_clvm(allocator, condition)?.into_agg_sig()
+            else {
                 continue;
             };
 
@@ -170,18 +211,46 @@ impl RequiredSignature {
     /// aggregated signature for the spend bundle. Any [`RequiredSignature::Secp`] items must
     /// be signed separately and placed in the solutions instead.
     ///
-    /// See [`RequiredSignature::from_coin_spend`] for the errors that can occur.
+    /// See [`RequiredSignature::from_coin_spend`] for the errors that can occur. The limit on the cost is
+    /// for all of the coin spends in total, since they have to fit in a block together.
     pub fn from_coin_spends(
         allocator: &mut Allocator,
         coin_spends: &[CoinSpend],
         constants: &AggSigConstants,
     ) -> Result<Vec<Self>, SignerError> {
+        let mut remaining_cost = MAINNET_CONSTANTS.max_block_cost_clvm;
         let mut required_signatures = Vec::new();
         for coin_spend in coin_spends {
-            required_signatures.extend(Self::from_coin_spend(allocator, coin_spend, constants)?);
+            required_signatures.extend(Self::from_coin_spend_with_cost(
+                allocator,
+                coin_spend,
+                constants,
+                &mut remaining_cost,
+            )?);
         }
         Ok(required_signatures)
     }
+}
+
+/// Finds the `AGG_SIG_*` conditions in the output of a puzzle, without parsing them or the other conditions, whose values
+/// can be large.
+fn agg_sig_conditions(allocator: &Allocator, output: NodePtr) -> Result<Vec<NodePtr>, SignerError> {
+    let mut conditions = Vec::<NodePtr>::from_clvm(allocator, output)?;
+
+    conditions.retain(|&condition| {
+        <(u16, NodePtr)>::from_clvm(allocator, condition)
+            .is_ok_and(|(opcode, _)| (AGG_SIG_PARENT..=AGG_SIG_ME).contains(&opcode))
+    });
+
+    Ok(conditions)
+}
+
+/// Subtracts the cost from what's left, or returns [`EvalErr::CostExceeded`] if it's more than that.
+fn charge(remaining_cost: &mut u64, cost: u64) -> Result<(), SignerError> {
+    *remaining_cost = remaining_cost
+        .checked_sub(cost)
+        .ok_or(EvalErr::CostExceeded)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -192,14 +261,12 @@ mod tests {
     use chia_protocol::{Bytes, Coin, Program};
     use chia_puzzle_types::DeriveSynthetic;
     use chia_sdk_types::{
-        MAINNET_CONSTANTS,
         conditions::{AggSig, AggSigKind},
         consensus_flags,
     };
     use chia_secp::K1SecretKey;
     use clvm_traits::{clvm_list, clvm_quote};
     use clvm_utils::tree_hash;
-    use clvmr::NodePtr;
     use hex_literal::hex;
 
     use crate::SecpPublicKey;
@@ -231,11 +298,13 @@ mod tests {
         a: &mut Allocator,
         coin_spend: &CoinSpend,
     ) -> Result<Vec<RequiredSignature>, SignerError> {
+        let mut remaining_cost = MAINNET_CONSTANTS.max_block_cost_clvm;
         let release = RequiredSignature::from_coin_spend_with_dialect(
             a,
             coin_spend,
             &constants(),
             &ChiaDialect::new(default_clvm_flags()),
+            &mut remaining_cost,
         );
         let debug = RequiredSignature::from_coin_spend(a, coin_spend, &constants());
         assert_eq!(summarize(&release), summarize(&debug));
@@ -312,6 +381,98 @@ mod tests {
         let required = required(&mut a, &coin_spend).unwrap();
         assert_eq!(required.len(), 1);
         assert_eq!(bls(&required)[0].message(), vec![4]);
+    }
+
+    #[test]
+    fn test_agg_sig_conditions() {
+        let mut a = Allocator::new();
+        let conditions = [42, 43, 49, 50, 51, 60, 306].map(|opcode| {
+            clvm_list!(opcode, public_key(), "message")
+                .to_clvm(&mut a)
+                .unwrap()
+        });
+        let atom = 50.to_clvm(&mut a).unwrap();
+        let output = [conditions.to_vec(), vec![atom]]
+            .concat()
+            .to_clvm(&mut a)
+            .unwrap();
+
+        assert_eq!(agg_sig_conditions(&a, output).unwrap(), &conditions[1..=3]);
+        assert!(agg_sig_conditions(&a, atom).is_err());
+    }
+
+    #[test]
+    fn test_agg_sig_cost() {
+        let mut a = Allocator::new();
+        let condition = clvm_list!(AGG_SIG_ME, public_key(), "hi")
+            .to_clvm(&mut a)
+            .unwrap();
+
+        // The only other cost is 20 for the quote, so 9166 signatures fit in a block. Checking all of their public
+        // keys is slow, so this uses a smaller limit.
+        let puzzle = quoted_conditions(&mut a, vec![condition; 10]);
+        let coin_spend = coin_spend(&a, puzzle);
+        let mut required = |mut remaining_cost: u64| {
+            RequiredSignature::from_coin_spend_with_cost(
+                &mut a,
+                &coin_spend,
+                &constants(),
+                &mut remaining_cost,
+            )
+        };
+
+        assert_eq!(required(10 * AGG_SIG_COST + 20).unwrap().len(), 10);
+        assert!(matches!(
+            required(10 * AGG_SIG_COST + 19),
+            Err(SignerError::Eval(EvalErr::CostExceeded))
+        ));
+    }
+
+    #[test]
+    fn test_no_remaining_cost() {
+        let mut a = Allocator::new();
+
+        // CLVM has no limit if the maximum cost is 0, in which case this would raise an error: (x)
+        let puzzle = clvm_list!(8).to_clvm(&mut a).unwrap();
+        let coin_spend = coin_spend(&a, puzzle);
+        let result =
+            RequiredSignature::from_coin_spend_with_cost(&mut a, &coin_spend, &constants(), &mut 0);
+        assert!(matches!(
+            result,
+            Err(SignerError::Eval(EvalErr::CostExceeded))
+        ));
+    }
+
+    #[test]
+    fn test_coin_spends_share_cost() {
+        let mut a = Allocator::new();
+
+        // An operator that consensus doesn't know, which does nothing but cost 6 billion. The last byte selects a
+        // constant cost, and the ones before it are the multiplier minus 1.
+        let mut args = ().to_clvm(&mut a).unwrap();
+        for _ in 0..2 {
+            let mut opcode = 2_999_999_999_u32.to_be_bytes().to_vec();
+            opcode.push(0);
+            args = clvm_list!(4, clvm_list!(Bytes::from(opcode)), args)
+                .to_clvm(&mut a)
+                .unwrap();
+        }
+
+        // (a (q . (q . ())) args)
+        let puzzle = clvm_list!(2, clvm_quote!(clvm_quote!(())), args)
+            .to_clvm(&mut a)
+            .unwrap();
+        let coin_spend = coin_spend(&a, puzzle);
+
+        assert!(required(&mut a, &coin_spend).unwrap().is_empty());
+        assert!(matches!(
+            RequiredSignature::from_coin_spends(
+                &mut a,
+                &[coin_spend.clone(), coin_spend],
+                &constants()
+            ),
+            Err(SignerError::Eval(EvalErr::CostExceeded))
+        ));
     }
 
     #[test]
@@ -461,11 +622,13 @@ mod tests {
             Some(MAINNET_CONSTANTS.hard_fork2_height),
         )
         .to_clvm_flags();
+        let mut remaining_cost = MAINNET_CONSTANTS.max_block_cost_clvm;
         let required = RequiredSignature::from_coin_spend_with_dialect(
             &mut a,
             &coin_spend,
             &constants(),
             &ChiaDialect::new(flags),
+            &mut remaining_cost,
         )
         .unwrap();
         assert_eq!(bls(&required)[0].raw_message.as_ref(), keccak_abc);

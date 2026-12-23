@@ -11,7 +11,7 @@ use clvmr::Allocator;
 
 use crate::{DriverError, Launcher, SpendContext};
 
-use super::{Datastore, DatastoreInfo, DelegatedPuzzle, DlLauncherKvList, get_merkle_tree};
+use super::{Datastore, DatastoreInfo, DelegatedPuzzle, DlLauncherKvList, calculate_merkle_root};
 
 impl Launcher {
     /// Spends this launcher to create an eve [`Datastore`] with the given metadata, owner, and
@@ -39,7 +39,7 @@ impl Launcher {
             DelegationLayerArgs::curry_tree_hash(
                 launcher_id,
                 owner_puzzle_hash.into(),
-                get_merkle_tree(ctx, delegated_puzzles.clone())?.root(),
+                calculate_merkle_root(ctx, &delegated_puzzles)?,
             )
         };
 

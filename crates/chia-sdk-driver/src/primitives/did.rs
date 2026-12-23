@@ -2,14 +2,14 @@ use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::{
     LineageProof, Memos, Proof, did::DidSolution, singleton::SingletonSolution,
 };
-use chia_sdk_types::{Condition, Conditions, run_puzzle, tree_hash_ptr};
+use chia_sdk_types::{Condition, Conditions, tree_hash_ptr};
 use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::ToTreeHash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
     DidLayer, DriverError, HashedPtr, Layer, Puzzle, Singleton, SingletonInfo, SingletonLayer,
-    Spend, SpendContext, SpendWithConditions,
+    Spend, SpendContext, SpendWithConditions, run_conditions,
 };
 
 mod did_info;
@@ -327,12 +327,11 @@ impl Did {
         let singleton_solution =
             SingletonLayer::<Puzzle>::parse_solution(allocator, parent_solution)?;
 
-        let output = run_puzzle(
+        let conditions = run_conditions(
             allocator,
             singleton_layer.inner_puzzle.ptr(),
             singleton_solution.inner_solution,
         )?;
-        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
 
         let Some(create_coin) = conditions
             .into_iter()

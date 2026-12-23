@@ -36,6 +36,7 @@ use chia_sdk_driver::{
     Bulletin, Cat, CatInfo, Clawback, CurriedPuzzle, Layer, OptionContract as SdkOptionContract,
     OptionInfo, P2ParentCoin, RawPuzzle, SpendContext, SplitterLayer, StreamingPuzzleInfo,
 };
+use clvmr::serde::node_to_bytes;
 
 use crate::{AsProgram, Program};
 
@@ -401,6 +402,8 @@ impl Puzzle {
         };
 
         let memos = if let Memos::Some(memos) = memos {
+            // The memos are copied, so they're limited to what can be serialized.
+            node_to_bytes(&ctx, memos)?;
             ctx.extract::<Vec<Bytes>>(memos)?
         } else {
             Vec::new()

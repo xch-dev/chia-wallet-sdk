@@ -6,19 +6,21 @@ use chia_sdk_types::puzzles::{
     SlotInfo, XchandlesHandleSlotValue, XchandlesSlotNonce, XchandlesUpdateSlotValue,
 };
 use clvm_traits::{clvm_tuple, match_tuple};
-use clvm_utils::{ToTreeHash, TreeHash};
+use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 
 use crate::{
-    ActionLayer, ActionLayerSolution, ActionSingleton, DelegatedStateAction, DriverError, Layer,
-    Puzzle, SingletonAction, Spend, SpendContext, XchandlesActionLog,
+    ActionLayer, ActionLayerSolution, ActionSingleton, CostBudget, DelegatedStateAction,
+    DriverError, Layer, Puzzle, SingletonAction, Spend, SpendContext, XchandlesActionLog,
     XchandlesDelegatedStateActionLog, XchandlesExecuteUpdateAction, XchandlesExpireAction,
     XchandlesExtendAction, XchandlesInitiateUpdateAction, XchandlesOracleAction,
     XchandlesRefundAction, XchandlesRegisterAction, XchandlesUnparsedActionLog,
-    eve_singleton_inner_puzzle, parse_singleton_solution,
+    eve_singleton_inner_puzzle, is_over_budget, ok_within_budget, parse_singleton_solution,
 };
 
-use super::{Slot, XchandlesConstants, XchandlesRegistryInfo, XchandlesRegistryState};
+use super::{
+    ActionIdentifier, Slot, XchandlesConstants, XchandlesRegistryInfo, XchandlesRegistryState,
+};
 
 /// The actions queued for the next spend of an [`XchandlesRegistry`], and their effects.
 #[derive(Debug, Clone)]
@@ -90,6 +92,67 @@ pub struct XchandlesRegistry {
     pub pending_spend: XchandlesPendingSpendInfo,
 }
 
+/// How many times parsing a spend can use up the cost that it has in a block: once to select the actions and parse
+/// their proofs, once to run them, and twice to run their pricing puzzles again, for the log of an action and for the
+/// slots of one that can't be parsed.
+const SPEND_RUNS: u64 = 4;
+
+/// Which of the actions an action puzzle is.
+#[derive(Debug, Clone, Copy)]
+enum ActionKind {
+    Expire,
+    Extend,
+    Oracle,
+    Register,
+    InitiateUpdate,
+    ExecuteUpdate,
+    Refund,
+    DelegatedState,
+}
+
+impl ActionKind {
+    /// Hashes each of the actions, to identify the ones in a spend.
+    fn identifier(constants: &XchandlesConstants) -> ActionIdentifier<Self> {
+        ActionIdentifier::new(vec![
+            (
+                XchandlesExtendAction::from_constants(constants).tree_hash(),
+                Self::Extend,
+            ),
+            (
+                XchandlesOracleAction::from_constants(constants).tree_hash(),
+                Self::Oracle,
+            ),
+            (
+                XchandlesInitiateUpdateAction::from_constants(constants).tree_hash(),
+                Self::InitiateUpdate,
+            ),
+            (
+                XchandlesExecuteUpdateAction::from_constants(constants).tree_hash(),
+                Self::ExecuteUpdate,
+            ),
+            (
+                XchandlesRefundAction::from_constants(constants).tree_hash(),
+                Self::Refund,
+            ),
+            (
+                XchandlesExpireAction::from_constants(constants).tree_hash(),
+                Self::Expire,
+            ),
+            (
+                XchandlesRegisterAction::from_constants(constants).tree_hash(),
+                Self::Register,
+            ),
+            (
+                <DelegatedStateAction as SingletonAction<XchandlesRegistry>>::from_constants(
+                    constants,
+                )
+                .tree_hash(),
+                Self::DelegatedState,
+            ),
+        ])
+    }
+}
+
 impl XchandlesRegistry {
     /// Creates a new [`XchandlesRegistry`] with no pending actions.
     pub fn new(coin: Coin, proof: Proof, info: XchandlesRegistryInfo) -> Self {
@@ -133,18 +196,22 @@ impl XchandlesRegistry {
         ),
         DriverError,
     > {
-        let (new_state_and_ephemeral, action_puzzle_hash, conditions) =
-            Self::run_action(ctx, action_spend, current_state_and_ephemeral)?;
+        // The log can run the pricing puzzle again
+        let mut budget = CostBudget::for_runs(2);
+
+        let (_, action) = ActionKind::identifier(&constants).identify(ctx, action_spend.puzzle)?;
+        let (new_state_and_ephemeral, conditions) =
+            Self::run_action(ctx, &mut budget, action_spend, current_state_and_ephemeral)?;
 
         let log = Self::action_log(
             ctx,
+            &mut budget,
             action_spend.solution,
-            action_puzzle_hash,
+            action,
             conditions,
             (current_state_and_ephemeral.1, new_state_and_ephemeral.1),
-            constants,
-        )?
-        .ok_or(DriverError::InvalidMerkleProof)?;
+            &constants,
+        )?;
 
         let mut created_handle_slots = vec![];
         let mut created_update_slots = vec![];
@@ -166,92 +233,66 @@ impl XchandlesRegistry {
         ))
     }
 
-    /// Runs an action, and returns the new state, the action's puzzle hash and its conditions.
+    /// Runs an action, and returns the new state and the action's conditions.
     fn run_action(
         ctx: &mut SpendContext,
+        budget: &mut CostBudget,
         action_spend: Spend,
         current_state_and_ephemeral: (NodePtr, XchandlesRegistryState),
-    ) -> Result<((NodePtr, XchandlesRegistryState), TreeHash, NodePtr), DriverError> {
+    ) -> Result<((NodePtr, XchandlesRegistryState), NodePtr), DriverError> {
         let actual_solution = ctx.alloc(&clvm_tuple!(
             current_state_and_ephemeral,
             action_spend.solution
         ))?;
 
-        let output = ctx.run(action_spend.puzzle, actual_solution)?;
+        let output = budget.run(ctx, action_spend.puzzle, actual_solution)?;
         let (new_state_and_ephemeral, conditions) =
             ctx.extract::<match_tuple!((NodePtr, XchandlesRegistryState), NodePtr)>(output)?;
 
-        Ok((
-            new_state_and_ephemeral,
-            ctx.tree_hash(action_spend.puzzle),
-            conditions,
-        ))
+        Ok((new_state_and_ephemeral, conditions))
     }
 
-    /// Parses an action that has been run. Returns [`None`] if it isn't one of the registry's actions.
+    /// Parses an action that has been run.
     fn action_log(
         ctx: &mut SpendContext,
+        budget: &mut CostBudget,
         solution: NodePtr,
-        action_puzzle_hash: TreeHash,
+        action: ActionKind,
         conditions: NodePtr,
         (old_state, new_state): (XchandlesRegistryState, XchandlesRegistryState),
-        constants: XchandlesConstants,
-    ) -> Result<Option<XchandlesActionLog>, DriverError> {
-        let expire_action = XchandlesExpireAction::from_constants(&constants);
-        let expire_action_hash = expire_action.tree_hash();
-
-        let extend_action = XchandlesExtendAction::from_constants(&constants);
-        let extend_action_hash = extend_action.tree_hash();
-
-        let oracle_action = XchandlesOracleAction::from_constants(&constants);
-        let oracle_action_hash = oracle_action.tree_hash();
-
-        let register_action = XchandlesRegisterAction::from_constants(&constants);
-        let register_action_hash = register_action.tree_hash();
-
-        let initiate_update_action = XchandlesInitiateUpdateAction::from_constants(&constants);
-        let initiate_update_action_hash = initiate_update_action.tree_hash();
-
-        let execute_update_action = XchandlesExecuteUpdateAction::from_constants(&constants);
-        let execute_update_action_hash = execute_update_action.tree_hash();
-
-        let refund_action = XchandlesRefundAction::from_constants(&constants);
-        let refund_action_hash = refund_action.tree_hash();
-
-        let delegated_state_action =
-            <DelegatedStateAction as SingletonAction<XchandlesRegistry>>::from_constants(
-                &constants,
-            );
-        let delegated_state_action_hash = delegated_state_action.tree_hash();
-
-        let log = if action_puzzle_hash == extend_action_hash {
-            XchandlesActionLog::Extend(XchandlesExtendAction::get_log(ctx, solution)?)
-        } else if action_puzzle_hash == oracle_action_hash {
-            XchandlesActionLog::Oracle(XchandlesOracleAction::get_log(ctx, solution)?)
-        } else if action_puzzle_hash == initiate_update_action_hash {
-            XchandlesActionLog::InitiateUpdate(XchandlesInitiateUpdateAction::get_log(
-                ctx, solution, &constants,
-            )?)
-        } else if action_puzzle_hash == execute_update_action_hash {
-            XchandlesActionLog::ExecuteUpdate(XchandlesExecuteUpdateAction::get_log(ctx, solution)?)
-        } else if action_puzzle_hash == refund_action_hash {
-            XchandlesActionLog::Refund(XchandlesRefundAction::get_log(
-                ctx, solution, &constants, conditions,
-            )?)
-        } else if action_puzzle_hash == expire_action_hash {
-            XchandlesActionLog::Expire(XchandlesExpireAction::get_log(ctx, solution, old_state)?)
-        } else if action_puzzle_hash == register_action_hash {
-            XchandlesActionLog::Register(XchandlesRegisterAction::get_log(ctx, solution)?)
-        } else if action_puzzle_hash == delegated_state_action_hash {
-            XchandlesActionLog::DelegatedState(XchandlesDelegatedStateActionLog {
-                old_state,
-                new_state,
-            })
-        } else {
-            return Ok(None);
-        };
-
-        Ok(Some(log))
+        constants: &XchandlesConstants,
+    ) -> Result<XchandlesActionLog, DriverError> {
+        Ok(match action {
+            ActionKind::Extend => XchandlesActionLog::Extend(
+                XchandlesExtendAction::get_log_with_budget(ctx, budget, solution)?,
+            ),
+            ActionKind::Oracle => {
+                XchandlesActionLog::Oracle(XchandlesOracleAction::get_log(ctx, solution)?)
+            }
+            ActionKind::InitiateUpdate => XchandlesActionLog::InitiateUpdate(
+                XchandlesInitiateUpdateAction::get_log(ctx, solution, constants)?,
+            ),
+            ActionKind::ExecuteUpdate => XchandlesActionLog::ExecuteUpdate(
+                XchandlesExecuteUpdateAction::get_log(ctx, solution)?,
+            ),
+            ActionKind::Refund => {
+                XchandlesActionLog::Refund(XchandlesRefundAction::get_log_with_budget(
+                    ctx, budget, solution, constants, conditions,
+                )?)
+            }
+            ActionKind::Expire => XchandlesActionLog::Expire(
+                XchandlesExpireAction::get_log_with_budget(ctx, budget, solution, old_state)?,
+            ),
+            ActionKind::Register => XchandlesActionLog::Register(
+                XchandlesRegisterAction::get_log_with_budget(ctx, budget, solution)?,
+            ),
+            ActionKind::DelegatedState => {
+                XchandlesActionLog::DelegatedState(XchandlesDelegatedStateActionLog {
+                    old_state,
+                    new_state,
+                })
+            }
+        })
     }
 
     /// Returns the spent and created handle slots of an action that can't be parsed, except for those
@@ -259,37 +300,67 @@ impl XchandlesRegistry {
     ///
     /// The other actions spend one handle slot and keep its expiration, so none of their handle slots
     /// can be represented if they can't be parsed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if running the pricing puzzle goes over the budget.
+    #[allow(clippy::type_complexity)]
     fn representable_slots(
         ctx: &mut SpendContext,
+        budget: &mut CostBudget,
         solution: NodePtr,
-        action_puzzle_hash: TreeHash,
-        constants: XchandlesConstants,
-    ) -> (Vec<XchandlesHandleSlotValue>, Vec<XchandlesHandleSlotValue>) {
-        if action_puzzle_hash == XchandlesRegisterAction::from_constants(&constants).tree_hash() {
-            XchandlesRegisterAction::representable_slots(ctx, solution)
-        } else if action_puzzle_hash
-            == XchandlesExpireAction::from_constants(&constants).tree_hash()
-        {
-            XchandlesExpireAction::representable_slots(ctx, solution)
-        } else if action_puzzle_hash
-            == XchandlesExtendAction::from_constants(&constants).tree_hash()
-        {
-            XchandlesExtendAction::representable_slots(ctx, solution)
-        } else {
-            return (vec![], vec![]);
-        }
-        .unwrap_or_default()
+        action: ActionKind,
+    ) -> Result<(Vec<XchandlesHandleSlotValue>, Vec<XchandlesHandleSlotValue>), DriverError> {
+        let slots = match action {
+            ActionKind::Register => {
+                XchandlesRegisterAction::representable_slots(ctx, budget, solution)
+            }
+            ActionKind::Expire => XchandlesExpireAction::representable_slots(ctx, budget, solution),
+            ActionKind::Extend => XchandlesExtendAction::representable_slots(ctx, budget, solution),
+            ActionKind::Oracle
+            | ActionKind::InitiateUpdate
+            | ActionKind::ExecuteUpdate
+            | ActionKind::Refund
+            | ActionKind::DelegatedState => return Ok((vec![], vec![])),
+        };
+
+        Ok(ok_within_budget(slots)?.unwrap_or_default())
     }
 
     /// Parses all of the actions in an action-layer inner solution into an [`XchandlesPendingSpendInfo`].
     ///
     /// An action that runs but can't be parsed is included as an [`XchandlesActionLog::Unparsed`]. Its
     /// handle slots are left out if they can't be represented, and so are its update slots.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DriverError::CostBudgetExceeded`] if the actions cost more to parse than any that fit in a block, rather
+    /// than leaving out the ones after that. Also returns an error if an action fails, or isn't one of the registry's actions.
     pub fn pending_info_from_spend(
         ctx: &mut SpendContext,
         inner_solution: NodePtr,
         initial_state: XchandlesRegistryState,
         constants: XchandlesConstants,
+        signature: Signature,
+    ) -> Result<XchandlesPendingSpendInfo, DriverError> {
+        Self::pending_info_with_budget(
+            ctx,
+            &mut CostBudget::for_runs(SPEND_RUNS),
+            inner_solution,
+            initial_state,
+            &constants,
+            signature,
+        )
+    }
+
+    /// Parses all of the actions like [`pending_info_from_spend`](Self::pending_info_from_spend), and charges them to
+    /// the budget.
+    fn pending_info_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        inner_solution: NodePtr,
+        initial_state: XchandlesRegistryState,
+        constants: &XchandlesConstants,
         signature: Signature,
     ) -> Result<XchandlesPendingSpendInfo, DriverError> {
         let mut created_handle_slots = vec![];
@@ -301,31 +372,34 @@ impl XchandlesRegistry {
         let mut state_incl_ephemeral: (NodePtr, XchandlesRegistryState) =
             (NodePtr::NIL, initial_state);
 
-        let inner_solution = ActionLayer::<XchandlesRegistryState, NodePtr>::parse_spend_solution(
-            ctx,
-            inner_solution,
-        )?;
+        let inner_solution =
+            ActionLayer::<XchandlesRegistryState, NodePtr>::parse_spend_solution_with_budget(
+                ctx,
+                budget,
+                inner_solution,
+            )?;
+
+        let mut identifier = ActionKind::identifier(constants);
 
         for raw_action in &inner_solution.action_spends {
-            let (new_state, action_puzzle_hash, conditions) =
-                Self::run_action(ctx, *raw_action, state_incl_ephemeral)?;
+            let (action_puzzle_hash, action) = identifier.identify(ctx, raw_action.puzzle)?;
+            let (new_state, conditions) =
+                Self::run_action(ctx, budget, *raw_action, state_incl_ephemeral)?;
 
             let log = match Self::action_log(
                 ctx,
+                budget,
                 raw_action.solution,
-                action_puzzle_hash,
+                action,
                 conditions,
                 (state_incl_ephemeral.1, new_state.1),
                 constants,
             ) {
-                Ok(log) => log.ok_or(DriverError::InvalidMerkleProof)?,
+                Ok(log) => log,
+                Err(error) if is_over_budget(&error) => return Err(error),
                 Err(error) => {
-                    let (spent_handle_slots, created_handle_slots) = Self::representable_slots(
-                        ctx,
-                        raw_action.solution,
-                        action_puzzle_hash,
-                        constants,
-                    );
+                    let (spent_handle_slots, created_handle_slots) =
+                        Self::representable_slots(ctx, budget, raw_action.solution, action)?;
                     XchandlesActionLog::Unparsed(XchandlesUnparsedActionLog {
                         action_puzzle_hash: action_puzzle_hash.into(),
                         error: error.to_string(),
@@ -365,6 +439,24 @@ impl XchandlesRegistry {
         constants: XchandlesConstants,
         signature: Signature,
     ) -> Result<Option<Self>, DriverError> {
+        Self::from_spend_with_budget(
+            ctx,
+            &mut CostBudget::for_runs(SPEND_RUNS),
+            spend,
+            constants,
+            signature,
+        )
+    }
+
+    /// Parses a spend like [`from_spend`](Self::from_spend), and charges it to the budget. All of the spends in a mempool
+    /// item have to fit in the same block, so they share it.
+    fn from_spend_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        spend: &CoinSpend,
+        constants: XchandlesConstants,
+        signature: Signature,
+    ) -> Result<Option<Self>, DriverError> {
         let coin = spend.coin;
         if coin.amount != 1 {
             return Ok(None);
@@ -381,11 +473,12 @@ impl XchandlesRegistry {
         let solution = parse_singleton_solution(ctx, solution_ptr)?;
         let proof = solution.lineage_proof;
 
-        let pending_spend = Self::pending_info_from_spend(
+        let pending_spend = Self::pending_info_with_budget(
             ctx,
+            budget,
             solution.inner_solution,
             info.state,
-            constants,
+            &constants,
             signature,
         )?;
 
@@ -589,12 +682,17 @@ impl XchandlesRegistry {
         mempool_item: SpendBundle,
         constants: XchandlesConstants,
     ) -> Result<Option<Self>, DriverError> {
+        let mut budget = CostBudget::for_runs(SPEND_RUNS);
         let mut registry = None;
 
         for spend in &mempool_item.coin_spends {
-            if let Some(parsed_registry) =
-                Self::from_spend(ctx, spend, constants, Signature::default())?
-            {
+            if let Some(parsed_registry) = Self::from_spend_with_budget(
+                ctx,
+                &mut budget,
+                spend,
+                constants,
+                Signature::default(),
+            )? {
                 registry = Some(parsed_registry);
                 break;
             }
@@ -611,8 +709,9 @@ impl XchandlesRegistry {
             .iter()
             .find(|c| c.coin.amount != 0 && c.coin.parent_coin_info == registry.coin.coin_id())
         {
-            let Some(new_registry) = Self::from_spend(
+            let Some(new_registry) = Self::from_spend_with_budget(
                 ctx,
+                &mut budget,
                 registry_spend,
                 registry.info.constants,
                 Signature::default(),
