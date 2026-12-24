@@ -148,6 +148,10 @@ mod tests {
         "((51 0x0101010101010101010101010101010101010101010101010101010101010101 1) (66 0x3f))",
         false
     )]
+    #[case::extra_argument(
+        "((51 0x0101010101010101010101010101010101010101010101010101010101010101 1 () 1))",
+        false
+    )]
     fn test_fixed_conditions_memo(
         #[case] conditions: &str,
         #[case] recognized: bool,

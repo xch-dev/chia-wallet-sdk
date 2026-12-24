@@ -240,9 +240,27 @@ mod tests {
     #[case::non_canonical_melt("(51 () 0xff8f)")]
     #[case::trivially_true_timelock("(80 -1) (51 PH 1)")]
     #[case::invalid_message("(66 0x3f)")]
+    #[case::message_in_improper_list("(66 23 0x01 OTHER_PH . 1) (51 PH 1)")]
+    #[case::assertion_in_improper_list("(63 OTHER_PH . 1) (51 PH 1)")]
+    #[case::extra_argument("(63 OTHER_PH 1) (51 PH 1)")]
+    #[case::non_canonical_amount("(51 PH 0x0001)")]
     fn test_vault_spend_rejected(#[case] conditions: &str) {
         assert!(matches!(
             parse(conditions),
+            Err(DriverError::InvalidDelegatedSpendFormat)
+        ));
+    }
+
+    /// A message that's too long for consensus is only let through in a list that ends in nil.
+    #[test]
+    fn test_vault_spend_long_message() {
+        let message = "01".repeat(1025);
+
+        let summary = parse(&format!("(66 23 0x{message} OTHER_PH) (51 PH 1)")).unwrap();
+        assert_eq!(summary.messages.len(), 1);
+
+        assert!(matches!(
+            parse(&format!("(66 23 0x{message} OTHER_PH . 1) (51 PH 1)")),
             Err(DriverError::InvalidDelegatedSpendFormat)
         ));
     }
