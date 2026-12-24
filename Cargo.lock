@@ -69,9 +69,9 @@ dependencies = [
 
 [[package]]
 name = "anyhow"
-version = "1.0.104"
+version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "ar_archive_writer"
@@ -402,7 +402,7 @@ name = "bindy"
 version = "0.39.0"
 dependencies = [
  "bip39",
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-protocol",
  "chia-sdk-client",
  "chia-sdk-daemon",
@@ -411,7 +411,7 @@ dependencies = [
  "chia-sdk-test",
  "chia-sdk-utils",
  "chia-ssl",
- "chia-traits 0.54.0",
+ "chia-traits 0.55.0",
  "clvm-traits",
  "clvm-utils",
  "clvmr",
@@ -624,14 +624,14 @@ dependencies = [
 
 [[package]]
 name = "chia-bls"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ed98a775bccf5cf937c2b1ff01fe383b553614a29c69126c99bd1b30b33e52c"
+checksum = "4fd363dfd88e2ce013105ce141cd57f7284205cfe9e61146ab5d65501262a627"
 dependencies = [
  "blst",
  "chia-serde",
- "chia-sha2 0.54.0",
- "chia-traits 0.54.0",
+ "chia-sha2 0.55.0",
+ "chia-traits 0.55.0",
  "hex",
  "hkdf",
  "linked-hash-map",
@@ -642,18 +642,18 @@ dependencies = [
 
 [[package]]
 name = "chia-consensus"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e7a013a0a3a38f7db5020a5a41d71df6f10ac8fd911c409d84d52f75900a572"
+checksum = "1970ea4fedb9c7c2806c549c471a3fcf9463d014903a31a27253c4890468acd6"
 dependencies = [
  "bitflags",
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-protocol",
  "chia-puzzle-types",
  "chia-puzzles",
- "chia-sha2 0.54.0",
- "chia-traits 0.54.0",
- "chia_streamable_macro 0.54.0",
+ "chia-sha2 0.55.0",
+ "chia-traits 0.55.0",
+ "chia_streamable_macro 0.55.0",
  "clvm-traits",
  "clvm-utils",
  "clvmr",
@@ -664,15 +664,15 @@ dependencies = [
 
 [[package]]
 name = "chia-protocol"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdd52092ad6160141d5494a21367c7742a122b0b39ecaa5734169fea582941c7"
+checksum = "456ac2478cbb779f135e2e067f56cd54a3da54436389c2cdb4824125d6e86b11"
 dependencies = [
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-serde",
- "chia-sha2 0.54.0",
- "chia-traits 0.54.0",
- "chia_streamable_macro 0.54.0",
+ "chia-sha2 0.55.0",
+ "chia-traits 0.55.0",
+ "chia_streamable_macro 0.55.0",
  "clvm-traits",
  "clvm-utils",
  "clvmr",
@@ -683,14 +683,14 @@ dependencies = [
 
 [[package]]
 name = "chia-puzzle-types"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bf61c29d55b21a2c2184c979f95c9035ac0e380ff427ac8aeda23f1247c206e"
+checksum = "e71431a484249db5cb293f9b9330030fd78ca6f0208e1a7c47b07a9690c0fd90"
 dependencies = [
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-protocol",
  "chia-puzzles",
- "chia-sha2 0.54.0",
+ "chia-sha2 0.55.0",
  "clvm-traits",
  "clvm-utils",
  "clvmr",
@@ -714,7 +714,7 @@ version = "0.39.0"
 dependencies = [
  "bindy",
  "bip39",
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-consensus",
  "chia-protocol",
  "chia-puzzle-types",
@@ -729,7 +729,7 @@ dependencies = [
  "chia-sdk-utils",
  "chia-secp",
  "chia-ssl",
- "chia-traits 0.54.0",
+ "chia-traits 0.55.0",
  "chialisp",
  "clvm-traits",
  "clvm-utils",
@@ -740,7 +740,7 @@ dependencies = [
  "rand",
  "rand_chacha",
  "serde",
- "sha2 0.11.1",
+ "sha2 0.11.2",
  "tokio",
 ]
 
@@ -762,7 +762,7 @@ dependencies = [
  "chia-protocol",
  "chia-sdk-types",
  "chia-ssl",
- "chia-traits 0.54.0",
+ "chia-traits 0.55.0",
  "futures-util",
  "native-tls",
  "rustls",
@@ -778,7 +778,7 @@ name = "chia-sdk-coinset"
 version = "0.39.0"
 dependencies = [
  "chia-protocol",
- "chia-traits 0.54.0",
+ "chia-traits 0.55.0",
  "hex",
  "hex-literal 1.1.0",
  "reqwest",
@@ -818,7 +818,7 @@ version = "0.39.0"
 dependencies = [
  "anyhow",
  "bip39",
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-consensus",
  "chia-protocol",
  "chia-puzzle-types",
@@ -828,9 +828,9 @@ dependencies = [
  "chia-sdk-types",
  "chia-sdk-utils",
  "chia-secp",
- "chia-sha2 0.54.0",
- "chia-traits 0.54.0",
- "chia_streamable_macro 0.54.0",
+ "chia-sha2 0.55.0",
+ "chia-traits 0.55.0",
+ "chia_streamable_macro 0.55.0",
  "chialisp",
  "clvm-traits",
  "clvm-utils",
@@ -843,7 +843,7 @@ dependencies = [
  "num-bigint",
  "rand",
  "rand_chacha",
- "rstest",
+ "rstest 0.29.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -854,13 +854,13 @@ name = "chia-sdk-signer"
 version = "0.39.0"
 dependencies = [
  "anyhow",
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-consensus",
  "chia-protocol",
  "chia-puzzle-types",
  "chia-sdk-types",
  "chia-secp",
- "chia-sha2 0.54.0",
+ "chia-sha2 0.55.0",
  "clvm-traits",
  "clvm-utils",
  "clvmr",
@@ -882,7 +882,7 @@ dependencies = [
  "axum",
  "bincode",
  "bip39",
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-consensus",
  "chia-protocol",
  "chia-puzzle-types",
@@ -891,8 +891,8 @@ dependencies = [
  "chia-sdk-signer",
  "chia-sdk-types",
  "chia-secp",
- "chia-sha2 0.54.0",
- "chia-traits 0.54.0",
+ "chia-sha2 0.55.0",
+ "chia-traits 0.55.0",
  "clvm-traits",
  "clvm-utils",
  "clvmr",
@@ -920,14 +920,14 @@ name = "chia-sdk-types"
 version = "0.39.0"
 dependencies = [
  "anyhow",
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-consensus",
  "chia-protocol",
  "chia-puzzle-types",
  "chia-puzzles",
  "chia-sdk-derive",
  "chia-secp",
- "chia-sha2 0.54.0",
+ "chia-sha2 0.55.0",
  "chialisp",
  "clvm-traits",
  "clvm-utils",
@@ -936,7 +936,7 @@ dependencies = [
  "hex-literal 1.1.0",
  "rand",
  "rand_chacha",
- "rstest",
+ "rstest 0.29.0",
  "rue-compiler",
  "rue-lir",
  "rue-options",
@@ -961,11 +961,11 @@ dependencies = [
 
 [[package]]
 name = "chia-secp"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8173d2da41f8a15d1b685dcbebb5e95d68e898da6d9c9c1822c03a0fc5d6a9f7"
+checksum = "4b7780aaa3380c85a3b32eac64e2b3976d92422bc621347a02f08b1c4af3d90b"
 dependencies = [
- "chia-sha2 0.54.0",
+ "chia-sha2 0.55.0",
  "hex",
  "k256",
  "p256",
@@ -973,9 +973,9 @@ dependencies = [
 
 [[package]]
 name = "chia-serde"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "554581099c6020d2786ec5559a311f47021af7d5fe40d36916f8e96a0e2e8a74"
+checksum = "25c41b2d685dbc1716ed0e77c7ac77756036be3ca5c2de9bb8cd0a9c8e89f182"
 dependencies = [
  "hex",
  "serde",
@@ -992,18 +992,18 @@ dependencies = [
 
 [[package]]
 name = "chia-sha2"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a818dc6fd35e597bd80cbead89667d71f2a559ae3b92bd56b87b07c190812299"
+checksum = "7bb2b35973ad93ba0bef74605f04006f4cec8231cad090eec25dbd85bf1dc01f"
 dependencies = [
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "chia-ssl"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5961ad144a21c820b601a9a4732cd583b15e045ad1ed8ac113e0f55d3b4ff397"
+checksum = "f08f860d13e6c900166f75ae8141fb133b79276c57c1d85a174c41a0f1352478"
 dependencies = [
  "getrandom 0.4.3",
  "rcgen",
@@ -1025,12 +1025,12 @@ dependencies = [
 
 [[package]]
 name = "chia-traits"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe2518a3d98c8107e17bf34687cc4cab5685cb005fff0e0514ca99421e1f88e7"
+checksum = "bc4126364b85ff40c70ad8b6d0b09ea62d3282a42f32cc5c6caca7cb32932960"
 dependencies = [
- "chia-sha2 0.54.0",
- "chia_streamable_macro 0.54.0",
+ "chia-sha2 0.55.0",
+ "chia_streamable_macro 0.55.0",
  "thiserror 2.0.21",
 ]
 
@@ -1039,7 +1039,7 @@ name = "chia-wallet-sdk"
 version = "0.39.0"
 dependencies = [
  "anyhow",
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-consensus",
  "chia-protocol",
  "chia-puzzle-types",
@@ -1054,9 +1054,9 @@ dependencies = [
  "chia-sdk-utils",
  "chia-secp",
  "chia-serde",
- "chia-sha2 0.54.0",
+ "chia-sha2 0.55.0",
  "chia-ssl",
- "chia-traits 0.54.0",
+ "chia-traits 0.55.0",
  "clvm-traits",
  "clvm-utils",
  "clvmr",
@@ -1133,9 +1133,9 @@ dependencies = [
 
 [[package]]
 name = "chia_streamable_macro"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "967b7561614bb86576d6af9705249ed23e06b6a0dd5b760ee1c93f387863d133"
+checksum = "5a77cfe2e43c7bd37b41eb939dfbef370a08a83e79ef7878e88bcd22e3098a0c"
 dependencies = [
  "proc-macro-crate 1.3.1",
  "proc-macro2",
@@ -1164,7 +1164,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.2",
  "tempfile",
  "unicode-segmentation",
  "yaml-rust2",
@@ -1183,9 +1183,9 @@ dependencies = [
 
 [[package]]
 name = "clap"
-version = "4.6.7"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa8876b300ab35ba921adea3dfd70157a46249b33f95c9084ae5709785478946"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
  "clap_derive",
@@ -1193,9 +1193,9 @@ dependencies = [
 
 [[package]]
 name = "clap_builder"
-version = "4.6.7"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1205,9 +1205,9 @@ dependencies = [
 
 [[package]]
 name = "clap_derive"
-version = "4.6.7"
+version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9c751b79415d4e559e3d1fcf128e09e720eb673a06d26cf6f392d37d75b66e0"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -1223,9 +1223,9 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "clvm-derive"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4005b5f3cd9d895cfdb548e16cf6b79c21917845d8e686775b43db64dc64f19c"
+checksum = "242898f5ee44f68f8efbbfe4aab048aef7e900529941f358868240123c691084"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1234,11 +1234,11 @@ dependencies = [
 
 [[package]]
 name = "clvm-traits"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a376bd9cf2a39a57fd6631d2fdee0a05dd3900d3a123a74f5ded4745ef90489"
+checksum = "7de81c9a95c2d310fc162db35d31c25b3c35ee45e5161f5c86205dd9549fe5ca"
 dependencies = [
- "chia-bls 0.54.0",
+ "chia-bls 0.55.0",
  "chia-secp",
  "clvm-derive",
  "clvmr",
@@ -1248,11 +1248,11 @@ dependencies = [
 
 [[package]]
 name = "clvm-utils"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1859273a1e33a029715ee330c7933ca95b809a7009cdcccc5388eb36615d4320"
+checksum = "315ddd5157358c8949d3b9d15257c07caccc14dacb5b22fb68c40a736782abff"
 dependencies = [
- "chia-sha2 0.54.0",
+ "chia-sha2 0.55.0",
  "clvm-traits",
  "clvmr",
  "hex",
@@ -1312,7 +1312,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1697,7 +1697,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2361,7 +2361,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2483,7 +2483,7 @@ dependencies = [
  "ecdsa",
  "elliptic-curve",
  "primeorder",
- "sha2 0.11.1",
+ "sha2 0.11.2",
  "signature",
  "wnaf",
 ]
@@ -2699,9 +2699,9 @@ dependencies = [
 
 [[package]]
 name = "napi"
-version = "3.16.2"
+version = "3.16.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "567c62b9c2d0fae123713f766686ad66a2c75b45ba3ee01ed8b06a7e99bc435b"
+checksum = "3638796ff28754eaeca96cda32e0c4e2e30b83d0e53f32a4537d6a8bcf15f532"
 dependencies = [
  "bitflags",
  "ctor",
@@ -2716,29 +2716,29 @@ dependencies = [
 
 [[package]]
 name = "napi-build"
-version = "2.6.0"
+version = "2.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b899b545d3aa6dca985939059f258c5488d34e4ecf39c274e20009748f4b846d"
+checksum = "adb4c45ca811160461dba7eccc68b66702ddb5c9f30afb16007caac3c0eb6e2a"
 
 [[package]]
 name = "napi-derive"
-version = "3.7.1"
+version = "3.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94c8098ed9d61a1bbd019519c637817531b0e24023ef4b5678f2f0cbe24bed9c"
+checksum = "d3f284288c8a2a4a66519e24dcc0cbfa1b7e0abc37bdd073185c68276f08f3d3"
 dependencies = [
  "convert_case 0.12.0",
- "ctor",
  "napi-derive-backend",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
 name = "napi-derive-backend"
-version = "7.0.1"
+version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "314cd6ca42bd978fd8bae84b4137e1322bbf3e83552fca8dbd7d18034188ff3a"
+checksum = "32477ed34450779386e6aaa3b33bcf3916035b7de0fee68b73716f65a3894003"
 dependencies = [
  "convert_case 0.12.0",
  "proc-macro2",
@@ -2938,7 +2938,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.1",
+ "sha2 0.11.2",
 ]
 
 [[package]]
@@ -3297,7 +3297,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3329,9 +3329,9 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
 name = "rand"
-version = "0.10.3"
+version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af"
+checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
@@ -3526,7 +3526,7 @@ dependencies = [
  "pkcs1",
  "pkcs8",
  "rand_core",
- "sha2 0.11.1",
+ "sha2 0.11.2",
  "signature",
  "spki",
  "zeroize",
@@ -3540,7 +3540,18 @@ checksum = "b376e512f30a7686a8dbc6aeaace99b3ade1c26c1c63473473a817ade226dafc"
 dependencies = [
  "futures-timer",
  "futures-util",
- "rstest_macros",
+ "rstest_macros 0.28.0",
+]
+
+[[package]]
+name = "rstest"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1493d41b35c0ca33433425bd25fc76f9595f2d6031727bc54a86317d73974f05"
+dependencies = [
+ "futures-timer",
+ "futures-util",
+ "rstest_macros 0.29.0",
 ]
 
 [[package]]
@@ -3562,10 +3573,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "rue-ast"
-version = "0.12.0"
+name = "rstest_macros"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300f4fed08d6a5a8e8b1ec9a6afc57c20602375301fa7b1076ebf298cae04ceb"
+checksum = "05c7b2f315394a42e73034681345115eaa5ee454617c3f7bf802dab2a5c02f6c"
+dependencies = [
+ "cfg-if",
+ "glob",
+ "proc-macro-crate 3.5.0",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "relative-path",
+ "rustc_version",
+ "syn 3.0.10",
+ "unicode-ident",
+]
+
+[[package]]
+name = "rue-ast"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "449a6cbf4e09e8cfe32974e828996b9750ae5c971e9e7de6f9f07371bf06671b"
 dependencies = [
  "paste",
  "rue-parser",
@@ -3573,9 +3602,9 @@ dependencies = [
 
 [[package]]
 name = "rue-clvm"
-version = "0.12.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "675df84a4522dfe29dbfec6490fe574bd603a83506da5c398e36844959be0135"
+checksum = "4f6afa2e911bcdf863257e54444f793e5143d68f433fb5b66a89fa75516de964"
 dependencies = [
  "clvmr",
  "hex",
@@ -3585,9 +3614,9 @@ dependencies = [
 
 [[package]]
 name = "rue-compiler"
-version = "0.12.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a39046e8cb616faf24de07c27e6cf80d79d57b7125154d877984d547b3043024"
+checksum = "ffa5c8522f99485c8228ae8a72910e40ea011c5810ff2fe2a7c71827ef8e8eb5"
 dependencies = [
  "clvmr",
  "hex",
@@ -3607,14 +3636,15 @@ dependencies = [
  "rue-options",
  "rue-parser",
  "rue-types",
+ "sha2 0.11.2",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rue-diagnostic"
-version = "0.12.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f31c7f10109b6e04005a3e1806146c5b43234f2b9be589b3dcb90fec3c61d3c"
+checksum = "2394fbe2ac7b522102d25fecb218df2a80901440919d2f13e5de985592a69679"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -3622,10 +3652,11 @@ dependencies = [
 
 [[package]]
 name = "rue-hir"
-version = "0.12.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b98e696e60240c3f9543b8a38c92c4422e5f5368adcded6160106697eed1bf9"
+checksum = "4e4fbbd30bfb54e4ebc4e3227c2fea34c8344cc3d22a52885f935177e0ebb45f"
 dependencies = [
+ "clvmr",
  "derive_more",
  "hex",
  "id-arena",
@@ -3640,15 +3671,15 @@ dependencies = [
 
 [[package]]
 name = "rue-lexer"
-version = "0.12.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "190ec193fa4b124d053d94cdc99ad5c02c28c45c5a825176d564dd5d0c4c9d84"
+checksum = "b249f82939bc492c3a4f700e3551a92881b0b63908de5fbfb03a41276e4bc297"
 
 [[package]]
 name = "rue-lint"
-version = "0.12.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3583db525b3687765098f190d17d211eee9a33f88832184e14f3ab12119e1d95"
+checksum = "82164f073b53dbfbfd368a7ec1d6bd061847d1f41851cfa8334db63cb5d17f7e"
 dependencies = [
  "num-bigint",
  "rowan",
@@ -3656,15 +3687,16 @@ dependencies = [
  "rue-diagnostic",
  "rue-hir",
  "rue-lexer",
+ "rue-options",
  "rue-parser",
  "rue-types",
 ]
 
 [[package]]
 name = "rue-lir"
-version = "0.12.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9b75e201d6382fbb350f776518976feb9bfe7250d422edfe42a7714e4f1725c"
+checksum = "779bd6c3aa092d947f1cf8a5dd80ee2b40ac54568c93f047b227bf0f80d260b6"
 dependencies = [
  "clvm-traits",
  "clvmr",
@@ -3673,29 +3705,29 @@ dependencies = [
  "num-bigint",
  "num-integer",
  "rue-clvm",
- "sha2 0.10.9",
- "sha3 0.10.9",
+ "sha2 0.11.2",
+ "sha3 0.12.0",
  "stacker",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rue-options"
-version = "0.12.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99b995863904453aa270a7fc2b2c6a69ba78deaf32e48849d79a43b596c8f9c6"
+checksum = "0bbe25586c081f21cbf293b28179411e9de464e790be68691542270ab0af32a2"
 dependencies = [
  "rue-diagnostic",
  "serde",
  "thiserror 2.0.21",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
 name = "rue-parser"
-version = "0.12.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "607a09624a08f83d295ec8f9abe1132cc4b93e397e31ba2280f50aa2cf714202"
+checksum = "641eeaa2d29b1866d9dc913f42a3dd0ef464fa97ade318d8511a8ff1be72efb4"
 dependencies = [
  "derive_more",
  "indexmap",
@@ -3708,9 +3740,9 @@ dependencies = [
 
 [[package]]
 name = "rue-types"
-version = "0.12.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9be5567219a6123746360aff90c4c26d0d59af06d9ea947618659cd4f0810ec2"
+checksum = "ae5a9a98f6da47fc1e7770caaf109500977ddb0131068d61e90d5dd1df320c07"
 dependencies = [
  "clvmr",
  "derive_more",
@@ -3718,7 +3750,7 @@ dependencies = [
  "id-arena",
  "indexmap",
  "log",
- "rstest",
+ "rstest 0.28.0",
  "rue-diagnostic",
  "rustc-hash 2.1.3",
  "stacker",
@@ -3765,7 +3797,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3823,7 +3855,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4021,9 +4053,9 @@ dependencies = [
 
 [[package]]
 name = "serde_spanned"
-version = "1.1.2"
+version = "1.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
 ]
@@ -4085,9 +4117,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -4328,10 +4360,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4538,6 +4570,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml"
+version = "1.2.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned",
+ "toml_datetime 1.1.3+spec-1.1.0",
+ "toml_parser",
+ "toml_writer",
+ "winnow 1.0.4",
+]
+
+[[package]]
 name = "toml_datetime"
 version = "0.6.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4554,9 +4601,9 @@ dependencies = [
 
 [[package]]
 name = "toml_datetime"
-version = "1.1.2+spec-1.1.0"
+version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b86d767906c6c42421dcba507eb9d203e779497710a47782a224bb871653053"
+checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
 dependencies = [
  "serde_core",
 ]
@@ -4579,25 +4626,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3641d5bbb5349a79e1020a242d251efbc546ad8048d133958323ce9c40a9c9c"
 dependencies = [
  "indexmap",
- "toml_datetime 1.1.2+spec-1.1.0",
+ "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
  "winnow 1.0.4",
 ]
 
 [[package]]
 name = "toml_parser"
-version = "1.1.5+spec-1.1.0"
+version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow 1.0.4",
 ]
 
 [[package]]
 name = "toml_writer"
-version = "1.1.3+spec-1.1.0"
+version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -4782,7 +4829,7 @@ dependencies = [
  "serde",
  "tempfile",
  "textwrap",
- "toml",
+ "toml 0.9.12+spec-1.1.0",
  "uniffi_internal_macros",
  "uniffi_meta",
  "uniffi_pipeline",
@@ -4828,7 +4875,7 @@ dependencies = [
  "quote",
  "serde",
  "syn 2.0.119",
- "toml",
+ "toml 0.9.12+spec-1.1.0",
  "uniffi_meta",
 ]
 
@@ -5129,7 +5176,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
