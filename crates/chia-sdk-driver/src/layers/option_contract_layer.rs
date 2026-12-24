@@ -55,6 +55,10 @@ where
 
         let args = OptionContractArgs::<NodePtr>::from_clvm(allocator, puzzle.args)?;
 
+        if args.mod_hash != OPTION_CONTRACT_HASH.into() {
+            return Err(DriverError::InvalidModHash);
+        }
+
         let Some(inner_puzzle) =
             I::parse_puzzle(allocator, Puzzle::parse(allocator, args.inner_puzzle))?
         else {
@@ -109,5 +113,57 @@ where
             inner_puzzle_hash,
         )
         .curry_tree_hash()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chia_puzzle_types::singleton::{SingletonArgs, SingletonStruct};
+
+    use crate::{OptionInfo, SingletonInfo};
+
+    use super::*;
+
+    #[test]
+    fn test_option_contract_mod_hash() -> anyhow::Result<()> {
+        let ctx = &mut SpendContext::new();
+
+        let info = OptionInfo::new(
+            Bytes32::new([1; 32]),
+            Bytes32::new([2; 32]),
+            Bytes32::new([3; 32]),
+            ctx.tree_hash(NodePtr::NIL).into(),
+        );
+
+        let puzzle = info.into_layers(Puzzle::parse(ctx, NodePtr::NIL));
+        let puzzle = puzzle.construct_puzzle(ctx)?;
+        let puzzle = Puzzle::parse(ctx, puzzle);
+        assert_eq!(puzzle.curried_puzzle_hash(), info.puzzle_hash());
+        assert_eq!(
+            OptionInfo::parse(ctx, puzzle)?.map(|(info, _)| info),
+            Some(info)
+        );
+
+        // The puzzle wraps its outputs with the curried mod hash, so it has to be the real one.
+        let mut args = OptionContractArgs::new(
+            info.underlying_coin_id,
+            info.underlying_delegated_puzzle_hash,
+            NodePtr::NIL,
+        );
+        args.mod_hash = Bytes32::default();
+        let option_puzzle = ctx.curry(args)?;
+
+        let puzzle = ctx.curry(SingletonArgs {
+            singleton_struct: SingletonStruct::new(info.launcher_id),
+            inner_puzzle: option_puzzle,
+        })?;
+        let puzzle = Puzzle::parse(ctx, puzzle);
+
+        assert!(matches!(
+            OptionInfo::parse(ctx, puzzle),
+            Err(DriverError::InvalidModHash)
+        ));
+
+        Ok(())
     }
 }

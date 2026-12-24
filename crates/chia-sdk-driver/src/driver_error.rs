@@ -43,8 +43,8 @@ pub enum DriverError {
     #[error("clvm eval error: {0}")]
     Eval(#[from] EvalErr),
 
-    /// The curried mod hash argument of a CAT, NFT state, NFT ownership, or revocation layer
-    /// doesn't match the hash of the puzzle itself, so it wouldn't recreate the same layer.
+    /// The curried mod hash argument of a CAT, NFT state, NFT ownership, option contract, or
+    /// revocation layer doesn't match the hash of the puzzle itself, so it wouldn't recreate the same layer.
     #[error("invalid mod hash")]
     InvalidModHash,
 
