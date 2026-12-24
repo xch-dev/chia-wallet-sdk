@@ -3,16 +3,19 @@ use chia_puzzle_types::nft::{NftOwnershipLayerArgs, NftStateLayerArgs};
 use chia_puzzles::NFT_STATE_LAYER_HASH;
 use chia_sdk_types::{
     Condition, Mod,
-    conditions::{CreateCoin, TransferNft},
+    conditions::{CreateCoin, TradePrice, TransferNft},
 };
 use clvm_traits::FromClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
-use clvmr::{Allocator, NodePtr};
+use clvmr::{Allocator, NodePtr, SExp};
 
 use crate::{
     CostBudget, DriverError, HashedPtr, Layer, NftOwnershipLayer, NftStateLayer, Puzzle,
     RoyaltyTransferLayer, SingletonInfo, SingletonLayer, Spend, run_metadata_updater_with_budget,
 };
+
+/// The opcode of the [`TransferNft`] condition, which is handled by the NFT ownership layer.
+const TRANSFER_NFT_OPCODE: i8 = -10;
 
 /// The layers of a standard NFT puzzle, from outermost to innermost: a [`SingletonLayer`],
 /// [`NftStateLayer`] (with metadata `M`), [`NftOwnershipLayer`] (with a [`RoyaltyTransferLayer`]),
@@ -207,6 +210,11 @@ impl NftInfo {
                 Condition::UpdateNftMetadata(condition) => {
                     new_metadata = Some(condition);
                 }
+                Condition::Other(condition) => {
+                    if let Some(condition) = parse_short_transfer(allocator, condition)? {
+                        new_owner = Some(condition);
+                    }
+                }
                 _ => {}
             }
         }
@@ -240,6 +248,40 @@ impl NftInfo {
     }
 }
 
+/// Parses a transfer condition that has the opcode of [`TransferNft`], but not all of its arguments.
+///
+/// The transfer program only needs the inner puzzle hash of the new owner if it assigns one, so
+/// `(-10 () ())` unassigns the owner even though there's an argument missing. Without any
+/// arguments, the owner isn't changed. If any of the trade prices can't
+/// be parsed, all of them are left out.
+///
+/// Returns `None` if the owner isn't changed or it's a different condition.
+fn parse_short_transfer(
+    allocator: &Allocator,
+    condition: NodePtr,
+) -> Result<Option<TransferNft>, DriverError> {
+    let SExp::Pair(opcode, arguments) = allocator.sexp(condition) else {
+        return Ok(None);
+    };
+
+    if !matches!(allocator.sexp(opcode), SExp::Atom)
+        || allocator.atom(opcode).as_ref() != TRANSFER_NFT_OPCODE.to_be_bytes()
+    {
+        return Ok(None);
+    }
+
+    let SExp::Pair(launcher_id, arguments) = allocator.sexp(arguments) else {
+        return Ok(None);
+    };
+
+    let launcher_id = Option::<Bytes32>::from_clvm(allocator, launcher_id)?;
+    let trade_prices = <(Vec<TradePrice>, NodePtr)>::from_clvm(allocator, arguments)
+        .map(|(trade_prices, _)| trade_prices)
+        .unwrap_or_default();
+
+    Ok(Some(TransferNft::new(launcher_id, trade_prices, None)))
+}
+
 impl SingletonInfo for NftInfo {
     fn launcher_id(&self) -> Bytes32 {
         self.launcher_id
@@ -270,7 +312,7 @@ mod tests {
     use chia_puzzle_types::nft::NftMetadata;
     use chia_sdk_test::Simulator;
     use chia_sdk_types::{Conditions, conditions::TransferNft};
-    use clvm_traits::ToClvm;
+    use clvm_traits::{ToClvm, clvm_list};
 
     use crate::{
         IntermediateLauncher, Launcher, NftMint, SingletonInfo, SpendContext, StandardLayer,
@@ -328,6 +370,71 @@ mod tests {
 
         assert_eq!(nft_info, original_nft.info);
         assert_eq!(p2_puzzle.curried_puzzle_hash(), alice.puzzle_hash.into());
+
+        Ok(())
+    }
+
+    /// The transfer program only reads the rest of the arguments if it assigns a new owner, so
+    /// they can be left out when unassigning it.
+    #[test]
+    fn test_parse_short_transfer_condition() -> anyhow::Result<()> {
+        let mut sim = Simulator::new();
+        let ctx = &mut SpendContext::new();
+
+        let alice = sim.bls(2);
+        let alice_p2 = StandardLayer::new(alice.pk);
+
+        let (create_did, did) =
+            Launcher::new(alice.coin.coin_id(), 1).create_simple_did(ctx, &alice_p2)?;
+        alice_p2.spend(ctx, alice.coin, create_did)?;
+
+        let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+
+        let (mint_nft, nft) = IntermediateLauncher::new(did.coin.coin_id(), 0, 1)
+            .create(ctx)?
+            .mint_nft(
+                ctx,
+                &NftMint::new(
+                    metadata,
+                    alice.puzzle_hash,
+                    300,
+                    Some(TransferNft::new(
+                        Some(did.info.launcher_id),
+                        Vec::new(),
+                        Some(did.info.inner_puzzle_hash().into()),
+                    )),
+                ),
+            )?;
+        let _did = did.update(ctx, &alice_p2, mint_nft)?;
+
+        let owner = Some(did.info.launcher_id);
+        assert_eq!(nft.info.current_owner, owner);
+
+        // `(-10)` and `(-10 owner ())` don't change the owner, but `(-10 () ())` clears it.
+        let no_arguments = ctx.alloc(&clvm_list!(-10))?;
+        let same_owner = ctx.alloc(&clvm_list!(-10, owner, ()))?;
+        let no_owner = ctx.alloc(&clvm_list!(-10, (), ()))?;
+
+        let mut nft = nft;
+
+        for (condition, expected_owner) in
+            [(no_arguments, owner), (same_owner, owner), (no_owner, None)]
+        {
+            let memos = ctx.hint(alice.puzzle_hash)?;
+            nft = nft.spend_with(
+                ctx,
+                &alice_p2,
+                Conditions::new()
+                    .create_coin(alice.puzzle_hash, 1, memos)
+                    .with(Condition::Other(condition)),
+            )?;
+            assert_eq!(nft.info.current_owner, expected_owner);
+        }
+
+        sim.spend_coins(ctx.take(), &[alice.sk])?;
+
+        // This is only the coin that was created if the owner is right.
+        assert!(sim.coin_state(nft.coin.coin_id()).is_some());
 
         Ok(())
     }
