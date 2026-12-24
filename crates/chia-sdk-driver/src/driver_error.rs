@@ -53,6 +53,15 @@ pub enum DriverError {
     #[error("metadata updater puzzle hash mismatch")]
     MetadataUpdaterPuzzleHashMismatch,
 
+    /// An update built for the default metadata updater doesn't change the metadata, so the spend
+    /// would only waste its fee. The updater ignores an empty URI, and one of a kind that the
+    /// metadata has no entry for. [`NftMetadata`](chia_puzzle_types::nft::NftMetadata) leaves out
+    /// the entries of empty lists.
+    #[error(
+        "the metadata updater ignores this update, because the URI is empty or the metadata has no entry for this kind of URI"
+    )]
+    MetadataNotUpdated,
+
     /// A puzzle has a known outer layer, but a part that is required to be standard didn't parse.
     /// For example, an NFT ownership layer whose transfer program isn't the expected transfer
     /// layer, or an action layer or state scheduler with unexpected curried arguments.
