@@ -118,6 +118,17 @@ impl SpendAction for SettleAction {
                 spends.outputs.nfts.insert(self.id, nft);
             }
         } else if let Some(option) = spends.options.get_mut(&self.id) {
+            // The option contract puzzle wraps every coin that it creates, so an even payment
+            // wouldn't be an XCH coin that the recipient can spend.
+            if self
+                .notarized_payment
+                .payments
+                .iter()
+                .any(|payment| payment.amount % 2 == 0)
+            {
+                return Err(DriverError::SingletonAmountMismatch);
+            }
+
             let index = option.last_or_create_settlement(ctx)?;
             let source = &mut option.lineage[index];
 
@@ -133,16 +144,6 @@ impl SpendAction for SettleAction {
             }
 
             for payment in &self.notarized_payment.payments {
-                if payment.amount % 2 == 0 {
-                    let coin = Coin::new(
-                        source.asset.coin.coin_id(),
-                        payment.puzzle_hash,
-                        payment.amount,
-                    );
-                    spends.outputs.xch.push(coin);
-                    continue;
-                }
-
                 let option = source.asset.child(payment.puzzle_hash, payment.amount);
                 spends.outputs.options.insert(self.id, option);
             }

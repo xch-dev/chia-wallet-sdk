@@ -17,10 +17,11 @@ use rstest::rstest;
 
 use crate::{
     Action, AssetInfo, Cat, CatAssetInfo, Delta, Deltas, DriverError, HashedPtr, Id, Layer,
-    NftAssetInfo, Offer, OfferAmounts, OptionType, Outputs, Puzzle, Relation, RequestedPayments,
-    RoyaltyInfo, SettlementLayer, Spend, SpendContext, SpendKind, SpendWithConditions,
-    SpendableAsset, Spends, StandardLayer, TransferNftById, calculate_royalty_amounts,
-    calculate_royalty_payments, calculate_trade_price_amounts, calculate_trade_prices, coin_amount,
+    NftAssetInfo, Offer, OfferAmounts, OptionContract, OptionType, Outputs, Puzzle, Relation,
+    RequestedPayments, RoyaltyInfo, SettlementLayer, Spend, SpendContext, SpendKind,
+    SpendWithConditions, SpendableAsset, Spends, StandardLayer, TransferNftById,
+    calculate_royalty_amounts, calculate_royalty_payments, calculate_trade_price_amounts,
+    calculate_trade_prices, coin_amount,
 };
 
 fn keys(puzzle_hash: Bytes32, pk: PublicKey) -> IndexMap<Bytes32, PublicKey> {
@@ -495,6 +496,124 @@ fn test_settlement_only_spend_emits_conditions_once() -> Result<()> {
     sim.spend_coins(coin_spends, &[alice.sk])?;
 
     assert_eq!(balance(&sim, alice.puzzle_hash), 9);
+
+    Ok(())
+}
+
+/// Mints an option contract and sends it to the settlement puzzle.
+fn settlement_option(
+    sim: &mut Simulator,
+    ctx: &mut SpendContext,
+    alice: &BlsPairWithCoin,
+    amount: u64,
+) -> Result<OptionContract> {
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(alice.coin);
+
+    let (outputs, coin_spends) = build(
+        ctx,
+        spends,
+        &[
+            Action::mint_option(
+                alice.puzzle_hash,
+                100,
+                Id::Xch,
+                1,
+                OptionType::Xch { amount: 1 },
+                amount,
+            ),
+            Action::send(
+                Id::New(0),
+                SETTLEMENT_PAYMENT_HASH.into(),
+                amount,
+                Memos::None,
+            ),
+        ],
+        Relation::None,
+        &keys(alice.puzzle_hash, alice.pk),
+    )?;
+
+    sim.spend_coins(coin_spends, std::slice::from_ref(&alice.sk))?;
+
+    Ok(outputs.options[&Id::New(0)])
+}
+
+/// The option contract puzzle wraps every coin that it creates, including the even ones, so it
+/// can't create the intermediate XCH coin that would emit the conditions.
+#[test]
+fn test_settlement_only_option_spend_needs_another_coin() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = sim.bls(2);
+    let option = settlement_option(&mut sim, &mut ctx, &alice, 1)?;
+
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(option);
+
+    let result = build(
+        &mut ctx,
+        spends,
+        &[],
+        Relation::None,
+        &keys(alice.puzzle_hash, alice.pk),
+    );
+
+    assert!(matches!(result, Err(DriverError::CannotEmitConditions)));
+
+    // Any coin that can emit the conditions is enough.
+    let mut ctx = SpendContext::new();
+    let coin = sim.new_coin(alice.puzzle_hash, 1);
+
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(option);
+    spends.add(coin);
+
+    let (outputs, coin_spends) = build(
+        &mut ctx,
+        spends,
+        &[],
+        Relation::None,
+        &keys(alice.puzzle_hash, alice.pk),
+    )?;
+
+    sim.spend_coins(coin_spends, &[alice.sk])?;
+
+    let option = outputs.options[&Id::Existing(option.info.launcher_id)];
+    assert_eq!(option.info.p2_puzzle_hash, alice.puzzle_hash);
+    assert!(sim.coin_state(option.coin.coin_id()).is_some());
+
+    Ok(())
+}
+
+#[test]
+fn test_settle_option_with_even_payment_is_rejected() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = sim.bls(4);
+    let bob = BlsPair::new(1);
+    let option = settlement_option(&mut sim, &mut ctx, &alice, 3)?;
+
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(option);
+    spends.add(sim.new_coin(alice.puzzle_hash, 1));
+
+    let result = spends.apply(
+        &mut ctx,
+        &[Action::settle(
+            Id::Existing(option.info.launcher_id),
+            NotarizedPayment::new(
+                Bytes32::default(),
+                vec![
+                    Payment::new(alice.puzzle_hash, 1, Memos::None),
+                    Payment::new(bob.puzzle_hash, 2, Memos::None),
+                ],
+            ),
+        )],
+    );
+
+    assert!(matches!(result, Err(DriverError::SingletonAmountMismatch)));
 
     Ok(())
 }
