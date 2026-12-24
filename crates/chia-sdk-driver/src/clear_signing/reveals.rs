@@ -5,9 +5,9 @@ use std::{
 
 use chia_protocol::{Bytes32, Coin, CoinSpend};
 use chia_puzzle_types::singleton::SingletonArgs;
-use chia_sdk_types::announcement_id;
+use chia_sdk_types::{announcement_id, tree_hash_ptr};
 use clvm_traits::{FromClvm, ToClvm, match_quote};
-use clvm_utils::{ToTreeHash, TreeHash, tree_hash};
+use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 use indexmap::{IndexMap, IndexSet};
 
@@ -330,7 +330,7 @@ impl Reveals {
     ) -> Result<(), DriverError> {
         for raw in Vec::<NodePtr>::from_clvm(allocator, solution)? {
             self.metadata_singleton_announcements
-                .insert(announcement_id(puzzle_hash, tree_hash(allocator, raw)));
+                .insert(announcement_id(puzzle_hash, tree_hash_ptr(allocator, raw)));
         }
         Ok(())
     }

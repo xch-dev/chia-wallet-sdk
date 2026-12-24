@@ -3,9 +3,10 @@ use chia_puzzles::SINGLETON_LAUNCHER_HASH;
 use chia_sdk_types::{
     Mod,
     puzzles::{UniquenessPrelauncher1stCurryArgs, UniquenessPrelauncher2ndCurryArgs},
+    tree_hash_ptr,
 };
 use clvm_traits::ToClvm;
-use clvm_utils::{CurriedProgram, ToTreeHash, TreeHash, tree_hash};
+use clvm_utils::{CurriedProgram, ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
 use crate::{DriverError, Launcher, SpendContext};
@@ -61,7 +62,7 @@ impl<V> UniquenessPrelauncher<V> {
         V: ToClvm<Allocator> + Clone,
     {
         let value_ptr = value.to_clvm(allocator)?;
-        let value_hash = tree_hash(allocator, value_ptr);
+        let value_hash = tree_hash_ptr(allocator, value_ptr);
 
         Ok(Self::from_coin(
             Coin::new(

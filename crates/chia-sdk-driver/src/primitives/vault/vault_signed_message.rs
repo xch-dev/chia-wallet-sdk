@@ -11,12 +11,13 @@ use chia_sdk_types::{
     conditions::{ReceiveMessage, SendMessage},
     consensus_flags, default_constants,
     puzzles::{AddDelegatedPuzzleWrapper, AddDelegatedPuzzleWrapperSolution, ForceCoinMessageMod},
+    tree_hash_ptr,
 };
 use chia_sdk_utils::Bech32;
 use chia_streamable_macro::streamable;
 use chia_traits::Streamable;
 use clvm_traits::{FromClvm, ToClvm};
-use clvm_utils::{CurriedProgram, TreeHash, tree_hash};
+use clvm_utils::{CurriedProgram, TreeHash};
 use clvmr::{
     Allocator, NodePtr,
     serde::{node_from_bytes, node_to_bytes},
@@ -998,7 +999,8 @@ fn unwrap_delegated_spend(
             return Ok(delegated_spend);
         };
 
-        if tree_hash(allocator, curried.program) != AddDelegatedPuzzleWrapper::<(), ()>::mod_hash()
+        if tree_hash_ptr(allocator, curried.program)
+            != AddDelegatedPuzzleWrapper::<(), ()>::mod_hash()
         {
             return Ok(delegated_spend);
         }
@@ -1007,7 +1009,7 @@ fn unwrap_delegated_spend(
             AddDelegatedPuzzleWrapper::<NodePtr, NodePtr>::from_clvm(allocator, curried.args)?;
 
         // The messages in the envelope would satisfy this wrapper, which is meant to require a message to another coin.
-        if tree_hash(allocator, wrapper.wrapper) == ForceCoinMessageMod::mod_hash() {
+        if tree_hash_ptr(allocator, wrapper.wrapper) == ForceCoinMessageMod::mod_hash() {
             return Err(DriverError::UnsupportedDelegatedPuzzleWrapper);
         }
 

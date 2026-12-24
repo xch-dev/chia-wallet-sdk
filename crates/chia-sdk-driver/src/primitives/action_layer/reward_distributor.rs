@@ -11,9 +11,9 @@ use chia_sdk_types::puzzles::{
     RewardDistributorDepositSlotValue, RewardDistributorEntrySlotValue,
     RewardDistributorRewardSlotValue, RewardDistributorSlotNonce, SlotInfo,
 };
-use chia_sdk_types::{Condition, Conditions};
+use chia_sdk_types::{Condition, Conditions, tree_hash_ptr};
 use clvm_traits::{FromClvm, clvm_tuple, match_tuple};
-use clvm_utils::{ToTreeHash, tree_hash};
+use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 
 use crate::{
@@ -576,7 +576,7 @@ impl RewardDistributor {
             return Err(DriverError::Custom("Eve coin not a singleton".to_string()));
         };
 
-        let eve_coin_inner_puzzle_hash = tree_hash(ctx, eve_coin_puzzle.inner_puzzle);
+        let eve_coin_inner_puzzle_hash = tree_hash_ptr(ctx, eve_coin_puzzle.inner_puzzle);
 
         let eve_coin_solution_ptr = ctx.alloc(&eve_coin_spend.solution)?;
         let eve_coin_output = ctx.run(eve_coin_puzzle_ptr, eve_coin_solution_ptr)?;

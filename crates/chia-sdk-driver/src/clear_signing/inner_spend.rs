@@ -4,9 +4,9 @@ use chia_sdk_types::{
     puzzles::{
         DelegatedPuzzleFeederSolution, OneOfNSolution, P2OneOfManySolution, SingletonMemberSolution,
     },
+    tree_hash_ptr,
 };
 use clvm_traits::{FromClvm, match_quote};
-use clvm_utils::tree_hash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
@@ -331,7 +331,7 @@ pub(super) fn spent_leaf(
         .find(|&leaf| merkle_tree.proof(leaf).as_ref() == Some(&solution.merkle_proof))
         .ok_or(DriverError::InvalidMerkleProof)?;
 
-    if Bytes32::from(tree_hash(allocator, solution.puzzle)) != leaf {
+    if Bytes32::from(tree_hash_ptr(allocator, solution.puzzle)) != leaf {
         return Err(DriverError::InvalidMerkleProof);
     }
 

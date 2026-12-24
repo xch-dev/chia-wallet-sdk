@@ -1,7 +1,6 @@
 use chia_protocol::{Bytes, Bytes32};
-use chia_sdk_types::{Condition, Mod, puzzles::EverythingWithSingletonTailArgs};
+use chia_sdk_types::{Condition, Mod, puzzles::EverythingWithSingletonTailArgs, tree_hash_ptr};
 use clvm_traits::{FromClvm, ToClvm};
-use clvm_utils::tree_hash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{CurriedPuzzle, DriverError};
@@ -83,7 +82,7 @@ pub fn parse_run_cat_tail(
         return Ok(None);
     };
 
-    let asset_id = tree_hash(allocator, run_cat_tail.program).into();
+    let asset_id = tree_hash_ptr(allocator, run_cat_tail.program).into();
     let kind = classify_tail(allocator, run_cat_tail.program)?;
 
     Ok(Some(RunCatTailInvocation { asset_id, kind }))

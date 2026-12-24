@@ -2,9 +2,9 @@ use chia_protocol::Bytes32;
 use chia_sdk_types::{
     conditions::{NewMetadataInfo, NewMetadataOutput},
     puzzles::NftMetadataUpdater,
+    tree_hash_ptr,
 };
 use clvm_traits::{FromClvm, ToClvm};
-use clvm_utils::tree_hash;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{CostBudget, DriverError, Spend, SpendContext};
@@ -83,7 +83,9 @@ pub(crate) fn run_metadata_updater_with_budget<M>(
 where
     M: ToClvm<Allocator> + FromClvm<Allocator>,
 {
-    if tree_hash(allocator, updater_puzzle_reveal) != current_metadata_updater_puzzle_hash.into() {
+    if tree_hash_ptr(allocator, updater_puzzle_reveal)
+        != current_metadata_updater_puzzle_hash.into()
+    {
         return Err(DriverError::MetadataUpdaterPuzzleHashMismatch);
     }
 
@@ -96,4 +98,61 @@ where
 
     let output = budget.run(allocator, updater_puzzle_reveal, metadata_updater_solution)?;
     Ok(NewMetadataOutput::<M, NodePtr>::from_clvm(allocator, output)?.metadata_info)
+}
+
+#[cfg(test)]
+mod tests {
+    use clvm_traits::clvm_quote;
+
+    use crate::{HashedPtr, cost_budget::shared_tree};
+
+    use super::*;
+
+    #[test]
+    fn test_updater_reveal_with_shared_nodes() {
+        let mut allocator = Allocator::new();
+        let reveal = shared_tree(&mut allocator, 1000);
+
+        let result = run_metadata_updater(
+            &mut allocator,
+            &HashedPtr::NIL,
+            Bytes32::default(),
+            reveal,
+            NodePtr::NIL,
+        );
+        assert!(matches!(
+            result,
+            Err(DriverError::MetadataUpdaterPuzzleHashMismatch)
+        ));
+    }
+
+    #[test]
+    fn test_new_metadata_with_shared_nodes() -> anyhow::Result<()> {
+        let mut allocator = Allocator::new();
+        let metadata = shared_tree(&mut allocator, 1000);
+        let new_updater_puzzle_hash = Bytes32::new([1; 32]);
+
+        // An updater that returns fixed metadata, whatever its solution is.
+        let updater = clvm_quote!(NewMetadataOutput {
+            metadata_info: NewMetadataInfo {
+                new_metadata: metadata,
+                new_updater_puzzle_hash,
+            },
+            conditions: (),
+        })
+        .to_clvm(&mut allocator)?;
+        let updater_puzzle_hash = tree_hash_ptr(&allocator, updater).into();
+
+        let info = run_metadata_updater(
+            &mut allocator,
+            &HashedPtr::NIL,
+            updater_puzzle_hash,
+            updater,
+            NodePtr::NIL,
+        )?;
+        assert_eq!(info.new_metadata, HashedPtr::from_ptr(&allocator, metadata));
+        assert_eq!(info.new_updater_puzzle_hash, new_updater_puzzle_hash);
+
+        Ok(())
+    }
 }

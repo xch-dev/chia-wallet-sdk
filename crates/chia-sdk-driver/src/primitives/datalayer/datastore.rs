@@ -12,10 +12,10 @@ use chia_sdk_types::{
         DELEGATION_LAYER_PUZZLE_HASH, DL_METADATA_UPDATER_PUZZLE_HASH, DelegationLayerArgs,
         DelegationLayerSolution,
     },
-    run_puzzle,
+    run_puzzle, tree_hash_ptr,
 };
 use clvm_traits::{FromClvm, FromClvmError, ToClvm};
-use clvm_utils::{CurriedProgram, ToTreeHash, TreeHash, tree_hash};
+use clvm_utils::{CurriedProgram, ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 use num_bigint::BigInt;
 
@@ -420,7 +420,7 @@ where
                 program: TreeHash::new(NFT_STATE_LAYER_HASH),
                 args: NftStateLayerArgs::<TreeHash, TreeHash> {
                     mod_hash: NFT_STATE_LAYER_HASH.into(),
-                    metadata: tree_hash(allocator, new_metadata_ptr),
+                    metadata: tree_hash_ptr(allocator, new_metadata_ptr),
                     metadata_updater_puzzle_hash: new_metadata_updater_puzzle_hash,
                     inner_puzzle: inner_create_coin_condition.puzzle_hash.into(),
                 },

@@ -4,8 +4,9 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+use chia_sdk_types::tree_hash_ptr;
 use clvm_traits::{FromClvm, FromClvmError, ToClvm, ToClvmError};
-use clvm_utils::{ToTreeHash, TreeHash, tree_hash};
+use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 use hex_literal::hex;
 
@@ -58,7 +59,7 @@ impl HashedPtr {
 
     /// Creates a [`HashedPtr`] by calculating the tree hash of the value in the allocator.
     pub fn from_ptr(allocator: &Allocator, ptr: NodePtr) -> Self {
-        Self::new(ptr, tree_hash(allocator, ptr))
+        Self::new(ptr, tree_hash_ptr(allocator, ptr))
     }
 
     /// The pointer to the value.
@@ -130,6 +131,8 @@ impl ToTreeHash for HashedPtr {
 
 #[cfg(test)]
 mod tests {
+    use clvm_utils::tree_hash;
+
     use super::*;
 
     #[test]

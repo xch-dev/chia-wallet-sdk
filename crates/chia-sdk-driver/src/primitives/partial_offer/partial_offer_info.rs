@@ -6,12 +6,13 @@ use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use chia_sdk_types::{
     Condition, Conditions, MerkleTree, Mod,
     puzzles::{P2OneOfManyArgs, PartialOfferArgs, PartialOfferPrice, RevocationArgs},
+    tree_hash_ptr,
 };
 use clvm_traits::{
     ClvmDecoder, ClvmEncoder, FromClvm, FromClvmError, ToClvm, ToClvmError, clvm_list, clvm_quote,
     match_quote,
 };
-use clvm_utils::{ToTreeHash, TreeHash, tree_hash};
+use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
 use crate::{CatMaker, DriverError, SpendContext};
@@ -223,7 +224,7 @@ impl PartialOfferInfo {
             .find_map(Condition::as_reserve_fee)
             .map(|condition| condition.amount);
 
-        if tree_hash(allocator, quoted_conditions)
+        if tree_hash_ptr(allocator, quoted_conditions)
             != quoted_conditions_hash(expiration, required_fee)
         {
             return Err(DriverError::UnsupportedPartialOfferConditions);

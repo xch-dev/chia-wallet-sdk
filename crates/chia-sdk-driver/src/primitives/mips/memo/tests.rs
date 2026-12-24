@@ -946,7 +946,7 @@ fn test_custom_member_with_shared_subtrees() -> anyhow::Result<()> {
     }
 
     let start = Instant::now();
-    let puzzle_hash = tree_hash_cached(&allocator, puzzle, &mut TreeCache::default());
+    let puzzle_hash = tree_hash_ptr(&allocator, puzzle);
     let member = MemberMemo::new(puzzle_hash.into(), puzzle);
     assert_eq!(
         member.parse(&allocator, &MipsMemoContext::default()),

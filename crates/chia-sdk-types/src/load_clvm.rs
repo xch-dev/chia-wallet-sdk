@@ -5,11 +5,13 @@ use chialisp::{
     compiler::{compiler::DefaultCompilerOpts, comptypes::CompilerOpts},
 };
 use clvm_traits::ToClvmError;
-use clvm_utils::{TreeHash, tree_hash};
+use clvm_utils::TreeHash;
 use clvmr::{Allocator, error::EvalErr, serde::node_to_bytes};
 use rue_compiler::{Compiler, FileTree, normalize_path};
 use rue_options::find_project;
 use thiserror::Error;
+
+use crate::tree_hash_ptr;
 
 /// An error that can occur when compiling a Chialisp or Rue program with
 /// [`compile_chialisp`](fn@compile_chialisp) or [`compile_rue`](fn@compile_rue).
@@ -121,7 +123,7 @@ pub fn compile_chialisp(
     )
     .map_err(|error| LoadClvmError::Compiler(format!("{error:?}")))?;
 
-    let hash = tree_hash(&allocator, ptr);
+    let hash = tree_hash_ptr(&allocator, ptr);
     let reveal = node_to_bytes(&allocator, ptr)?;
 
     Ok(Compilation { reveal, hash })
@@ -219,7 +221,7 @@ pub fn compile_rue(
         return Err(LoadClvmError::MainNotFound);
     };
 
-    let hash = tree_hash(&allocator, ptr);
+    let hash = tree_hash_ptr(&allocator, ptr);
     let reveal = node_to_bytes(&allocator, ptr)?;
 
     Ok(Compilation { reveal, hash })

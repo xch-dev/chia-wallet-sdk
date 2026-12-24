@@ -15,9 +15,8 @@ use chia_consensus::{
     validation_error::{ErrorCode, ValidationErr},
 };
 use chia_protocol::{Bytes, SpendBundle};
-use chia_sdk_types::run_puzzle_with_flags;
+use chia_sdk_types::{run_puzzle_with_flags, tree_hash_ptr};
 use chia_sha2::Sha256;
-use clvm_utils::tree_hash;
 use clvmr::{Allocator, reduction::Reduction, serde::node_from_bytes};
 
 // TODO: This function is copied here because WASM doesn't support std::time::Instant
@@ -101,7 +100,7 @@ pub fn run_spendbundle(
         let atom_count = (a.atom_count() - atoms_before) as u64;
         let pair_count = (a.pair_count() - pairs_before) as u64;
 
-        let buf = tree_hash(a, puz);
+        let buf = tree_hash_ptr(a, puz);
         if coin_spend.coin.puzzle_hash != buf.into() {
             return Err(ValidationErr::Err(ErrorCode::WrongPuzzleHash));
         }
