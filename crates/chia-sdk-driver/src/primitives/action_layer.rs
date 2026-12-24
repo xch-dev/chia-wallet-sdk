@@ -30,6 +30,7 @@
 //! The `launch_*` functions (such as [`launch_catalog_registry`]) launch these singletons from an
 //! [`Offer`](crate::Offer).
 
+mod action_identifier;
 mod catalog_registry;
 mod catalog_registry_info;
 mod catalog_registry_prefix;
@@ -49,6 +50,7 @@ mod xchandles_registry;
 mod xchandles_registry_info;
 mod xchandles_registry_prefix;
 
+pub(crate) use action_identifier::*;
 pub use catalog_registry::*;
 pub use catalog_registry_info::*;
 pub use catalog_registry_prefix::*;

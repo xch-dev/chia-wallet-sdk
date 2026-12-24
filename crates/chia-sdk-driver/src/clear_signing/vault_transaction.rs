@@ -557,7 +557,7 @@ pub fn parse_vault_transaction_with_options(
     // Walking them is charged to the budget before they're hashed or parsed.
     reveals.charge_delegated_puzzles(ctx, delegated_spend.puzzle)?;
 
-    let signed_delegated_puzzle_hash = tree_hash_ptr(ctx, delegated_spend.puzzle).into();
+    let signed_delegated_puzzle_hash = ctx.tree_hash(delegated_spend.puzzle).into();
 
     // The vault being signed for can only be spent with a signature on its puzzle hash or coin id, so the revealed
     // custody hash and coin are correct if the message that's signed is calculated from them.
@@ -725,8 +725,9 @@ fn parse_vault_authorization(
         return Err(DriverError::InvalidControlledVaultPuzzle);
     }
 
-    let controlled_delegated_puzzle_hash =
-        tree_hash_ptr(ctx, controlled_vault.delegated_spend.puzzle).into();
+    let controlled_delegated_puzzle_hash = ctx
+        .tree_hash(controlled_vault.delegated_spend.puzzle)
+        .into();
 
     // A member of the recovery path is passed the delegated puzzle hash wrapped in the recovery path's delegated puzzle
     // wrappers, which only restrict what the delegated puzzle can do.
@@ -1143,7 +1144,7 @@ fn parse_vault(
         return Err(DriverError::UnguaranteedClawBack);
     }
 
-    let delegated_puzzle_hash = tree_hash_ptr(ctx, delegated_spend.puzzle).into();
+    let delegated_puzzle_hash = ctx.tree_hash(delegated_spend.puzzle).into();
 
     let p2_puzzle_hash_set = p2_puzzle_hashes.iter().copied().collect();
     let reserved_fee = facts.reserved_fees().try_into()?;

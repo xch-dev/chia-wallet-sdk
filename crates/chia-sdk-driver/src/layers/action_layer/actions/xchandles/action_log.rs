@@ -6,7 +6,7 @@ use chia_sdk_types::puzzles::{
 use clvm_traits::FromClvm;
 use clvmr::NodePtr;
 
-use crate::{DriverError, SpendContext, XchandlesRegistryState};
+use crate::{CostBudget, DriverError, SpendContext, XchandlesRegistryState};
 
 /// The revealed [`XchandlesPrecommitValue`](crate::XchandlesPrecommitValue) of a precommit coin
 /// used by an `XCHandles` register, expire, or refund action.
@@ -72,7 +72,17 @@ pub fn run_pricing_output(
     puzzle: NodePtr,
     solution: NodePtr,
 ) -> Result<(u64, u64), DriverError> {
-    let output = ctx.run(puzzle, solution)?;
+    run_pricing_output_with_budget(ctx, &mut CostBudget::for_runs(1), puzzle, solution)
+}
+
+/// Runs a pricing puzzle like [`run_pricing_output`], and charges it to the budget.
+pub(crate) fn run_pricing_output_with_budget(
+    ctx: &mut SpendContext,
+    budget: &mut CostBudget,
+    puzzle: NodePtr,
+    solution: NodePtr,
+) -> Result<(u64, u64), DriverError> {
+    let output = budget.run(ctx, puzzle, solution)?;
     let output = ctx.extract::<XchandlesPricingOutput>(output)?;
     Ok((output.total_price, output.registered_time))
 }

@@ -5,7 +5,6 @@ use chia_sdk_types::{
     Condition, Mod,
     conditions::{CreateCoin, TransferNft},
 };
-use clvm_traits::FromClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
@@ -178,7 +177,7 @@ impl NftInfo {
         allocator: &mut Allocator,
         spend: Spend,
     ) -> Result<(Self, CreateCoin<NodePtr>), DriverError> {
-        self.child_and_transfer_from_p2_spend(allocator, spend, &mut CostBudget::unmetered())
+        self.child_and_transfer_from_p2_spend(allocator, spend, &mut CostBudget::for_runs(1))
             .map(|(info, create_coin, _)| (info, create_coin))
     }
 
@@ -188,9 +187,7 @@ impl NftInfo {
         spend: Spend,
         budget: &mut CostBudget,
     ) -> Result<(Self, CreateCoin<NodePtr>, Option<TransferNft>), DriverError> {
-        let output = budget.run(allocator, spend.puzzle, spend.solution)?;
-        budget.charge_conditions(allocator, output)?;
-        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
+        let conditions = budget.run_conditions(allocator, spend.puzzle, spend.solution)?;
 
         let mut create_coin = None;
         let mut new_owner = None;

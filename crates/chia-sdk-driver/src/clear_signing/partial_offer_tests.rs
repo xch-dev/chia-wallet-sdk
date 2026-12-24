@@ -1297,7 +1297,7 @@ fn test_clear_signing_partial_offer_maker_path_is_charged() -> Result<()> {
     let mut reveals = Reveals::default();
     reveals.reveal_partial_offer(info);
 
-    let before = reveals.budget_mut().remaining().unwrap();
+    let before = reveals.budget_mut().remaining();
     let puzzle = crate::Puzzle::parse(&ctx, spend.puzzle);
     parse_spend(
         &mut reveals,
@@ -1308,8 +1308,8 @@ fn test_clear_signing_partial_offer_maker_path_is_charged() -> Result<()> {
             solution: spend.solution,
         },
     )?;
-    let charged = before - reveals.budget_mut().remaining().unwrap();
-    assert!(charged >= AGG_SIGS * crate::cost_budget::AGG_SIG_COST);
+    let charged = before - reveals.budget_mut().remaining();
+    assert!(charged >= AGG_SIGS * chia_consensus::opcodes::AGG_SIG_COST);
 
     Ok(())
 }

@@ -174,7 +174,7 @@ pub fn parse_inner_spend(
         allocator,
         puzzle,
         solution,
-        &mut CostBudget::unmetered(),
+        &mut CostBudget::for_runs(1),
     )
 }
 

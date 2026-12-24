@@ -13,12 +13,12 @@ use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
 use crate::{
-    DriverError, PrecommitCoin, PrecommitLayer, SingletonAction, Slot, Spend, SpendContext,
-    XchandlesConstants, XchandlesPrecommitValue, XchandlesRegistry,
+    CostBudget, DriverError, PrecommitCoin, PrecommitLayer, SingletonAction, Slot, Spend,
+    SpendContext, XchandlesConstants, XchandlesPrecommitValue, XchandlesRegistry,
     XchandlesRegistryCreatedAnnouncementPrefix,
 };
 
-use super::{XchandlesPrecommitValueLog, XchandlesRefundActionLog, run_pricing_output};
+use super::{XchandlesPrecommitValueLog, XchandlesRefundActionLog, run_pricing_output_with_budget};
 
 /// The `XCHandles` action that refunds a [`PrecommitCoin`] that can't be used for a registration.
 ///
@@ -79,7 +79,7 @@ impl XchandlesRefundAction {
         }
     }
 
-    fn construct_puzzle(&self, ctx: &mut SpendContext) -> Result<NodePtr, DriverError> {
+    pub(crate) fn construct_puzzle(&self, ctx: &mut SpendContext) -> Result<NodePtr, DriverError> {
         ctx.curry(Self::new_args(
             self.launcher_id,
             self.relative_block_height,
@@ -99,6 +99,15 @@ impl XchandlesRefundAction {
         ctx: &mut SpendContext,
         solution: NodePtr,
     ) -> Result<XchandlesRefundActionLog, DriverError> {
+        Self::get_log_with_budget(ctx, &mut CostBudget::for_runs(1), solution)
+    }
+
+    /// Parses an action solution like [`get_log`](Self::get_log), and charges the pricing puzzle to the budget.
+    pub(crate) fn get_log_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        solution: NodePtr,
+    ) -> Result<XchandlesRefundActionLog, DriverError> {
         let solution =
             XchandlesRefundActionSolution::<NodePtr, (), NodePtr, NodePtr, Bytes32>::from_clvm(
                 ctx, solution,
@@ -108,11 +117,13 @@ impl XchandlesRefundAction {
             solution.precommited_pricing_puzzle_and_solution.solution,
         )?;
 
-        let (precommitted_total_price, precommitted_registered_time) = run_pricing_output(
-            ctx,
-            solution.precommited_pricing_puzzle_and_solution.puzzle,
-            solution.precommited_pricing_puzzle_and_solution.solution,
-        )?;
+        let (precommitted_total_price, precommitted_registered_time) =
+            run_pricing_output_with_budget(
+                ctx,
+                budget,
+                solution.precommited_pricing_puzzle_and_solution.puzzle,
+                solution.precommited_pricing_puzzle_and_solution.solution,
+            )?;
 
         let handle = solution.handle.clone();
         let precommit_value = XchandlesPrecommitValueLog::new(

@@ -1,3 +1,5 @@
+use std::mem::take;
+
 use crate::{
     DelegationLayer, DriverError, Layer, NftStateLayer, OracleLayer, SingletonLayer, SpendContext,
 };
@@ -67,11 +69,21 @@ impl DelegatedPuzzle {
     ///
     /// The memos are a [`HintType`] byte, the puzzle hash, and for oracles, the fee.
     pub fn from_memos(remaining_memos: &mut Vec<Bytes>) -> Result<Self, DriverError> {
-        if remaining_memos.len() < 2 {
-            return Err(DriverError::MissingMemo);
-        }
+        let mut memos = take(remaining_memos).into_iter();
+        let delegated_puzzle = Self::from_memo_iter(&mut memos);
+        *remaining_memos = memos.collect();
+        delegated_puzzle
+    }
 
-        let first_memo = remaining_memos.remove(0);
+    /// Like [`from_memos`](Self::from_memos), but doesn't move the memos after the ones it uses, so this can parse a long
+    /// list.
+    pub(crate) fn from_memo_iter(
+        memos: &mut impl Iterator<Item = Bytes>,
+    ) -> Result<Self, DriverError> {
+        let (Some(first_memo), Some(puzzle_hash)) = (memos.next(), memos.next()) else {
+            return Err(DriverError::MissingMemo);
+        };
+
         if first_memo.len() != 1 {
             return Err(DriverError::InvalidMemo);
         }
@@ -79,8 +91,7 @@ impl DelegatedPuzzle {
 
         // under current specs, first value will always be a puzzle hash
         let puzzle_hash: TreeHash = TreeHash::new(
-            remaining_memos
-                .remove(0)
+            puzzle_hash
                 .to_vec()
                 .try_into()
                 .map_err(|_| DriverError::InvalidMemo)?,
@@ -90,12 +101,8 @@ impl DelegatedPuzzle {
             Some(HintType::AdminPuzzle) => Ok(DelegatedPuzzle::Admin(puzzle_hash)),
             Some(HintType::WriterPuzzle) => Ok(DelegatedPuzzle::Writer(puzzle_hash)),
             Some(HintType::OraclePuzzle) => {
-                if remaining_memos.is_empty() {
-                    return Err(DriverError::MissingMemo);
-                }
-
                 // puzzle hash bech32m_decode(oracle_address), not puzzle hash of the whole oracle puzze!
-                let fee_memo = remaining_memos.remove(0);
+                let fee_memo = memos.next().ok_or(DriverError::MissingMemo)?;
                 let oracle_fee: u64 = if fee_memo.is_empty() {
                     0
                 } else {
@@ -269,7 +276,7 @@ impl<M> DatastoreInfo<M> {
                 DelegationLayer::new(
                     self.launcher_id,
                     self.owner_puzzle_hash,
-                    get_merkle_tree(ctx, self.delegated_puzzles)?.root(),
+                    calculate_merkle_root(ctx, &self.delegated_puzzles)?,
                 ),
             ),
         ))
@@ -349,7 +356,7 @@ impl<M> DatastoreInfo<M> {
                     mod_hash: DELEGATION_LAYER_PUZZLE_HASH.into(),
                     launcher_id: self.launcher_id,
                     owner_puzzle_hash: self.owner_puzzle_hash,
-                    merkle_root: get_merkle_tree(ctx, self.delegated_puzzles.clone())?.root(),
+                    merkle_root: calculate_merkle_root(ctx, &self.delegated_puzzles)?,
                 },
             }
             .tree_hash());
@@ -367,7 +374,25 @@ pub fn get_merkle_tree(
     ctx: &mut SpendContext,
     delegated_puzzles: Vec<DelegatedPuzzle>,
 ) -> Result<MerkleTree, DriverError> {
-    let mut leaves = Vec::<Bytes32>::with_capacity(delegated_puzzles.len());
+    let leaves = delegated_puzzle_hashes(ctx, delegated_puzzles)?;
+    Ok(MerkleTree::new(&leaves))
+}
+
+/// Calculates the root of [`get_merkle_tree`], without building the proofs.
+pub(crate) fn calculate_merkle_root(
+    ctx: &mut SpendContext,
+    delegated_puzzles: &[DelegatedPuzzle],
+) -> Result<Bytes32, DriverError> {
+    let leaves = delegated_puzzle_hashes(ctx, delegated_puzzles.iter().copied())?;
+    Ok(MerkleTree::calculate_root(&leaves))
+}
+
+/// The full puzzle hashes of the delegated puzzles.
+fn delegated_puzzle_hashes(
+    ctx: &mut SpendContext,
+    delegated_puzzles: impl IntoIterator<Item = DelegatedPuzzle>,
+) -> Result<Vec<Bytes32>, DriverError> {
+    let mut leaves = Vec::<Bytes32>::new();
 
     for dp in delegated_puzzles {
         match dp {
@@ -387,7 +412,7 @@ pub fn get_merkle_tree(
         }
     }
 
-    Ok(MerkleTree::new(&leaves))
+    Ok(leaves)
 }
 
 #[cfg(test)]
@@ -402,13 +427,18 @@ mod tests {
             oracle_puzzle_hash.into(),
             Bytes::new(vec![]),
         ];
+        let remaining_memos = [
+            Bytes::new([HintType::WriterPuzzle as u8].into()),
+            Bytes32::new([1; 32]).into(),
+        ];
+        memos.extend(remaining_memos.clone());
 
         let delegated_puzzle = DelegatedPuzzle::from_memos(&mut memos)?;
         assert_eq!(
             delegated_puzzle,
             DelegatedPuzzle::Oracle(oracle_puzzle_hash, 0)
         );
-        assert!(memos.is_empty());
+        assert_eq!(memos, remaining_memos);
 
         Ok(())
     }

@@ -20,8 +20,8 @@ use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 
 use crate::{
-    ActionLayer, ActionLayerSolution, Cat, CatSpend, DriverError, Finalizer, Layer, Nft,
-    SettlementLayer, Singleton, SingletonInfo, SingletonLayer, Spend, SpendContext,
+    ActionLayer, ActionLayerSolution, Cat, CatSpend, CostBudget, DriverError, Finalizer, Layer,
+    Nft, SettlementLayer, Singleton, SingletonInfo, SingletonLayer, Spend, SpendContext,
 };
 
 mod auction_info;
@@ -362,9 +362,11 @@ impl Auction {
         let mut reserve_conditions = Vec::new();
         let mut royalty_amount = None;
 
+        let mut budget = CostBudget::for_runs(1);
+
         for action_spend in action_spends {
             let solution = ctx.alloc(&(truth, action_spend.solution))?;
-            let output = ctx.run(action_spend.puzzle, solution)?;
+            let output = budget.run(ctx, action_spend.puzzle, solution)?;
             let (new_truth, conditions) = ctx.extract::<(NodePtr, Vec<NodePtr>)>(output)?;
             let (_, new_state) = ctx.extract::<(NodePtr, AuctionState)>(new_truth)?;
 

@@ -2,8 +2,11 @@
 // for it can only be set at the module level.
 #![allow(missing_docs)]
 
+use std::collections::HashSet;
+
 use crate::{
-    DriverError, Layer, P2OneOfManyLayer, Puzzle, Spend, SpendContext, SpendWithConditions,
+    CostBudget, DriverError, Layer, P2OneOfManyLayer, PUZZLE_HASH_COST, Puzzle, Spend,
+    SpendContext, SpendWithConditions,
 };
 use chia_protocol::{Bytes, Bytes32, Coin};
 use chia_puzzles::AUGMENTED_CONDITION_HASH;
@@ -14,15 +17,17 @@ use chia_sdk_types::{
         AugmentedConditionArgs, AugmentedConditionSolution, P2_CURRIED_PUZZLE_HASH, P2CurriedArgs,
         P2CurriedSolution, P2OneOfManySolution,
     },
-    run_puzzle,
 };
 use chia_streamable_macro::streamable;
 use chia_traits::Streamable;
-use clvm_traits::FromClvm;
 use clvm_traits::ToClvm;
 use clvm_traits::clvm_list;
 use clvm_utils::{CurriedProgram, ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
+
+/// The length of a serialized [`VersionedBlob`] with a [`Clawback`] in it: the version, the length of the payload, and
+/// the timelock and two puzzle hashes.
+const CLAWBACK_BLOB_LEN: usize = 2 + 4 + 8 + 32 + 32;
 
 /// A versioned, serialized payload, used to embed [`Clawback`] info in a `REMARK` condition.
 #[streamable]
@@ -127,14 +132,16 @@ impl Clawback {
     where
         Self: Sized,
     {
-        let output = run_puzzle(allocator, parent_puzzle.ptr(), parent_solution)?;
-        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
+        let mut budget = CostBudget::for_runs(1);
+        let conditions = budget.run_conditions(allocator, parent_puzzle.ptr(), parent_solution)?;
         let mut outputs = Vec::<Clawback>::new();
         let mut metadatas = Vec::<Clawback>::new();
-        let mut puzhashes = Vec::<[u8; 32]>::with_capacity(conditions.len());
+        let mut puzhashes = HashSet::<[u8; 32]>::new();
         for condition in conditions {
             match condition {
-                Condition::CreateCoin(cc) => puzhashes.push(cc.puzzle_hash.into()),
+                Condition::CreateCoin(cc) => {
+                    puzhashes.insert(cc.puzzle_hash.into());
+                }
                 Condition::Remark(rm) => match allocator.sexp(rm.rest) {
                     clvmr::SExp::Atom => {}
                     clvmr::SExp::Pair(first, rest) => {
@@ -157,6 +164,11 @@ impl Clawback {
                                 clvmr::SExp::Atom => {
                                     // Anyone can emit a REMARK, so skip it if it can't be deserialized
                                     // rather than failing to parse the rest of the children.
+                                    // The length is checked first since the blob is copied, and many remarks
+                                    // can share a large atom.
+                                    if allocator.atom_len(r_first) != CLAWBACK_BLOB_LEN {
+                                        continue;
+                                    }
                                     let rest_atom = &allocator.atom(r_first);
                                     let Ok(blob) = VersionedBlob::from_bytes_unchecked(rest_atom)
                                     else {
@@ -167,6 +179,8 @@ impl Clawback {
                                     else {
                                         continue;
                                     };
+                                    // Its puzzle hash is calculated below.
+                                    budget.charge(PUZZLE_HASH_COST)?;
                                     metadatas.push(clawback);
                                 }
                                 clvmr::SExp::Pair(_, _) => {}
@@ -410,12 +424,15 @@ impl ToTreeHash for Clawback {
 
 #[cfg(test)]
 mod tests {
-    use std::slice;
+    use std::{
+        slice,
+        time::{Duration, Instant},
+    };
 
     use chia_protocol::{Coin, SpendBundle};
     use chia_puzzle_types::Memos;
     use chia_sdk_test::Simulator;
-    use clvm_traits::ToClvm;
+    use clvm_traits::{ToClvm, clvm_quote};
 
     use crate::{SpendWithConditions, StandardLayer};
 
@@ -606,6 +623,65 @@ mod tests {
             sim.coin_state(Coin::new(clawback_coin.coin_id(), alice.puzzle_hash, 1).coin_id())
                 .is_some()
         );
+
+        Ok(())
+    }
+
+    /// Calculating the puzzle hash of each clawback takes much longer than parsing its remark.
+    #[test]
+    fn test_clawback_parse_limits_remarks() -> anyhow::Result<()> {
+        let ctx = &mut SpendContext::new();
+
+        let clawback = Clawback {
+            timelock: 1,
+            sender_puzzle_hash: Bytes32::new([1; 32]),
+            receiver_puzzle_hash: Bytes32::new([2; 32]),
+        };
+        let create_coin =
+            Conditions::new().create_coin(clawback.tree_hash().into(), 1, Memos::None);
+        let create_coin = ctx.alloc(&create_coin)?;
+        let remark = clawback.get_remark_condition(ctx)?;
+        let remark = ctx.alloc(&remark)?;
+
+        let puzzle = ctx.alloc(&1)?;
+        let puzzle = Puzzle::parse(ctx, puzzle);
+        let mut parse = |remarks: usize| -> anyhow::Result<Result<_, DriverError>> {
+            let mut solution = create_coin;
+            for _ in 0..remarks {
+                solution = ctx.new_pair(remark, solution)?;
+            }
+            Ok(Clawback::parse_children(ctx, puzzle, solution))
+        };
+
+        assert_eq!(parse(1000)??.unwrap().len(), 1000);
+        assert!(matches!(
+            parse(250_000)?,
+            Err(DriverError::CostBudgetExceeded)
+        ));
+
+        Ok(())
+    }
+
+    /// Remarks can share a large blob, which isn't copied for each of them.
+    #[test]
+    fn test_clawback_parse_skips_large_blobs() -> anyhow::Result<()> {
+        let ctx = &mut SpendContext::new();
+
+        let blob = VersionedBlob {
+            version: 1,
+            blob: vec![1; 4_000_000].into(),
+        };
+        let blob = Bytes::new(blob.to_bytes()?);
+        let remark = ctx.alloc(&clvm_list!(1, 2, blob))?;
+        let puzzle = ctx.alloc(&clvm_quote!(vec![remark; 1_000_000]))?;
+        let puzzle = Puzzle::parse(ctx, puzzle);
+
+        let start = Instant::now();
+        assert_eq!(
+            Clawback::parse_children(ctx, puzzle, NodePtr::NIL)?,
+            Some(vec![])
+        );
+        assert!(start.elapsed() < Duration::from_secs(30));
 
         Ok(())
     }

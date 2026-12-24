@@ -15,14 +15,14 @@ use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
 use crate::{
-    Asset, DriverError, PrecommitCoin, PrecommitLayer, SingletonAction, Slot, Spend, SpendContext,
-    XchandlesConstants, XchandlesPrecommitValue, XchandlesRegistry,
+    Asset, CostBudget, DriverError, PrecommitCoin, PrecommitLayer, SingletonAction, Slot, Spend,
+    SpendContext, XchandlesConstants, XchandlesPrecommitValue, XchandlesRegistry,
     XchandlesRegistryCreatedAnnouncementPrefix, XchandlesRegistryReceivedMessagePrefix,
 };
 
 use super::{
     XchandlesExpirePricingPuzzle, XchandlesPrecommitValueLog, XchandlesRegisterActionLog,
-    run_pricing_output,
+    run_pricing_output_with_budget,
 };
 
 /// The `XCHandles` action that registers a new handle.
@@ -108,6 +108,15 @@ impl XchandlesRegisterAction {
         ctx: &mut SpendContext,
         solution: NodePtr,
     ) -> Result<XchandlesRegisterActionLog, DriverError> {
+        Self::get_log_with_budget(ctx, &mut CostBudget::for_runs(1), solution)
+    }
+
+    /// Parses an action solution like [`get_log`](Self::get_log), and charges the pricing puzzle to the budget.
+    pub(crate) fn get_log_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        solution: NodePtr,
+    ) -> Result<XchandlesRegisterActionLog, DriverError> {
         let solution = ctx.extract::<XchandlesRegisterActionSolution<
             NodePtr,
             NodePtr,
@@ -138,8 +147,9 @@ impl XchandlesRegisterAction {
         let pricing_solution =
             ctx.extract::<XchandlesPricingSolution>(solution.pricing_puzzle_and_solution.solution)?;
 
-        let (total_price, registered_time) = run_pricing_output(
+        let (total_price, registered_time) = run_pricing_output_with_budget(
             ctx,
+            budget,
             solution.pricing_puzzle_and_solution.puzzle,
             solution.pricing_puzzle_and_solution.solution,
         )?;

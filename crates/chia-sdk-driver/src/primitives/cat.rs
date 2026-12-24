@@ -516,7 +516,7 @@ impl Cat {
             parent_coin,
             parent_puzzle,
             parent_solution,
-            &mut CostBudget::unmetered(),
+            &mut CostBudget::for_runs(1),
         )
     }
 
@@ -561,9 +561,8 @@ impl Cat {
             CatInfo::new(parent_layer.asset_id, hidden_puzzle_hash, p2_puzzle_hash),
         );
 
-        let output = budget.run(allocator, inner_spend.puzzle, inner_spend.solution)?;
-        budget.charge_conditions(allocator, output)?;
-        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
+        let conditions =
+            budget.run_conditions(allocator, inner_spend.puzzle, inner_spend.solution)?;
 
         let outputs = conditions
             .into_iter()

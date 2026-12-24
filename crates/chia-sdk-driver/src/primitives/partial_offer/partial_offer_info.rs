@@ -212,7 +212,17 @@ impl PartialOfferInfo {
         quoted_conditions: NodePtr,
     ) -> Result<(Option<u64>, Option<u64>), DriverError> {
         let (_, conditions) =
-            <match_quote!(Vec<Condition<NodePtr>>)>::from_clvm(allocator, quoted_conditions)?;
+            <match_quote!(Vec<NodePtr>)>::from_clvm(allocator, quoted_conditions)?;
+
+        // There's at most one of each, so don't parse a longer list.
+        if conditions.len() > 2 {
+            return Err(DriverError::UnsupportedPartialOfferConditions);
+        }
+
+        let conditions = conditions
+            .into_iter()
+            .map(|condition| Condition::<NodePtr>::from_clvm(allocator, condition))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let expiration = conditions
             .iter()

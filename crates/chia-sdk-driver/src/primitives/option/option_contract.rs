@@ -6,14 +6,14 @@ use chia_puzzle_types::{
 use chia_sdk_types::{
     Condition, Conditions, Mod,
     puzzles::{OptionContractArgs, OptionContractSolution},
-    run_puzzle,
 };
 use clvm_traits::FromClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
-    DriverError, Layer, Puzzle, Singleton, SingletonInfo, Spend, SpendContext, SpendWithConditions,
+    CostBudget, DriverError, Layer, Puzzle, Singleton, SingletonInfo, Spend, SpendContext,
+    SpendWithConditions,
 };
 
 use super::{OptionContractLayers, OptionInfo, OptionMetadata};
@@ -35,6 +35,24 @@ impl OptionContract {
         parent_puzzle: Puzzle,
         parent_solution: NodePtr,
     ) -> Result<Option<Self>, DriverError> {
+        Self::parse_child_with_budget(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            &mut CostBudget::for_runs(1),
+        )
+    }
+
+    /// Parses the child of an [`OptionContract`] like [`parse_child`](Self::parse_child), drawing the cost of running
+    /// the p2 spend from the budget.
+    pub(crate) fn parse_child_with_budget(
+        allocator: &mut Allocator,
+        parent_coin: Coin,
+        parent_puzzle: Puzzle,
+        parent_solution: NodePtr,
+        budget: &mut CostBudget,
+    ) -> Result<Option<Self>, DriverError> {
         let Some(singleton) =
             OptionContractLayers::<Puzzle>::parse_puzzle(allocator, parent_puzzle)?
         else {
@@ -42,12 +60,11 @@ impl OptionContract {
         };
 
         let solution = OptionContractLayers::<Puzzle>::parse_solution(allocator, parent_solution)?;
-        let output = run_puzzle(
+        let conditions = budget.run_conditions(
             allocator,
             singleton.inner_puzzle.inner_puzzle.ptr(),
             solution.inner_solution.inner_solution,
         )?;
-        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
 
         let Some(create_coin) = conditions
             .into_iter()

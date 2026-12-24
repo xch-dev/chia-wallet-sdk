@@ -653,13 +653,16 @@ pub enum DriverError {
     )]
     UnboundP2ConditionsOrSingletonSpend,
 
-    /// Parsing untrusted spends for clear signing used more than the cost budget, which is
-    /// [`ClearSigningLimits::max_cost`](crate::ClearSigningLimits::max_cost). It's shared by every puzzle that's run
-    /// while parsing them, and by walking values that may stand for large trees.
+    /// Parsing untrusted spends used more than the cost budget. It's shared by every puzzle that's run while parsing
+    /// them, by parsing the conditions they output, and by walking values that may stand for large trees.
+    ///
+    /// For clear signing, the budget is [`ClearSigningLimits::max_cost`](crate::ClearSigningLimits::max_cost).
+    /// Otherwise (such as when parsing a child coin or an offer), it's the cost limit of a mainnet block for each time
+    /// that the spends are run, which any spends that fit in a block stay well under.
     #[error("the cost budget for parsing untrusted spends was exceeded")]
     CostBudgetExceeded,
 
-    /// A puzzle that was run while parsing untrusted spends for clear signing failed, which used up the cost budget,
+    /// A puzzle that was run while parsing untrusted spends failed, which used up the cost budget,
     /// since its cost isn't known, and something else was then run or walked. This happens even if the spend that
     /// failed isn't linked to the vault, and raising the budget doesn't help: the failing spend makes the transaction
     /// invalid.

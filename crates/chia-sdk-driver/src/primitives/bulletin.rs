@@ -1,6 +1,6 @@
 use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::Memos;
-use chia_sdk_types::{Condition, Conditions, conditions::Remark};
+use chia_sdk_types::{Conditions, conditions::Remark};
 use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
@@ -145,7 +145,7 @@ impl Bulletin {
             coin,
             puzzle,
             solution,
-            &mut CostBudget::unmetered(),
+            &mut CostBudget::for_runs(1),
         )
     }
 
@@ -164,13 +164,11 @@ impl Bulletin {
 
         let bulletin_solution = BulletinLayer::<NodePtr>::parse_solution(allocator, solution)?;
 
-        let output = budget.run(
+        let conditions = budget.run_conditions(
             allocator,
             bulletin_layer.inner_puzzle.ptr(),
             bulletin_solution,
         )?;
-        budget.charge_conditions(allocator, output)?;
-        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
 
         let mut messages = Vec::new();
 
@@ -178,6 +176,9 @@ impl Bulletin {
             let Some(remark) = condition.into_remark() else {
                 continue;
             };
+
+            // The topic and content are copied.
+            budget.charge_items(allocator, remark.rest, 2)?;
 
             if let Ok(message) = BulletinMessage::from_clvm(allocator, remark.rest) {
                 messages.push(message);

@@ -2,13 +2,13 @@ use chia_bls::Signature;
 use chia_protocol::{Bytes32, Coin, CoinSpend, SpendBundle};
 use chia_puzzle_types::LineageProof;
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
-use chia_sdk_types::{Condition, conditions::CreateCoin, run_puzzle};
-use clvm_traits::{FromClvm, ToClvm};
+use chia_sdk_types::{Condition, conditions::CreateCoin};
+use clvm_traits::ToClvm;
 use clvmr::{Allocator, NodePtr};
 
 use crate::{
     Cat, CatInfo, DriverError, PartialOffer, PartialOfferFill, PartialOfferInfo, Puzzle,
-    SpendContext,
+    SpendContext, run_conditions,
 };
 
 /// The puzzle hash of the placeholder coin spend in an encoded partial offer, whose puzzle reveal
@@ -330,9 +330,7 @@ fn create_coins(
     puzzle: NodePtr,
     solution: NodePtr,
 ) -> Result<Vec<CreateCoin<NodePtr>>, DriverError> {
-    let output = run_puzzle(allocator, puzzle, solution)?;
-
-    Ok(Vec::<Condition>::from_clvm(allocator, output)?
+    Ok(run_conditions(allocator, puzzle, solution)?
         .into_iter()
         .filter_map(Condition::into_create_coin)
         .collect())

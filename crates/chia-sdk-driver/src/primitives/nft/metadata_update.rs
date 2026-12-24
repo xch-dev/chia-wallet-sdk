@@ -67,7 +67,7 @@ where
         current_metadata_updater_puzzle_hash,
         updater_puzzle_reveal,
         updater_solution,
-        &mut CostBudget::unmetered(),
+        &mut CostBudget::for_runs(1),
     )
 }
 
@@ -83,6 +83,9 @@ pub(crate) fn run_metadata_updater_with_budget<M>(
 where
     M: ToClvm<Allocator> + FromClvm<Allocator>,
 {
+    // The state layer hashes the reveal and the new metadata, so neither can be large on chain either.
+    budget.charge_copied(allocator, updater_puzzle_reveal)?;
+
     if tree_hash_ptr(allocator, updater_puzzle_reveal)
         != current_metadata_updater_puzzle_hash.into()
     {
@@ -97,61 +100,117 @@ where
     let metadata_updater_solution = metadata_updater_solution.to_clvm(allocator)?;
 
     let output = budget.run(allocator, updater_puzzle_reveal, metadata_updater_solution)?;
-    Ok(NewMetadataOutput::<M, NodePtr>::from_clvm(allocator, output)?.metadata_info)
+    let info = NewMetadataOutput::<NodePtr, NodePtr>::from_clvm(allocator, output)?.metadata_info;
+    budget.charge_copied(allocator, info.new_metadata)?;
+
+    Ok(NewMetadataInfo {
+        new_metadata: M::from_clvm(allocator, info.new_metadata)?,
+        new_updater_puzzle_hash: info.new_updater_puzzle_hash,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use clvm_traits::clvm_quote;
+    use chia_puzzle_types::nft::NftMetadata;
+    use clvm_traits::{clvm_list, clvm_tuple};
 
     use crate::{HashedPtr, cost_budget::shared_tree};
 
     use super::*;
 
-    #[test]
-    fn test_updater_reveal_with_shared_nodes() {
-        let mut allocator = Allocator::new();
-        let reveal = shared_tree(&mut allocator, 1000);
+    const NEW_UPDATER_PUZZLE_HASH: Bytes32 = Bytes32::new([1; 32]);
 
-        let result = run_metadata_updater(
-            &mut allocator,
-            &HashedPtr::NIL,
-            Bytes32::default(),
-            reveal,
-            NodePtr::NIL,
-        );
-        assert!(matches!(
-            result,
-            Err(DriverError::MetadataUpdaterPuzzleHashMismatch)
-        ));
+    /// Runs an updater that returns its solution, so the metadata isn't part of the reveal.
+    fn update_to<M>(
+        allocator: &mut Allocator,
+        current_metadata: &M,
+        new_metadata: impl ToClvm<Allocator>,
+    ) -> Result<NewMetadataInfo<M>, DriverError>
+    where
+        M: ToClvm<Allocator> + FromClvm<Allocator>,
+    {
+        // This is the path of the third argument.
+        let updater = 11.to_clvm(allocator)?;
+        let solution = NewMetadataOutput {
+            metadata_info: NewMetadataInfo {
+                new_metadata,
+                new_updater_puzzle_hash: NEW_UPDATER_PUZZLE_HASH,
+            },
+            conditions: (),
+        }
+        .to_clvm(allocator)?;
+        let updater_puzzle_hash = tree_hash_ptr(allocator, updater).into();
+
+        run_metadata_updater(
+            allocator,
+            current_metadata,
+            updater_puzzle_hash,
+            updater,
+            solution,
+        )
     }
 
+    /// The reveal is hashed before it's run, so it's limited even if the hash doesn't match.
+    #[test]
+    fn test_updater_reveal_is_limited() -> anyhow::Result<()> {
+        let mut allocator = Allocator::new();
+        let shared = shared_tree(&mut allocator, 1000);
+
+        // Atoms made by `substr` can overlap.
+        let bytes = allocator.new_atom(&[1; 1_000_000])?;
+        let mut overlapping = NodePtr::NIL;
+        for i in 0..2000 {
+            let atom = allocator.new_substr(bytes, i, 1_000_000)?;
+            overlapping = allocator.new_pair(atom, overlapping)?;
+        }
+
+        for reveal in [shared, overlapping] {
+            let result = run_metadata_updater(
+                &mut allocator,
+                &HashedPtr::NIL,
+                Bytes32::default(),
+                reveal,
+                NodePtr::NIL,
+            );
+            assert!(matches!(result, Err(DriverError::CostBudgetExceeded)));
+        }
+
+        Ok(())
+    }
+
+    /// The state layer hashes the entire tree of the new metadata, so it can't be too large.
     #[test]
     fn test_new_metadata_with_shared_nodes() -> anyhow::Result<()> {
         let mut allocator = Allocator::new();
-        let metadata = shared_tree(&mut allocator, 1000);
-        let new_updater_puzzle_hash = Bytes32::new([1; 32]);
 
-        // An updater that returns fixed metadata, whatever its solution is.
-        let updater = clvm_quote!(NewMetadataOutput {
-            metadata_info: NewMetadataInfo {
-                new_metadata: metadata,
-                new_updater_puzzle_hash,
-            },
-            conditions: (),
-        })
-        .to_clvm(&mut allocator)?;
-        let updater_puzzle_hash = tree_hash_ptr(&allocator, updater).into();
-
-        let info = run_metadata_updater(
-            &mut allocator,
-            &HashedPtr::NIL,
-            updater_puzzle_hash,
-            updater,
-            NodePtr::NIL,
-        )?;
+        let metadata = shared_tree(&mut allocator, 10);
+        let info = update_to(&mut allocator, &HashedPtr::NIL, metadata)?;
         assert_eq!(info.new_metadata, HashedPtr::from_ptr(&allocator, metadata));
-        assert_eq!(info.new_updater_puzzle_hash, new_updater_puzzle_hash);
+        assert_eq!(info.new_updater_puzzle_hash, NEW_UPDATER_PUZZLE_HASH);
+
+        let metadata = shared_tree(&mut allocator, 1000);
+        assert!(matches!(
+            update_to(&mut allocator, &HashedPtr::NIL, metadata),
+            Err(DriverError::CostBudgetExceeded)
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_new_metadata_with_repeated_uris() -> anyhow::Result<()> {
+        let mut allocator = Allocator::new();
+        let uri = allocator.new_atom(&[b'a'; 1_000_000])?;
+        let metadata = |uris: usize| clvm_list!(clvm_tuple!("u", vec![uri; uris]));
+
+        // This is already more than what fits in a block when the NFT is spent again.
+        let info = update_to(&mut allocator, &NftMetadata::default(), metadata(10))?;
+        assert_eq!(info.new_metadata.data_uris.len(), 10);
+
+        assert!(matches!(
+            update_to(&mut allocator, &NftMetadata::default(), metadata(2000)),
+            Err(DriverError::CostBudgetExceeded)
+        ));
 
         Ok(())
     }
