@@ -13,6 +13,7 @@ use clvmr::{Allocator, NodePtr};
 
 use super::revocable::is_revocable;
 use super::vault_transaction::{asset_from_parsed, child_coin_ids};
+use crate::offers::pays_singleton;
 use crate::{
     CatInfo, DriverError, Facts, HashedPtr, Issuance, IssuanceKind, NftInfo, Offer, OptionInfo,
     ParsedAsset, Reveals, SingletonInfo, VerifiedSpend,
@@ -454,6 +455,9 @@ pub fn split_asserted_payments(
 /// option contract can't be represented as a [`ClearSigningAsset`].
 /// Likewise, returns [`DriverError::UnsupportedAssertedMetadataSingletonPayment`] for an asserted payment of a
 /// [`MetadataSingleton`](crate::MetadataSingleton).
+///
+/// Returns [`DriverError::UnsupportedSingletonPayment`] if an asserted notarized payment of an NFT isn't a
+/// single payment with an odd amount. The NFT's settlement coin would pay even amounts in XCH.
 pub fn parse_asserted_requested_payments(
     reveals: &Reveals,
     facts: &Facts,
@@ -547,6 +551,12 @@ pub fn parse_asserted_requested_payments(
             });
 
             if is_asserted && seen_payments.insert(hash) {
+                // An even amount would be paid in XCH rather than being the NFT, which has an odd amount. Requesting
+                // an NFT doesn't need this, so it's refused rather than being reported as a payment of either asset.
+                if !pays_singleton(notarized_payment) {
+                    return Err(DriverError::UnsupportedSingletonPayment);
+                }
+
                 payments.push(AssertedNotarizedPayment {
                     asset: ClearSigningAsset::Nft {
                         launcher_id,

@@ -972,10 +972,14 @@ fn test_requested_nft_with_unknown_transfer_program_is_rejected() -> Result<()> 
     .into_layers(settlement)
     .construct_puzzle(&mut ctx)?;
 
+    let payment = NotarizedPayment::new(
+        Bytes32::default(),
+        vec![Payment::new(Bytes32::new([2; 32]), 1, Memos::None)],
+    );
     let coin_spend = CoinSpend::new(
         Coin::new(Bytes32::default(), ctx.tree_hash(puzzle).into(), 0),
         ctx.serialize(&puzzle)?,
-        ctx.serialize(&SettlementPaymentsSolution::new(vec![]))?,
+        ctx.serialize(&SettlementPaymentsSolution::new(vec![payment]))?,
     );
 
     let offer = Offer::from_spend_bundle(

@@ -14,10 +14,12 @@ import {
   OptionAssetInfo,
   Payment,
   RequestedPayments,
+  Reveals,
   Signature,
   SpendBundle,
   Spends,
   decodeOffer,
+  parseVaultTransaction,
 } from "../index.js";
 
 const testData = (name: string) =>
@@ -172,4 +174,60 @@ test("parses the reference wallet's NFT0 and DataLayer offers", (t) => {
     [store],
   );
   t.deepEqual(dlForDl.assetInfo().metadataSingletonLauncherIds(), [store]);
+});
+
+test("refuses requested singleton payments with an even amount", (t) => {
+  const clvm = new Clvm();
+
+  const launcherId = Buffer.alloc(32, 1);
+  const custodyHash = Buffer.alloc(32, 2);
+
+  const assetInfo = new AssetInfo(clvm);
+  assetInfo.insertNft(
+    launcherId,
+    new NftAssetInfo(clvm.nil(), Buffer.alloc(32, 3), Buffer.alloc(32, 4), 300),
+  );
+
+  const request = (amount: bigint) => {
+    const requestedPayments = new RequestedPayments(clvm);
+    requestedPayments.addNft(
+      launcherId,
+      new NotarizedPayment(Buffer.alloc(32, 5), [
+        new Payment(Buffer.alloc(32, 6), amount),
+      ]),
+    );
+
+    const spendBundle = Offer.fromInputSpendBundle(
+      clvm,
+      new SpendBundle([], Signature.infinity()),
+      requestedPayments,
+      assetInfo,
+    ).toSpendBundle();
+
+    const delegatedSpend = clvm.delegatedSpend([
+      clvm.createCoin(custodyHash, 1n, null),
+      ...requestedPayments.assertions(assetInfo),
+    ]);
+
+    return {
+      offer: () => Offer.fromSpendBundle(clvm, spendBundle),
+      transaction: () =>
+        parseVaultTransaction(
+          clvm,
+          Reveals.fromCoinSpends(clvm, spendBundle.coinSpends),
+          Buffer.alloc(32, 7),
+          delegatedSpend,
+        ),
+    };
+  };
+
+  const odd = request(1n);
+  t.deepEqual(odd.offer().arbitrage().offered.nfts, [launcherId]);
+  const [payment] = odd.transaction().assertedPayments;
+  t.deepEqual(payment.asset.asNft()?.launcherId, launcherId);
+
+  // An NFT's settlement coin pays even amounts in XCH, rather than paying the NFT
+  const even = request(2n);
+  t.throws(even.offer, { message: /one odd amount/ });
+  t.throws(even.transaction, { message: /one odd amount/ });
 });

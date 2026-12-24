@@ -459,6 +459,8 @@ pub fn parse_vault_transaction(
 ///   for a partial offer whose maker path is a revealed clawback or partial offer.
 /// - [`DriverError::UnsupportedAssertedOptionPayment`] for an asserted payment of an option contract, and
 ///   [`DriverError::UnsupportedAssertedMetadataSingletonPayment`] for one of a metadata singleton.
+/// - [`DriverError::UnsupportedSingletonPayment`] for an asserted notarized payment of an NFT that isn't a
+///   single payment with an odd amount, since even amounts would be paid in XCH.
 /// - [`DriverError::InvalidVaultAmount`] if a vault isn't recreated with [`VAULT_AMOUNT`].
 /// - [`DriverError::MixedVaultMessageEnvelope`] or [`DriverError::VaultMessageEnvelopeChangesVault`] for a vault
 ///   message envelope that does something else.

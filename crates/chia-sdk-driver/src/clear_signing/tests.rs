@@ -5081,6 +5081,216 @@ fn test_clear_signing_asserted_nft_payment_with_owner(
     Ok(())
 }
 
+/// A settlement coin of an NFT only pays the NFT itself with an odd amount. An even amount is paid in XCH, so it can't
+/// be reported as a payment of the NFT, even if another payment of the same coin has an odd amount.
+#[rstest]
+fn test_clear_signing_nft_payment_amounts(
+    #[values(&[], &[1], &[3], &[0], &[2], &[1, 2], &[2, 1], &[1, 1])] amounts: &[u64],
+    #[values(false, true)] asserted: bool,
+) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+
+    let settlement = ctx.alloc_mod::<SettlementPayment>()?;
+    let info = NftInfo::new(
+        Bytes32::new([1; 32]),
+        HashedPtr::NIL,
+        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        None,
+        Bytes32::new([2; 32]),
+        300,
+        SETTLEMENT_PAYMENT_HASH.into(),
+    );
+    let puzzle = info.into_layers(settlement).construct_puzzle(&mut ctx)?;
+
+    let payment = NotarizedPayment::new(
+        Bytes32::new([9; 32]),
+        amounts
+            .iter()
+            .map(|&amount| Payment::new(alice.p2_puzzle_hash, amount, Memos::None))
+            .collect(),
+    );
+    let hash = tree_hash_notarized_payment(&ctx, &payment);
+    let solution = ctx.alloc(&SettlementPaymentsSolution::new(vec![payment]))?;
+
+    let result = parse_revealed_payments(
+        &mut ctx,
+        &alice,
+        &[puzzle],
+        solution,
+        asserted.then_some(hash),
+    )?;
+
+    if !asserted {
+        // The transaction doesn't depend on the payment, so it isn't reported
+        assert!(result?.asserted_payments.is_empty());
+    } else if matches!(amounts, [1 | 3]) {
+        let tx = result?;
+        assert_eq!(tx.received_payments.len(), 1);
+        assert!(matches!(
+            tx.received_payments[0].asset,
+            ClearSigningAsset::Nft { launcher_id, .. } if launcher_id == info.launcher_id
+        ));
+    } else {
+        assert!(matches!(
+            result,
+            Err(DriverError::UnsupportedSingletonPayment)
+        ));
+    }
+
+    Ok(())
+}
+
+/// The same as [`test_clear_signing_nft_payment_amounts`], for a settlement spend that's valid on chain. The even
+/// payment to Alice is an XCH coin, and the NFT is paid to Bob.
+#[test]
+fn test_clear_signing_spent_nft_even_payment() -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 0)?;
+    let bob = TestVault::mint(&mut sim, &mut ctx, 1)?;
+
+    let minted = bob.spend(&mut sim, &mut ctx, &[Action::mint_empty_nft()])?;
+    let id = Id::Existing(minted.outputs.nfts[&Id::New(0)].info.launcher_id);
+    let offered = bob.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::send(
+            id,
+            SETTLEMENT_PAYMENT_HASH.into(),
+            1,
+            Memos::None,
+        )],
+    )?;
+    let nft = offered.outputs.nfts[&id];
+
+    let even_payment = NotarizedPayment::new(
+        Bytes32::new([9; 32]),
+        vec![Payment::new(alice.p2_puzzle_hash, 2, Memos::None)],
+    );
+    let nft_payment = NotarizedPayment::new(
+        Bytes32::default(),
+        vec![Payment::new(bob.p2_puzzle_hash, 1, Memos::None)],
+    );
+    let hash = tree_hash_notarized_payment(&ctx, &even_payment);
+    let paid_nft = nft.unlock_settlement(&mut ctx, vec![even_payment, nft_payment])?;
+    assert_eq!(paid_nft.info.p2_puzzle_hash, bob.p2_puzzle_hash);
+
+    // The settlement coin only has the NFT's own mojo, so the even payment is funded by another coin
+    let funding = sim.new_coin(SETTLEMENT_PAYMENT_HASH.into(), 2);
+    let settlement = ctx.alloc_mod::<SettlementPayment>()?;
+    let solution = ctx.alloc(&SettlementPaymentsSolution::new(Vec::new()))?;
+    ctx.spend(funding, Spend::new(settlement, solution))?;
+
+    let coin_spends = ctx.take();
+    let reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    sim.spend_coins(coin_spends, &[])?;
+
+    assert!(sim.coin_state(paid_nft.coin.coin_id()).is_some());
+    let even_coin = Coin::new(nft.coin.coin_id(), alice.p2_puzzle_hash, 2);
+    assert!(sim.coin_state(even_coin.coin_id()).is_some());
+
+    let delegated_spend = ctx.delegated_spend(
+        Conditions::new()
+            .create_coin(alice.info.custody_hash.into(), 1, Memos::None)
+            .assert_puzzle_announcement(announcement_id(nft.coin.puzzle_hash, hash)),
+    )?;
+    let result =
+        parse_vault_transaction(reveals, &mut ctx, alice.info.launcher_id, delegated_spend);
+    assert!(matches!(
+        result,
+        Err(DriverError::UnsupportedSingletonPayment)
+    ));
+
+    Ok(())
+}
+
+/// A linked offer's asserted payments follow the same rule as those of the transaction.
+#[rstest]
+fn test_clear_signing_linked_offer_nft_payment_amounts(#[values(1, 2)] amount: u64) -> Result<()> {
+    let mut sim = Simulator::new();
+    let mut ctx = SpendContext::new();
+
+    let alice = TestVault::mint(&mut sim, &mut ctx, 1000)?;
+
+    let settlement = ctx.alloc_mod::<SettlementPayment>()?;
+    let info = NftInfo::new(
+        Bytes32::new([1; 32]),
+        HashedPtr::NIL,
+        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+        None,
+        Bytes32::new([2; 32]),
+        300,
+        SETTLEMENT_PAYMENT_HASH.into(),
+    );
+    let nft_puzzle = info.into_layers(settlement).construct_puzzle(&mut ctx)?;
+    let nft_puzzle_hash: Bytes32 = ctx.tree_hash(nft_puzzle).into();
+
+    let payment = NotarizedPayment::new(
+        Bytes32::new([9; 32]),
+        vec![Payment::new(alice.p2_puzzle_hash, amount, Memos::None)],
+    );
+    let hash = tree_hash_notarized_payment(&ctx, &payment);
+    let nft_solution = ctx.alloc(&SettlementPaymentsSolution::new(vec![payment]))?;
+
+    let fixed_conditions = Conditions::new()
+        .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 1000, Memos::None)
+        .assert_puzzle_announcement(announcement_id(nft_puzzle_hash, hash));
+    let fixed_spend = ctx.delegated_spend(fixed_conditions.clone())?;
+    let pre_split = P2ConditionsOrSingleton::from_quoted_conditions_hash(
+        alice.info.launcher_id,
+        0,
+        ctx.tree_hash(fixed_spend.puzzle).into(),
+        P2ConditionsOrSingletonVersion::FixedPuzzleMember,
+    );
+    let memos = ctx.memos(&clvm_list!(alice.p2_puzzle_hash, &fixed_conditions))?;
+
+    let result = alice.spend(
+        &mut sim,
+        &mut ctx,
+        &[Action::send(
+            Id::Xch,
+            pre_split.tree_hash().into(),
+            1000,
+            memos,
+        )],
+    )?;
+
+    let mut coin_spends = result.spend_bundle.coin_spends;
+    coin_spends.push(CoinSpend::new(
+        Coin::new(Bytes32::default(), nft_puzzle_hash, 1),
+        ctx.serialize(&nft_puzzle)?,
+        ctx.serialize(&nft_solution)?,
+    ));
+    let mut reveals = Reveals::from_coin_spends(&mut ctx, &coin_spends)?;
+    reveals.reveal_p2_conditions_or_singleton(pre_split);
+    let result = parse_vault_transaction(
+        reveals,
+        &mut ctx,
+        alice.info.launcher_id,
+        result.delegated_spend,
+    );
+
+    if amount % 2 == 1 {
+        let received = result?
+            .linked_offer
+            .expect("linked offer")
+            .received_payments;
+        assert_eq!(received.len(), 1);
+        assert!(matches!(received[0].asset, ClearSigningAsset::Nft { .. }));
+    } else {
+        assert!(matches!(
+            result,
+            Err(DriverError::UnsupportedSingletonPayment)
+        ));
+    }
+
+    Ok(())
+}
+
 /// Where the vault sends an NFT it spends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NftDestination {

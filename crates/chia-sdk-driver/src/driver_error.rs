@@ -376,6 +376,15 @@ pub enum DriverError {
     #[error("requested payment is for an unsupported asset")]
     UnsupportedRequestedAsset,
 
+    /// A requested payment of an NFT, option contract, or
+    /// [`MetadataSingleton`](crate::MetadataSingleton) isn't a single payment with an odd amount. A
+    /// singleton's settlement coin only pays the singleton itself once, with an odd amount, so this
+    /// can't be reported as a payment of the singleton. XCH should be requested separately.
+    #[error(
+        "requested payment of a singleton must be one odd amount, or it doesn't pay the singleton"
+    )]
+    UnsupportedSingletonPayment,
+
     /// The same asset was given different [`AssetInfo`](crate::AssetInfo), or revocable and
     /// non-revocable CATs with the same asset id were combined.
     #[error("incompatible asset info")]
