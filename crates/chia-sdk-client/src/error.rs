@@ -46,7 +46,7 @@ pub enum ClientError {
     #[error("Missing CA cert")]
     MissingCa,
 
-    /// The peer sent a response with a request id that wasn't waiting for a response.
+    /// The peer sent a response with a request id that wasn't used, or was already responded to.
     #[error("Unexpected message received with type {0:?}")]
     UnexpectedMessage(ProtocolMessageTypes),
 
