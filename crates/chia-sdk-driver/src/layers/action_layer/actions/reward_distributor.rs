@@ -24,9 +24,13 @@ pub use sync::*;
 pub use unstake::*;
 pub use withdraw_incentives::*;
 
-use chia_sdk_types::puzzles::RewardDistributorEntryPayoutInfo;
+use chia_protocol::Bytes32;
+use chia_sdk_types::puzzles::{RewardDistributorEntryPayoutInfo, RewardDistributorEntrySlotValue};
+use clvmr::NodePtr;
 
-use crate::DriverError;
+use crate::{DriverError, SpendContext, decode_integer};
+
+use super::checked_add;
 
 /// Calculates `bps` basis points of `amount`, rounded down to match the puzzles, which use
 /// arbitrary precision integers. Fails with [`DriverError::TryFromInt`] if the result doesn't fit
@@ -35,14 +39,32 @@ fn bps_of(amount: u64, bps: u64) -> Result<u64, DriverError> {
     Ok(u64::try_from(u128::from(amount) * u128::from(bps) / 10000)?)
 }
 
-/// Adds two values, failing with [`DriverError::ArithmeticOverflow`] instead of wrapping.
-fn checked_add(a: u64, b: u64) -> Result<u64, DriverError> {
-    a.checked_add(b).ok_or(DriverError::ArithmeticOverflow)
-}
-
 /// Subtracts `b` from `a`, failing with [`DriverError::ArithmeticOverflow`] instead of wrapping.
 fn checked_sub(a: u64, b: u64) -> Result<u64, DriverError> {
     a.checked_sub(b).ok_or(DriverError::ArithmeticOverflow)
+}
+
+/// An entry slot whose counter might not be representable: the counter, payout puzzle hash, initial cumulative payout, and shares.
+type RawEntrySlot = (NodePtr, (Bytes32, (u128, u64)));
+
+/// Returns the recreated slot of an entry, or [`None`] if its counter is still negative.
+fn recreated_entry_slot(
+    ctx: &SpendContext,
+    old_counter: NodePtr,
+    payout_puzzle_hash: Bytes32,
+    initial_cumulative_payout: u128,
+    shares: u64,
+) -> Option<RewardDistributorEntrySlotValue> {
+    let counter = decode_integer::<i128>(ctx, old_counter)
+        .ok()?
+        .checked_add(1)?;
+
+    Some(RewardDistributorEntrySlotValue {
+        counter: u64::try_from(counter).ok()?,
+        payout_puzzle_hash,
+        initial_cumulative_payout,
+        shares,
+    })
 }
 
 /// Calculates `shares * (cumulative_payout - initial_cumulative_payout)`, the payout owed to
@@ -197,12 +219,7 @@ mod tests {
         slot(
             distributor,
             RewardDistributorSlotNonce::REWARD.to_u64(),
-            RewardDistributorRewardSlotValue {
-                counter: 0,
-                epoch_start: EPOCH_START,
-                next_epoch_initialized: false,
-                rewards: u64::MAX,
-            },
+            RewardDistributorRewardSlotValue::new(0, EPOCH_START, false, u64::MAX),
         )
     }
 
@@ -249,11 +266,7 @@ mod tests {
         let commitment_slot = slot(
             &distributor,
             RewardDistributorSlotNonce::COMMITMENT.to_u64(),
-            RewardDistributorCommitmentSlotValue {
-                epoch_start: EPOCH_START,
-                clawback_ph: Bytes32::new([5; 32]),
-                rewards: u64::MAX,
-            },
+            RewardDistributorCommitmentSlotValue::new(EPOCH_START, Bytes32::new([5; 32]), u64::MAX),
         );
         let action = distributor.new_action::<RewardDistributorWithdrawIncentivesAction>();
         let (_, withdrawal_share) =
@@ -276,10 +289,7 @@ mod tests {
 
     #[test]
     fn test_withdraw_incentives_share_that_does_not_fit_is_an_error() {
-        assert!(
-            withdraw_log(0, u64::MAX, u64::MAX, 20_000)
-                .is_err_and(|error| matches!(error, DriverError::TryFromInt(_)))
-        );
+        assert!(is_overflow(withdraw_log(0, u64::MAX, u64::MAX, 20_000)));
     }
 
     fn no_changes() -> RewardDistributorStateTransition {
@@ -309,8 +319,8 @@ mod tests {
             reward_slot_counter,
             reward_slot_epoch_time: EPOCH_START,
             clawback_ph: Bytes32::default(),
-            committed_value,
-            reward_slot_total_rewards,
+            committed_value: committed_value.into(),
+            reward_slot_total_rewards: reward_slot_total_rewards.into(),
             reward_slot_next_epoch_initialized: false,
         })?;
         RewardDistributorWithdrawIncentivesAction::get_log(
@@ -356,20 +366,20 @@ mod tests {
             slot_counter: 0,
             slot_epoch_time,
             slot_next_epoch_initialized: false,
-            slot_total_rewards: 0,
+            slot_total_rewards: 0.into(),
             epoch_start,
             clawback_ph: Bytes32::default(),
-            rewards_to_add: 7,
+            rewards_to_add: 7.into(),
         }
     }
 
     #[test]
     fn test_commit_incentives_rewards_overflow_is_an_error() -> anyhow::Result<()> {
         let mut solution = commit_solution(EPOCH_START, EPOCH_START);
-        solution.slot_total_rewards = u64::MAX - 6;
+        solution.slot_total_rewards = (u64::MAX - 6).into();
         assert!(is_overflow(commit_log(solution, 100)));
 
-        solution.slot_total_rewards = u64::MAX - 7;
+        solution.slot_total_rewards = (u64::MAX - 7).into();
         let log = commit_log(solution, 100)?;
         assert_eq!(log.created_reward_slots[0].rewards, u64::MAX);
 
@@ -391,16 +401,16 @@ mod tests {
     fn test_commit_incentives_creates_slots_up_to_the_target_epoch() -> anyhow::Result<()> {
         let mut solution = commit_solution(EPOCH_START, EPOCH_START + 300);
         solution.slot_counter = 4;
-        solution.slot_total_rewards = 50;
+        solution.slot_total_rewards = 50.into();
         let log = commit_log(solution, 100)?;
 
-        let slot = |counter, epoch_start, next_epoch_initialized, rewards| {
-            RewardDistributorRewardSlotValue {
+        let slot = |counter, epoch_start, next_epoch_initialized, rewards: u64| {
+            RewardDistributorRewardSlotValue::new(
                 counter,
                 epoch_start,
                 next_epoch_initialized,
                 rewards,
-            }
+            )
         };
         assert_eq!(
             log.created_reward_slots,
@@ -562,8 +572,8 @@ mod tests {
             slot_counter: u64::MAX,
             slot_epoch_time: EPOCH_START,
             slot_next_epoch_initialized: false,
-            slot_total_rewards: 0,
-            epoch_total_rewards: 0,
+            slot_total_rewards: 0.into(),
+            epoch_total_rewards: 0.into(),
         })?;
         assert!(is_overflow(RewardDistributorNewEpochAction::get_log(
             ctx,
@@ -701,9 +711,11 @@ mod tests {
     fn test_stake_shares_overflow_is_an_error() -> anyhow::Result<()> {
         assert!(is_overflow(stake_log(0, u64::MAX, 1)));
 
-        let log = stake_log(0, u64::MAX - 1, 1)?;
-        assert_eq!(log.created_entry_slot.shares, u64::MAX);
-        assert_eq!(log.created_entry_slot.counter, 1);
+        let slot = stake_log(0, u64::MAX - 1, 1)?
+            .created_entry_slot
+            .expect("the custody puzzle hash is 32 bytes");
+        assert_eq!(slot.shares, u64::MAX);
+        assert_eq!(slot.counter, 1);
 
         Ok(())
     }

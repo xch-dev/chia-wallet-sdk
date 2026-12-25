@@ -168,11 +168,12 @@ impl RewardDistributorRemoveEntryAction {
         solution: NodePtr,
         changes: RewardDistributorStateTransition,
     ) -> Result<RewardDistributorRemoveEntryActionLog, DriverError> {
-        let params = ctx.extract::<RewardDistributorRemoveEntryActionSolution>(solution)?;
+        let (spent_entry_slot, (_entry_payout_info, manager_singleton_inner_puzzle_hash)) =
+            ctx.extract::<(RewardDistributorEntrySlotValue, (NodePtr, Bytes32))>(solution)?;
 
         Ok(RewardDistributorRemoveEntryActionLog {
-            spent_entry_slot: params.entry_slot,
-            manager_singleton_inner_puzzle_hash: params.manager_singleton_inner_puzzle_hash,
+            spent_entry_slot,
+            manager_singleton_inner_puzzle_hash,
             changes,
         })
     }

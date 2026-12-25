@@ -21,6 +21,7 @@ mod m_of_n_layer;
 mod p2_delegated_by_singleton_layer;
 mod precommit_layer;
 mod singleton_action;
+mod solution_parsing;
 mod state_scheduler_layer;
 
 pub use action_layer::*;
@@ -30,4 +31,7 @@ pub use m_of_n_layer::*;
 pub use p2_delegated_by_singleton_layer::*;
 pub use precommit_layer::*;
 pub use singleton_action::*;
+pub(crate) use solution_parsing::{
+    action_layer_merkle_root, decode_integer, parse_singleton_solution,
+};
 pub use state_scheduler_layer::*;

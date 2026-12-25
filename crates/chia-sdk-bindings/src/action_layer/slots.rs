@@ -69,14 +69,14 @@ define_slot!(
     RewardSlot,
     chia_sdk_types::puzzles::RewardDistributorRewardSlotValue,
     chia_sdk_types::puzzles::RewardDistributorSlotNonce::REWARD.to_u64(),
-    RewardDistributorRewardSlotValueExt
+    RewardSlotValueRemoteExt
 );
 
 define_slot!(
     CommitmentSlot,
     chia_sdk_types::puzzles::RewardDistributorCommitmentSlotValue,
     chia_sdk_types::puzzles::RewardDistributorSlotNonce::COMMITMENT.to_u64(),
-    RewardDistributorCommitmentSlotValueExt
+    CommitmentSlotValueRemoteExt
 );
 
 define_slot!(

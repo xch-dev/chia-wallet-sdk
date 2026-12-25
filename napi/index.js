@@ -14,6 +14,13 @@ let __napiLoadedBindingTarget = 'native'
 // this loader loaded from one that code outside it put in its place.
 let __napiRequiredNativeBinding = null
 const loadErrors = []
+const __napiStripBuildMetadata = (version) => {
+  if (typeof version !== 'string') {
+    return version
+  }
+  const plusIndex = version.indexOf('+')
+  return plusIndex > 0 ? version.slice(0, plusIndex) : version
+}
 
 const isMusl = () => {
   let musl = false
@@ -94,7 +101,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-android-arm64')
         const bindingPackageVersion = require('chia-wallet-sdk-android-arm64/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -110,7 +117,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-android-arm-eabi')
         const bindingPackageVersion = require('chia-wallet-sdk-android-arm-eabi/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -131,7 +138,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-win32-x64-gnu')
           const bindingPackageVersion = require('chia-wallet-sdk-win32-x64-gnu/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -147,7 +154,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-win32-x64-msvc')
           const bindingPackageVersion = require('chia-wallet-sdk-win32-x64-msvc/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -164,7 +171,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-win32-ia32-msvc')
         const bindingPackageVersion = require('chia-wallet-sdk-win32-ia32-msvc/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -180,7 +187,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-win32-arm64-msvc')
         const bindingPackageVersion = require('chia-wallet-sdk-win32-arm64-msvc/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -199,7 +206,7 @@ function requireNative() {
     try {
       const binding = require('chia-wallet-sdk-darwin-universal')
       const bindingPackageVersion = require('chia-wallet-sdk-darwin-universal/package.json').version
-      if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+      if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
         throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
       }
       return binding
@@ -215,7 +222,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-darwin-x64')
         const bindingPackageVersion = require('chia-wallet-sdk-darwin-x64/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -231,7 +238,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-darwin-arm64')
         const bindingPackageVersion = require('chia-wallet-sdk-darwin-arm64/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -251,7 +258,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-freebsd-x64')
         const bindingPackageVersion = require('chia-wallet-sdk-freebsd-x64/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -267,7 +274,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-freebsd-arm64')
         const bindingPackageVersion = require('chia-wallet-sdk-freebsd-arm64/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -283,7 +290,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-freebsd-ppc64')
         const bindingPackageVersion = require('chia-wallet-sdk-freebsd-ppc64/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -304,7 +311,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-linux-x64-musl')
           const bindingPackageVersion = require('chia-wallet-sdk-linux-x64-musl/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -320,7 +327,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-linux-x64-gnu')
           const bindingPackageVersion = require('chia-wallet-sdk-linux-x64-gnu/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -338,7 +345,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-linux-arm64-musl')
           const bindingPackageVersion = require('chia-wallet-sdk-linux-arm64-musl/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -354,7 +361,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-linux-arm64-gnu')
           const bindingPackageVersion = require('chia-wallet-sdk-linux-arm64-gnu/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -372,7 +379,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-linux-arm-musleabihf')
           const bindingPackageVersion = require('chia-wallet-sdk-linux-arm-musleabihf/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -388,7 +395,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-linux-arm-gnueabihf')
           const bindingPackageVersion = require('chia-wallet-sdk-linux-arm-gnueabihf/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -406,7 +413,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-linux-loong64-musl')
           const bindingPackageVersion = require('chia-wallet-sdk-linux-loong64-musl/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -422,7 +429,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-linux-loong64-gnu')
           const bindingPackageVersion = require('chia-wallet-sdk-linux-loong64-gnu/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -440,7 +447,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-linux-riscv64-musl')
           const bindingPackageVersion = require('chia-wallet-sdk-linux-riscv64-musl/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -456,7 +463,7 @@ function requireNative() {
         try {
           const binding = require('chia-wallet-sdk-linux-riscv64-gnu')
           const bindingPackageVersion = require('chia-wallet-sdk-linux-riscv64-gnu/package.json').version
-          if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
             throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
           return binding
@@ -473,7 +480,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-linux-ppc64-gnu')
         const bindingPackageVersion = require('chia-wallet-sdk-linux-ppc64-gnu/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -489,7 +496,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-linux-s390x-gnu')
         const bindingPackageVersion = require('chia-wallet-sdk-linux-s390x-gnu/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -509,7 +516,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-openharmony-arm64')
         const bindingPackageVersion = require('chia-wallet-sdk-openharmony-arm64/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -525,7 +532,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-openharmony-x64')
         const bindingPackageVersion = require('chia-wallet-sdk-openharmony-x64/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -541,7 +548,7 @@ function requireNative() {
       try {
         const binding = require('chia-wallet-sdk-openharmony-arm')
         const bindingPackageVersion = require('chia-wallet-sdk-openharmony-arm/package.json').version
-        if (bindingPackageVersion !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+        if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           throw new Error(`Native binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
         }
         return binding
@@ -683,7 +690,7 @@ if (!nativeBinding || forceWasi) {
       if (!candidateFailed) {
         if (process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
           const bindingPackageVersion = require('chia-wallet-sdk-wasm32-wasi/package.json').version
-          if (bindingPackageVersion !== '0.40.0') {
+          if (__napiStripBuildMetadata(bindingPackageVersion) !== '0.40.0') {
             throw new Error(`WASI binding package version mismatch, expected 0.40.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
           }
         }
@@ -914,6 +921,7 @@ module.exports.CatalogRegistryLaunchResult = nativeBinding.CatalogRegistryLaunch
 module.exports.CatalogRegistryState = nativeBinding.CatalogRegistryState
 module.exports.CatalogSlot = nativeBinding.CatalogSlot
 module.exports.CatalogSlotValue = nativeBinding.CatalogSlotValue
+module.exports.CatalogUnparsedActionLog = nativeBinding.CatalogUnparsedActionLog
 module.exports.CatAssetInfo = nativeBinding.CatAssetInfo
 module.exports.CatInfo = nativeBinding.CatInfo
 module.exports.CatSpend = nativeBinding.CatSpend
@@ -1166,6 +1174,7 @@ module.exports.RewardDistributorState = nativeBinding.RewardDistributorState
 module.exports.RewardDistributorStateTransition = nativeBinding.RewardDistributorStateTransition
 module.exports.RewardDistributorSyncActionLog = nativeBinding.RewardDistributorSyncActionLog
 module.exports.RewardDistributorType = nativeBinding.RewardDistributorType
+module.exports.RewardDistributorUnparsedActionLog = nativeBinding.RewardDistributorUnparsedActionLog
 module.exports.RewardDistributorUnstakeActionLog = nativeBinding.RewardDistributorUnstakeActionLog
 module.exports.RewardDistributorUnstakeLockedCatResult = nativeBinding.RewardDistributorUnstakeLockedCatResult
 module.exports.RewardDistributorUnstakeLockedNftsResult = nativeBinding.RewardDistributorUnstakeLockedNftsResult
@@ -1250,6 +1259,7 @@ module.exports.XchandlesRegistryInfoFromLauncher = nativeBinding.XchandlesRegist
 module.exports.XchandlesRegistryLaunchResult = nativeBinding.XchandlesRegistryLaunchResult
 module.exports.XchandlesRegistryState = nativeBinding.XchandlesRegistryState
 module.exports.XchandlesTripleConditionsResult = nativeBinding.XchandlesTripleConditionsResult
+module.exports.XchandlesUnparsedActionLog = nativeBinding.XchandlesUnparsedActionLog
 module.exports.XchandlesUpdateSlot = nativeBinding.XchandlesUpdateSlot
 module.exports.XchandlesUpdateSlotValue = nativeBinding.XchandlesUpdateSlotValue
 module.exports.auctionLockP2PuzzleHash = nativeBinding.auctionLockP2PuzzleHash

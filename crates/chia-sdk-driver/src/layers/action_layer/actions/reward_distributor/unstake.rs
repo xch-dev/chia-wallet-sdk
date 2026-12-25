@@ -5,8 +5,8 @@ use chia_sdk_types::{
     puzzles::{
         NftToUnlockInfo, P2DelegatedBySingletonLayerArgs, P2DelegatedBySingletonLayerSolution,
         RewardDistributorCatUnlockingPuzzleArgs, RewardDistributorCatUnlockingPuzzleSolution,
-        RewardDistributorDepositSlotValue, RewardDistributorEntrySlotValue,
-        RewardDistributorNftsUnlockingPuzzleArgs, RewardDistributorNftsUnlockingPuzzleSolution,
+        RewardDistributorDepositSlotAsset, RewardDistributorDepositSlotValue,
+        RewardDistributorEntrySlotValue, RewardDistributorNftsUnlockingPuzzleArgs,
         RewardDistributorSlotNonce, RewardDistributorUnstakeActionArgs,
         RewardDistributorUnstakeActionSolution,
     },
@@ -15,7 +15,7 @@ use clvm_traits::{clvm_quote, clvm_tuple};
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
-use super::{checked_add, checked_sub, entry_payout};
+use super::{RawEntrySlot, checked_add, checked_sub, entry_payout, recreated_entry_slot};
 
 use crate::{
     Cat, CatMaker, CatSpend, DriverError, Layer, Nft, P2DelegatedBySingletonLayer,
@@ -24,6 +24,13 @@ use crate::{
     RewardDistributorType, RewardDistributorUnstakeActionLog, SingletonAction, Slot, Spend,
     SpendContext,
 };
+
+/// An [`NftToUnlockInfo`], whose owner can be any atom: the launcher id, parent id, metadata hash,
+/// metadata updater hash hash, owner, transfer program hash and shares.
+type UnstakedNft = (
+    Bytes32,
+    (NodePtr, (NodePtr, (NodePtr, (NodePtr, (NodePtr, u64))))),
+);
 
 /// The reward distributor action that unstakes assets locked with a
 /// [`RewardDistributorStakeAction`](crate::RewardDistributorStakeAction).
@@ -87,14 +94,14 @@ impl RewardDistributorUnstakeAction {
             }
             RewardDistributorType::NftCollection { .. }
             | RewardDistributorType::CuratedNft { .. } => {
-                let unlock_infos = ctx.extract::<RewardDistributorNftsUnlockingPuzzleSolution>(
-                    unlock_puzzle_solution,
-                )?;
-                let entries = unlock_infos
-                    .iter()
-                    .map(|info| RewardDistributorNftStakeEntry {
-                        launcher_id: info.nft_launcher_id,
-                        shares: info.nft_shares,
+                let entries = ctx
+                    .extract::<Vec<UnstakedNft>>(unlock_puzzle_solution)?
+                    .into_iter()
+                    .map(|(launcher_id, (_, (_, (_, (_, (_, shares))))))| {
+                        RewardDistributorNftStakeEntry {
+                            launcher_id,
+                            shares,
+                        }
                     })
                     .collect();
                 Ok((None, Some(entries)))
@@ -271,63 +278,143 @@ impl RewardDistributorUnstakeAction {
         distributor_type: RewardDistributorType,
         ephemeral_state: NodePtr,
     ) -> Result<RewardDistributorUnstakeActionLog, DriverError> {
-        let solution = ctx.extract::<RewardDistributorUnstakeActionSolution<NodePtr>>(solution)?;
+        let (spent_entry_slot, (_entry_payout_info, unlock_puzzle_solution)) =
+            ctx.extract::<(RewardDistributorEntrySlotValue, (NodePtr, NodePtr))>(solution)?;
 
-        let actual_unlock_solution = ctx.alloc(&clvm_tuple!(
-            ephemeral_state,
-            clvm_tuple!(
-                solution.entry_slot.payout_puzzle_hash,
-                solution.unlock_puzzle_solution
-            )
-        ))?;
-        let unlock_puzzle = Self::unlock_puzzle(ctx, launcher_id, distributor_type)?;
-
-        let unlock_puzzle_result = ctx.run(unlock_puzzle, actual_unlock_solution)?;
-        let removed_shares = ctx.extract::<(u64, NodePtr)>(unlock_puzzle_result)?.0;
-
-        let created_entry_slot = RewardDistributorEntrySlotValue {
-            counter: checked_add(solution.entry_slot.counter, 1)?,
-            payout_puzzle_hash: solution.entry_slot.payout_puzzle_hash,
-            initial_cumulative_payout: solution.entry_slot.initial_cumulative_payout,
-            shares: checked_sub(solution.entry_slot.shares, removed_shares)?,
-        };
-
-        let (cat_amount, nft_entries) = Self::unstake_cat_and_nft_from_solution(
+        let removed_shares = Self::removed_shares(
             ctx,
-            solution.unlock_puzzle_solution,
+            spent_entry_slot.payout_puzzle_hash,
+            unlock_puzzle_solution,
+            launcher_id,
             distributor_type,
+            ephemeral_state,
         )?;
 
-        let custody = solution.entry_slot.payout_puzzle_hash;
-        let spent_deposit_slots = if let Some(cat_amount) = cat_amount {
-            let unlock_solution = ctx
-                .extract::<RewardDistributorCatUnlockingPuzzleSolution<NodePtr>>(
-                    solution.unlock_puzzle_solution,
-                )?;
-            vec![RewardDistributorDepositSlotValue::new(
-                custody,
-                unlock_solution.cat_shares,
-                chia_sdk_types::puzzles::RewardDistributorDepositSlotAsset::CatAmount(cat_amount),
-            )]
-        } else if let Some(nft_entries) = nft_entries.as_ref() {
-            nft_entries
-                .iter()
-                .map(|entry| {
-                    RewardDistributorDepositSlotValue::nft(custody, entry.shares, entry.launcher_id)
-                })
-                .collect()
-        } else {
-            vec![]
+        let created_entry_slot = RewardDistributorEntrySlotValue {
+            counter: checked_add(spent_entry_slot.counter, 1)?,
+            payout_puzzle_hash: spent_entry_slot.payout_puzzle_hash,
+            initial_cumulative_payout: spent_entry_slot.initial_cumulative_payout,
+            shares: checked_sub(spent_entry_slot.shares, removed_shares)?,
         };
 
+        let (cat_amount, nft_entries) =
+            Self::unstake_cat_and_nft_from_solution(ctx, unlock_puzzle_solution, distributor_type)?;
+
+        let spent_deposit_slots = Self::spent_deposit_slots(
+            ctx,
+            spent_entry_slot.payout_puzzle_hash,
+            unlock_puzzle_solution,
+            cat_amount,
+            nft_entries.as_deref(),
+        )?;
+
         Ok(RewardDistributorUnstakeActionLog {
-            spent_entry_slot: solution.entry_slot,
+            spent_entry_slot,
             created_entry_slot,
             spent_deposit_slots,
             cat_amount,
             nft_entries,
             changes,
         })
+    }
+
+    /// Returns the created entry slot, if it can be represented, and the spent deposit slots, for an
+    /// action that can't be parsed by [`RewardDistributorUnstakeAction::get_log`].
+    pub(crate) fn representable_slots(
+        ctx: &mut SpendContext,
+        solution: NodePtr,
+        launcher_id: Bytes32,
+        distributor_type: RewardDistributorType,
+        ephemeral_state: NodePtr,
+    ) -> Result<
+        (
+            Option<RewardDistributorEntrySlotValue>,
+            Vec<RewardDistributorDepositSlotValue>,
+        ),
+        DriverError,
+    > {
+        let (entry_slot, (_entry_payout_info, unlock_puzzle_solution)) =
+            ctx.extract::<(RawEntrySlot, (NodePtr, NodePtr))>(solution)?;
+        let (counter, (custody, (initial_cumulative_payout, shares))) = entry_slot;
+
+        let removed_shares = Self::removed_shares(
+            ctx,
+            custody,
+            unlock_puzzle_solution,
+            launcher_id,
+            distributor_type,
+            ephemeral_state,
+        )?;
+        let (cat_amount, nft_entries) =
+            Self::unstake_cat_and_nft_from_solution(ctx, unlock_puzzle_solution, distributor_type)?;
+
+        Ok((
+            recreated_entry_slot(
+                ctx,
+                counter,
+                custody,
+                initial_cumulative_payout,
+                checked_sub(shares, removed_shares)?,
+            ),
+            Self::spent_deposit_slots(
+                ctx,
+                custody,
+                unlock_puzzle_solution,
+                cat_amount,
+                nft_entries.as_deref(),
+            )?,
+        ))
+    }
+
+    /// Runs the unlock puzzle to get the number of shares it removes.
+    fn removed_shares(
+        ctx: &mut SpendContext,
+        custody_puzzle_hash: Bytes32,
+        unlock_puzzle_solution: NodePtr,
+        launcher_id: Bytes32,
+        distributor_type: RewardDistributorType,
+        ephemeral_state: NodePtr,
+    ) -> Result<u64, DriverError> {
+        let actual_unlock_solution = ctx.alloc(&clvm_tuple!(
+            ephemeral_state,
+            clvm_tuple!(custody_puzzle_hash, unlock_puzzle_solution)
+        ))?;
+        let unlock_puzzle = Self::unlock_puzzle(ctx, launcher_id, distributor_type)?;
+
+        let unlock_puzzle_result = ctx.run(unlock_puzzle, actual_unlock_solution)?;
+        Ok(ctx.extract::<(u64, NodePtr)>(unlock_puzzle_result)?.0)
+    }
+
+    fn spent_deposit_slots(
+        ctx: &SpendContext,
+        custody_puzzle_hash: Bytes32,
+        unlock_puzzle_solution: NodePtr,
+        cat_amount: Option<u64>,
+        nft_entries: Option<&[RewardDistributorNftStakeEntry]>,
+    ) -> Result<Vec<RewardDistributorDepositSlotValue>, DriverError> {
+        if let Some(cat_amount) = cat_amount {
+            let unlock_solution = ctx
+                .extract::<RewardDistributorCatUnlockingPuzzleSolution<NodePtr>>(
+                    unlock_puzzle_solution,
+                )?;
+            return Ok(vec![RewardDistributorDepositSlotValue::new(
+                custody_puzzle_hash,
+                unlock_solution.cat_shares,
+                RewardDistributorDepositSlotAsset::CatAmount(cat_amount),
+            )]);
+        }
+
+        Ok(nft_entries
+            .unwrap_or_default()
+            .iter()
+            .map(|entry| {
+                RewardDistributorDepositSlotValue::nft(
+                    custody_puzzle_hash,
+                    entry.shares,
+                    entry.launcher_id,
+                )
+            })
+            .collect())
     }
 
     /// Unstakes `locked_nfts` from the entry in `entry_slot`, in the pending spend of

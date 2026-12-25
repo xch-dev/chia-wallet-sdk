@@ -8,7 +8,7 @@ use chia_sdk_types::{
         SlotNeigborsInfo,
     },
 };
-use clvm_traits::{FromClvm, ToClvm};
+use clvm_traits::ToClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
@@ -18,7 +18,7 @@ use crate::{
     PrecommitLayer, SingletonAction, Slot, Spend, SpendContext,
 };
 
-use super::CatalogRefundActionLog;
+use super::{super::checked_add, CatalogRefundActionLog};
 
 /// The `CATalog` action that refunds a [`PrecommitCoin`] that can't be used for a registration.
 ///
@@ -101,44 +101,55 @@ impl CatalogRefundAction {
         solution: NodePtr,
         state: CatalogRegistryState,
     ) -> Result<CatalogRefundActionLog, DriverError> {
-        let params = CatalogRefundActionSolution::<NodePtr, ()>::from_clvm(ctx, solution)?;
+        let (cat_maker, (other_data, (precommit_amount, (neighbors, slot_counter)))) = ctx
+            .extract::<(
+                PuzzleAndSolution<NodePtr, NodePtr>,
+                ((Bytes32, (NodePtr, NodePtr)), (u64, (NodePtr, NodePtr))),
+            )>(solution)?;
+        let (tail_hash, (initial_inner_puzzle_hash, _)) = other_data;
 
-        let cat_maker_hash = ctx
-            .tree_hash(params.precommited_cat_maker_and_solution.puzzle)
-            .into();
+        let cat_maker_hash = ctx.tree_hash(cat_maker.puzzle).into();
+        let slot_required = state.registration_price == precommit_amount
+            && state.cat_maker_puzzle_hash == cat_maker_hash;
 
-        let slots_spent = state.registration_price == params.precommit_amount
-            && state.cat_maker_puzzle_hash == cat_maker_hash
-            && params.neighbors.is_some();
-
-        let spent_slot = if slots_spent {
-            Some(CatalogSlotValue {
-                counter: params.slot_counter,
-                asset_id: params.other_precommit_data.tail_hash,
-                neighbors: params.neighbors.unwrap(),
-            })
+        // The puzzle doesn't check the values of the slot if it doesn't spend it
+        let spent_slot = if slot_required {
+            ctx.extract::<Option<SlotNeigborsInfo>>(neighbors)?
+                .map(|neighbors| {
+                    Ok::<_, DriverError>(CatalogSlotValue {
+                        counter: ctx.extract(slot_counter)?,
+                        asset_id: tail_hash,
+                        neighbors,
+                    })
+                })
+                .transpose()?
         } else {
             None
         };
 
-        let created_slot = spent_slot.map(|mut slot| {
-            slot.counter += 1;
-            slot
-        });
+        let created_slot = spent_slot
+            .map(|mut slot| {
+                slot.counter = checked_add(slot.counter, 1)?;
+                Ok::<_, DriverError>(slot)
+            })
+            .transpose()?;
 
         Ok(CatalogRefundActionLog {
             spent_slot,
             created_slot,
-            registered_tail_hash: params.other_precommit_data.tail_hash,
-            registered_initial_inner_puzzle_hash: params.other_precommit_data.initial_nft_owner_ph,
-            precommit_amount: params.precommit_amount,
+            registered_tail_hash: tail_hash,
+            registered_initial_inner_puzzle_hash: ctx.extract(initial_inner_puzzle_hash).ok(),
+            precommit_amount,
         })
     }
 
     /// Refunds `precommit_coin` in the pending spend of `catalog`.
     ///
-    /// `tail_hash` is the precommitted asset id. If `slot` is provided, it's spent and recreated
-    /// as part of the action, and `neighbors` should be its neighbors.
+    /// `tail_hash` is the precommitted asset id. `slot` is its slot, which is required if it's
+    /// registered and the precommit coin matches the registry's current CAT maker and price, in which
+    /// case the action spends and recreates the slot. Otherwise, the action doesn't use the slot, and
+    /// it isn't spent if provided. `neighbors` is only used if there's no slot, since the slot has
+    /// its own.
     ///
     /// Returns a condition that asserts the registry's refund announcement. Include it in another
     /// spend in the same bundle so that the refund can't be separated from it.
@@ -171,18 +182,8 @@ impl CatalogRefundAction {
         let initial_inner_puzzle_hash = precommit_coin.value.initial_inner_puzzle_hash;
         precommit_coin.spend(ctx, PrecommitSpendMode::REFUND, spender_inner_puzzle_hash)?;
 
-        // if there's a slot, spend it
-        let counter = if let Some(slot) = slot {
-            let slot = catalog.actual_slot(slot);
-            let c = slot.info.value.counter;
-            slot.spend(ctx, spender_inner_puzzle_hash)?;
-
-            c
-        } else {
-            0
-        };
-
-        // then, create action spend
+        // create action spend
+        let slot = slot.map(|slot| catalog.actual_slot(slot));
         let cat_maker_args = DefaultCatMakerArgs::new(precommit_coin.asset_id.tree_hash().into());
         let action_solution = CatalogRefundActionSolution {
             // precommited_cat_maker_and_solution: PuzzleHashPuzzleAndSolution::new(
@@ -200,13 +201,25 @@ impl CatalogRefundAction {
                 precommit_coin.refund_puzzle_hash.tree_hash().into(),
             ),
             precommit_amount: precommit_coin.coin.amount,
-            neighbors,
-            slot_counter: counter,
+            neighbors: slot
+                .as_ref()
+                .map(|slot| slot.info.value.neighbors)
+                .or(neighbors),
+            slot_counter: slot.as_ref().map_or(0, |slot| slot.info.value.counter),
         };
         let action_solution = action_solution.to_clvm(ctx)?;
         let action_puzzle = self.construct_puzzle(ctx)?;
 
+        let spent_slots = catalog.pending_spend.spent_slots.len();
         catalog.insert_action_spend(ctx, Spend::new(action_puzzle, action_solution))?;
+
+        // if the action uses the slot, spend it
+        if let Some(slot) = slot
+            && catalog.pending_spend.spent_slots.len() > spent_slots
+        {
+            slot.spend(ctx, spender_inner_puzzle_hash)?;
+        }
+
         Ok(secure_conditions)
     }
 }

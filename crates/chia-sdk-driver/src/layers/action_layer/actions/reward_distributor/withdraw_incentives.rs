@@ -2,19 +2,22 @@ use chia_protocol::Bytes32;
 use chia_sdk_types::{
     Conditions, Mod,
     puzzles::{
-        RewardDistributorCommitmentSlotValue, RewardDistributorRewardSlotValue,
-        RewardDistributorSlotNonce, RewardDistributorWithdrawIncentivesActionArgs,
+        RewardDistributorAmount, RewardDistributorCommitmentSlotValue,
+        RewardDistributorRewardSlotValue, RewardDistributorSlotNonce,
+        RewardDistributorWithdrawIncentivesActionArgs,
         RewardDistributorWithdrawIncentivesActionSolution,
     },
 };
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
+use num_bigint::BigInt;
 
-use super::{bps_of, checked_add, checked_sub};
+use super::{bps_of, checked_add};
 use crate::{
     DriverError, RewardDistributor, RewardDistributorConstants,
     RewardDistributorReceivedMessagePrefix, RewardDistributorStateTransition,
     RewardDistributorWithdrawIncentivesActionLog, SingletonAction, Slot, Spend, SpendContext,
+    decode_integer,
 };
 
 /// The reward distributor action that withdraws part of the incentives committed with a
@@ -90,29 +93,67 @@ impl RewardDistributorWithdrawIncentivesAction {
         changes: RewardDistributorStateTransition,
         withdrawal_share_bps: u64,
     ) -> Result<RewardDistributorWithdrawIncentivesActionLog, DriverError> {
-        let params = ctx.extract::<RewardDistributorWithdrawIncentivesActionSolution>(solution)?;
-        let withdrawal_share = bps_of(params.committed_value, withdrawal_share_bps)?;
+        let (spent_reward_slot, spent_commitment_slot, created_reward_slot) =
+            Self::slots(ctx, solution, withdrawal_share_bps)?;
 
         Ok(RewardDistributorWithdrawIncentivesActionLog {
-            spent_reward_slot: RewardDistributorRewardSlotValue {
-                counter: params.reward_slot_counter,
-                epoch_start: params.reward_slot_epoch_time,
-                next_epoch_initialized: params.reward_slot_next_epoch_initialized,
-                rewards: params.reward_slot_total_rewards,
-            },
-            spent_commitment_slot: RewardDistributorCommitmentSlotValue {
-                epoch_start: params.reward_slot_epoch_time,
-                clawback_ph: params.clawback_ph,
-                rewards: params.committed_value,
-            },
-            created_reward_slot: RewardDistributorRewardSlotValue {
-                counter: checked_add(params.reward_slot_counter, 1)?,
-                epoch_start: params.reward_slot_epoch_time,
-                next_epoch_initialized: params.reward_slot_next_epoch_initialized,
-                rewards: checked_sub(params.reward_slot_total_rewards, withdrawal_share)?,
-            },
+            spent_reward_slot: spent_reward_slot.ok_or(DriverError::ArithmeticOverflow)?,
+            spent_commitment_slot: spent_commitment_slot.ok_or(DriverError::ArithmeticOverflow)?,
+            created_reward_slot: created_reward_slot.ok_or(DriverError::ArithmeticOverflow)?,
             changes,
         })
+    }
+
+    /// Returns the spent reward slot, the spent commitment slot, and the created reward slot. The ones
+    /// that can't be represented are [`None`].
+    ///
+    /// The rewards of a slot can be negative if the spend lists a withdrawal before the commitment that
+    /// it's for.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn slots(
+        ctx: &SpendContext,
+        solution: NodePtr,
+        withdrawal_share_bps: u64,
+    ) -> Result<
+        (
+            Option<RewardDistributorRewardSlotValue>,
+            Option<RewardDistributorCommitmentSlotValue>,
+            Option<RewardDistributorRewardSlotValue>,
+        ),
+        DriverError,
+    > {
+        let (counter, (epoch_start, (clawback_ph, (committed_value, rest)))) =
+            ctx.extract::<(u64, (u64, (Bytes32, (NodePtr, NodePtr))))>(solution)?;
+        let (total_rewards, next_epoch_initialized) = ctx.extract::<(NodePtr, bool)>(rest)?;
+
+        let withdrawal_share = decode_integer::<BigInt>(ctx, committed_value)?
+            * BigInt::from(withdrawal_share_bps)
+            / BigInt::from(10000);
+        let remaining_rewards = decode_integer::<BigInt>(ctx, total_rewards)? - withdrawal_share;
+
+        let reward_slot = |counter, rewards| {
+            RewardDistributorRewardSlotValue::new(
+                counter,
+                epoch_start,
+                next_epoch_initialized,
+                rewards,
+            )
+        };
+        let new_counter = checked_add(counter, 1)?;
+
+        Ok((
+            ctx.extract::<RewardDistributorAmount>(total_rewards)
+                .ok()
+                .map(|rewards| reward_slot(counter, rewards)),
+            ctx.extract::<RewardDistributorAmount>(committed_value)
+                .ok()
+                .map(|rewards| {
+                    RewardDistributorCommitmentSlotValue::new(epoch_start, clawback_ph, rewards)
+                }),
+            u64::try_from(remaining_rewards)
+                .ok()
+                .map(|rewards| reward_slot(new_counter, rewards.into())),
+        ))
     }
 
     /// Withdraws the commitment in `commitment_slot` in the pending spend of `distributor`,
@@ -147,7 +188,7 @@ impl RewardDistributorWithdrawIncentivesAction {
                 18,
                 RewardDistributorReceivedMessagePrefix::withdraw_incentives(
                     reward_slot.info.value.epoch_start,
-                    commitment_slot.info.value.rewards,
+                    commitment_slot.info.value.rewards_amount(),
                 )
                 .into(),
                 vec![ctx.alloc(&distributor.coin.puzzle_hash)?],
@@ -159,9 +200,9 @@ impl RewardDistributorWithdrawIncentivesAction {
             reward_slot_counter: reward_slot.info.value.counter,
             reward_slot_epoch_time: reward_slot.info.value.epoch_start,
             reward_slot_next_epoch_initialized: reward_slot.info.value.next_epoch_initialized,
-            reward_slot_total_rewards: reward_slot.info.value.rewards,
+            reward_slot_total_rewards: reward_slot.info.value.rewards_amount(),
             clawback_ph: commitment_slot.info.value.clawback_ph,
-            committed_value: commitment_slot.info.value.rewards,
+            committed_value: commitment_slot.info.value.rewards_amount(),
         })?;
         let action_puzzle = self.construct_puzzle(ctx)?;
 

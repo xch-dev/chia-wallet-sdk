@@ -9,7 +9,7 @@ use chia_sdk_types::{
         DefaultCatMakerArgs, NftPack, PrecommitSpendMode, PuzzleAndSolution,
     },
 };
-use clvm_traits::{FromClvm, ToClvm};
+use clvm_traits::ToClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
@@ -19,7 +19,7 @@ use crate::{
     PrecommitLayer, SingletonAction, Slot, Spend, SpendContext, UniquenessPrelauncher,
 };
 
-use super::CatalogRegisterActionLog;
+use super::{super::checked_add, CatalogRegisterActionLog};
 
 /// The `CATalog` action that registers a new asset id and mints an NFT for it.
 ///
@@ -118,7 +118,8 @@ impl CatalogRegisterAction {
         solution: NodePtr,
         registration_price: u64,
     ) -> Result<CatalogRegisterActionLog, DriverError> {
-        let params = CatalogRegisterActionSolution::<NodePtr, ()>::from_clvm(ctx, solution)?;
+        // The CAT maker ignores its solution, so it can be anything
+        let params = ctx.extract::<CatalogRegisterActionSolution<NodePtr, NodePtr>>(solution)?;
 
         let spent_left_slot = CatalogSlotValue::new(
             params.left_data.this_counter,
@@ -135,7 +136,7 @@ impl CatalogRegisterAction {
 
         let tail_hash = params.other_precommit_data.tail_hash;
         let created_left_slot = CatalogSlotValue::new(
-            params.left_data.this_counter + 1,
+            checked_add(params.left_data.this_counter, 1)?,
             params.left_data.this_tail_hash,
             params.left_data.this_this_tail_hash,
             tail_hash,
@@ -147,7 +148,7 @@ impl CatalogRegisterAction {
             params.right_data.this_tail_hash,
         );
         let created_right_slot = CatalogSlotValue::new(
-            params.right_data.this_counter + 1,
+            checked_add(params.right_data.this_counter, 1)?,
             params.right_data.this_tail_hash,
             tail_hash,
             params.right_data.this_this_tail_hash,

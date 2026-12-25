@@ -1,15 +1,16 @@
 use chia_bls::Signature;
 use chia_protocol::{Bytes32, Coin, CoinSpend, SpendBundle};
 use chia_puzzle_types::{LineageProof, Proof, singleton::SingletonSolution};
-use chia_sdk_types::puzzles::{CatalogSlotValue, DelegatedStateActionSolution, SlotInfo};
+use chia_sdk_types::puzzles::{CatalogSlotValue, SlotInfo};
 use clvm_traits::{clvm_tuple, match_tuple};
-use clvm_utils::ToTreeHash;
+use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
 use crate::{
     ActionLayer, ActionLayerSolution, ActionSingleton, CatalogActionLog,
     CatalogDelegatedStateActionLog, CatalogRefundAction, CatalogRegisterAction,
-    DelegatedStateAction, DriverError, Layer, Puzzle, SingletonAction, Spend, SpendContext,
+    CatalogUnparsedActionLog, DelegatedStateAction, DriverError, Layer, Puzzle, SingletonAction,
+    Spend, SpendContext, parse_singleton_solution,
 };
 
 use super::{CatalogRegistryConstants, CatalogRegistryInfo, CatalogRegistryState, Slot};
@@ -113,11 +114,53 @@ impl CatalogRegistry {
         ),
         DriverError,
     > {
+        let (new_state_and_ephemeral, action_puzzle_hash) =
+            Self::run_action(ctx, action_spend, current_state_and_ephemeral)?;
+
+        let log = Self::action_log(
+            ctx,
+            action_spend.solution,
+            action_puzzle_hash,
+            (current_state_and_ephemeral.1, new_state_and_ephemeral.1),
+            constants,
+        )?
+        .ok_or(DriverError::InvalidMerkleProof)?;
+
         let mut created_slots = vec![];
         let mut spent_slots = vec![];
 
-        let state = current_state_and_ephemeral.1;
+        log.extend_created_slots(&mut created_slots);
+        log.extend_spent_slots(&mut spent_slots);
 
+        Ok((new_state_and_ephemeral, log, created_slots, spent_slots))
+    }
+
+    /// Runs an action, and returns the new state and the action's puzzle hash.
+    fn run_action(
+        ctx: &mut SpendContext,
+        action_spend: Spend,
+        current_state_and_ephemeral: (NodePtr, CatalogRegistryState),
+    ) -> Result<((NodePtr, CatalogRegistryState), TreeHash), DriverError> {
+        let actual_solution = ctx.alloc(&clvm_tuple!(
+            current_state_and_ephemeral,
+            action_spend.solution
+        ))?;
+
+        let output = ctx.run(action_spend.puzzle, actual_solution)?;
+        let (new_state_and_ephemeral, _) =
+            ctx.extract::<match_tuple!((NodePtr, CatalogRegistryState), NodePtr)>(output)?;
+
+        Ok((new_state_and_ephemeral, ctx.tree_hash(action_spend.puzzle)))
+    }
+
+    /// Parses an action that has been run. Returns [`None`] if it isn't one of the registry's actions.
+    fn action_log(
+        ctx: &mut SpendContext,
+        solution: NodePtr,
+        action_puzzle_hash: TreeHash,
+        (old_state, new_state): (CatalogRegistryState, CatalogRegistryState),
+        constants: CatalogRegistryConstants,
+    ) -> Result<Option<CatalogActionLog>, DriverError> {
         let register_action = CatalogRegisterAction::from_constants(&constants);
         let register_hash = register_action.tree_hash();
 
@@ -128,53 +171,30 @@ impl CatalogRegistry {
             <DelegatedStateAction as SingletonAction<CatalogRegistry>>::from_constants(&constants);
         let delegated_state_hash = delegated_state_action.tree_hash();
 
-        let actual_solution = ctx.alloc(&clvm_tuple!(
-            current_state_and_ephemeral,
-            action_spend.solution
-        ))?;
-
-        let output = ctx.run(action_spend.puzzle, actual_solution)?;
-        let (new_state_and_ephemeral, _) =
-            ctx.extract::<match_tuple!((NodePtr, CatalogRegistryState), NodePtr)>(output)?;
-
-        let raw_action_hash = ctx.tree_hash(action_spend.puzzle);
-
-        let log = if raw_action_hash == register_hash {
-            let action_log = CatalogActionLog::Register(CatalogRegisterAction::get_log(
+        let log = if action_puzzle_hash == register_hash {
+            CatalogActionLog::Register(CatalogRegisterAction::get_log(
                 ctx,
-                action_spend.solution,
-                state.registration_price,
-            )?);
-            action_log.extend_spent_slots(&mut spent_slots);
-            action_log.extend_created_slots(&mut created_slots);
-
-            action_log
-        } else if raw_action_hash == refund_hash {
-            let action_log = CatalogActionLog::Refund(CatalogRefundAction::get_log(
-                ctx,
-                action_spend.solution,
-                state,
-            )?);
-            action_log.extend_spent_slots(&mut spent_slots);
-            action_log.extend_created_slots(&mut created_slots);
-            action_log
-        } else if raw_action_hash == delegated_state_hash {
-            let sol = ctx.extract::<DelegatedStateActionSolution<CatalogRegistryState>>(
-                action_spend.solution,
-            )?;
-
+                solution,
+                old_state.registration_price,
+            )?)
+        } else if action_puzzle_hash == refund_hash {
+            CatalogActionLog::Refund(CatalogRefundAction::get_log(ctx, solution, old_state)?)
+        } else if action_puzzle_hash == delegated_state_hash {
             CatalogActionLog::DelegatedState(CatalogDelegatedStateActionLog {
-                old_state: current_state_and_ephemeral.1,
-                new_state: sol.new_state,
+                old_state,
+                new_state,
             })
         } else {
-            return Err(DriverError::InvalidMerkleProof);
+            return Ok(None);
         };
 
-        Ok((new_state_and_ephemeral, log, created_slots, spent_slots))
+        Ok(Some(log))
     }
 
     /// Parses all of the actions in an action-layer inner solution into a [`CatalogPendingSpendInfo`].
+    ///
+    /// An action that runs but can't be parsed is included as a [`CatalogActionLog::Unparsed`], and
+    /// its slots are left out.
     pub fn pending_info_from_spend(
         ctx: &mut SpendContext,
         inner_solution: NodePtr,
@@ -195,17 +215,27 @@ impl CatalogRegistry {
         )?;
 
         for raw_action in &inner_solution.action_spends {
-            let res = Self::pending_info_delta_from_spend(
-                ctx,
-                *raw_action,
-                state_incl_ephemeral,
-                constants,
-            )?;
+            let (new_state, action_puzzle_hash) =
+                Self::run_action(ctx, *raw_action, state_incl_ephemeral)?;
 
-            state_incl_ephemeral = res.0;
-            logs.push(res.1);
-            created_slots.extend(res.2);
-            spent_slots.extend(res.3);
+            let log = match Self::action_log(
+                ctx,
+                raw_action.solution,
+                action_puzzle_hash,
+                (state_incl_ephemeral.1, new_state.1),
+                constants,
+            ) {
+                Ok(log) => log.ok_or(DriverError::InvalidMerkleProof)?,
+                Err(error) => CatalogActionLog::Unparsed(CatalogUnparsedActionLog {
+                    action_puzzle_hash: action_puzzle_hash.into(),
+                    error: error.to_string(),
+                }),
+            };
+
+            log.extend_created_slots(&mut created_slots);
+            log.extend_spent_slots(&mut spent_slots);
+            logs.push(log);
+            state_incl_ephemeral = new_state;
         }
 
         Ok(CatalogPendingSpendInfo {
@@ -247,7 +277,7 @@ impl CatalogRegistry {
         };
 
         let solution_ptr = ctx.alloc(&spend.solution)?;
-        let solution = ctx.extract::<SingletonSolution<NodePtr>>(solution_ptr)?;
+        let solution = parse_singleton_solution(ctx, solution_ptr)?;
         let proof = solution.lineage_proof;
 
         let pending_spend = Self::pending_info_from_spend(
@@ -477,13 +507,15 @@ impl CatalogRegistry {
 
         for slot_value in &self.pending_spend.created_slots {
             if slot_value.asset_id < new_tail_hash
-                && slot_value.asset_id >= left.info.value.asset_id
+                && (slot_value.asset_id > left.info.value.asset_id
+                    || is_newer(slot_value, &left.info.value))
             {
                 left = self.created_slot_value_to_slot(*slot_value);
             }
 
             if slot_value.asset_id > new_tail_hash
-                && slot_value.asset_id <= right.info.value.asset_id
+                && (slot_value.asset_id < right.info.value.asset_id
+                    || is_newer(slot_value, &right.info.value))
             {
                 right = self.created_slot_value_to_slot(*slot_value);
             }
@@ -496,7 +528,7 @@ impl CatalogRegistry {
     pub fn actual_slot(&self, slot: Slot<CatalogSlotValue>) -> Slot<CatalogSlotValue> {
         let mut slot = slot;
         for slot_value in &self.pending_spend.created_slots {
-            if slot.info.value.asset_id == slot_value.asset_id {
+            if is_newer(slot_value, &slot.info.value) {
                 slot = self.created_slot_value_to_slot(*slot_value);
             }
         }
@@ -527,4 +559,10 @@ impl CatalogRegistry {
 
         Ok(())
     }
+}
+
+/// Whether a slot is a later version of another one. The counter increases each time that a slot is
+/// spent and created again, but a spend doesn't always list the actions in that order.
+fn is_newer(value: &CatalogSlotValue, than: &CatalogSlotValue) -> bool {
+    value.asset_id == than.asset_id && value.counter > than.counter
 }

@@ -1,34 +1,38 @@
+use std::mem;
+
 use chia_bls::Signature;
 use chia_protocol::{Bytes32, Coin, CoinSpend, SpendBundle};
-use chia_puzzle_types::cat::CatSolution;
 use chia_puzzle_types::singleton::{LauncherSolution, SingletonArgs};
 use chia_puzzle_types::{
     LineageProof, Proof,
     singleton::{SingletonSolution, SingletonStruct},
 };
 use chia_sdk_types::puzzles::{
-    RawActionLayerSolution, ReserveFinalizerSolution, RewardDistributorCommitmentSlotValue,
+    ReserveFinalizerSolution, RewardDistributorCommitmentSlotValue,
     RewardDistributorDepositSlotValue, RewardDistributorEntrySlotValue,
     RewardDistributorRewardSlotValue, RewardDistributorSlotNonce, SlotInfo,
 };
 use chia_sdk_types::{Condition, Conditions, tree_hash_ptr};
-use clvm_traits::{FromClvm, clvm_tuple, match_tuple};
-use clvm_utils::ToTreeHash;
+use clvm_traits::{clvm_tuple, match_tuple};
+use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
 use crate::{
-    ActionLayer, ActionLayerSolution, ActionSingleton, Cat, CatSpend, DriverError, Layer, Puzzle,
-    RewardDistributorActionLog, RewardDistributorAddEntryAction,
+    ActionLayer, ActionLayerSolution, ActionSingleton, Cat, CatInfo, CatLayer, CatSpend,
+    DriverError, Layer, Puzzle, RewardDistributorActionLog, RewardDistributorAddEntryAction,
     RewardDistributorAddIncentivesAction, RewardDistributorCommitIncentivesAction,
     RewardDistributorInitiatePayoutAction, RewardDistributorNewEpochAction,
     RewardDistributorRefreshAction, RewardDistributorRemoveEntryAction,
     RewardDistributorStakeAction, RewardDistributorStateTransition, RewardDistributorSyncAction,
-    RewardDistributorType, RewardDistributorUnstakeAction,
+    RewardDistributorType, RewardDistributorUnparsedActionLog, RewardDistributorUnstakeAction,
     RewardDistributorWithdrawIncentivesAction, SingletonAction, SingletonLayer, Slot, Spend,
-    SpendContext,
+    SpendContext, parse_singleton_solution,
 };
 
-use super::{Reserve, RewardDistributorConstants, RewardDistributorInfo, RewardDistributorState};
+use super::{
+    Reserve, RewardDistributorConstants, RewardDistributorInfo, RewardDistributorState,
+    RoundRewardInfo, RoundTimeInfo,
+};
 
 /// The actions queued for the next spend of a [`RewardDistributor`], and their effects.
 #[derive(Debug, Clone)]
@@ -53,6 +57,21 @@ pub struct RewardDistributorPendingSpendInfo {
     pub created_entry_slots: Vec<RewardDistributorEntrySlotValue>,
     /// The values of the deposit slots the actions create.
     pub created_deposit_slots: Vec<RewardDistributorDepositSlotValue>,
+
+    /// The reward slots that earlier spends in the same mempool item created.
+    pub earlier_reward_slots: Vec<Slot<RewardDistributorRewardSlotValue>>,
+    /// The entry slots that earlier spends in the same mempool item spent and created again, with the
+    /// slots that replaced them.
+    pub replaced_entry_slots: Vec<(
+        RewardDistributorEntrySlotValue,
+        Slot<RewardDistributorEntrySlotValue>,
+    )>,
+    /// The deposit slots that earlier spends in the same mempool item spent and created again, with
+    /// the slots that replaced them.
+    pub replaced_deposit_slots: Vec<(
+        RewardDistributorDepositSlotValue,
+        Slot<RewardDistributorDepositSlotValue>,
+    )>,
 
     /// A log entry for each action.
     pub logs: Vec<RewardDistributorActionLog>,
@@ -79,6 +98,9 @@ impl RewardDistributorPendingSpendInfo {
             spent_commitment_slots: vec![],
             spent_entry_slots: vec![],
             spent_deposit_slots: vec![],
+            earlier_reward_slots: vec![],
+            replaced_entry_slots: vec![],
+            replaced_deposit_slots: vec![],
             logs: vec![],
             latest_state: (NodePtr::NIL, latest_state),
             signature: Signature::default(),
@@ -88,7 +110,7 @@ impl RewardDistributorPendingSpendInfo {
 
     /// Appends the actions, slots, and logs of `delta` and takes its latest state.
     ///
-    /// The signature and other CATs are left unchanged.
+    /// The signature, other CATs and slots from earlier spends are left unchanged.
     pub fn add_delta(&mut self, delta: RewardDistributorPendingSpendInfo) {
         self.actions.extend(delta.actions);
 
@@ -109,8 +131,8 @@ impl RewardDistributorPendingSpendInfo {
 
         self.latest_state = delta.latest_state;
 
-        // do not change pending signature
-        // or other cats
+        // do not change pending signature,
+        // other cats or slots from earlier spends
     }
 }
 
@@ -172,188 +194,292 @@ impl RewardDistributor {
         current_state_and_ephemeral: (NodePtr, RewardDistributorState),
         constants: RewardDistributorConstants,
     ) -> Result<RewardDistributorPendingSpendInfo, DriverError> {
-        let mut spent_reward_slots = vec![];
-        let mut spent_commitment_slots = vec![];
-        let mut spent_entry_slots = vec![];
-        let mut spent_deposit_slots = vec![];
+        let (ephemeral_state, old_state) = current_state_and_ephemeral;
+        let state = ctx.alloc(&old_state)?;
+        let ((new_ephemeral_state, new_state), action_puzzle_hash) =
+            Self::run_action(ctx, action_spend, (ephemeral_state, state))?;
+        let latest_state = (new_ephemeral_state, ctx.extract(new_state)?);
 
-        let mut created_reward_slots = vec![];
-        let mut created_commitment_slots = vec![];
-        let mut created_entry_slots = vec![];
-        let mut created_deposit_slots = vec![];
+        let log = Self::action_log(
+            ctx,
+            action_spend.solution,
+            action_puzzle_hash,
+            ephemeral_state,
+            RewardDistributorStateTransition {
+                old_state,
+                new_state: latest_state.1,
+            },
+            &constants,
+        )?
+        .ok_or(DriverError::InvalidMerkleProof)?;
 
-        let new_epoch_action = RewardDistributorNewEpochAction::from_constants(&constants);
-        let new_epoch_hash = new_epoch_action.tree_hash();
+        Ok(Self::pending_info_from_log(action_spend, log, latest_state))
+    }
 
-        let commit_incentives_action =
-            RewardDistributorCommitIncentivesAction::from_constants(&constants);
-        let commit_incentives_hash = commit_incentives_action.tree_hash();
+    fn pending_info_from_log(
+        action_spend: Spend,
+        log: RewardDistributorActionLog,
+        latest_state: (NodePtr, RewardDistributorState),
+    ) -> RewardDistributorPendingSpendInfo {
+        let mut info = RewardDistributorPendingSpendInfo::new(latest_state.1);
 
-        let add_entry_action = RewardDistributorAddEntryAction::from_constants(&constants);
-        let add_entry_hash = add_entry_action.tree_hash();
+        log.extend_spent_slots(
+            &mut info.spent_reward_slots,
+            &mut info.spent_commitment_slots,
+            &mut info.spent_entry_slots,
+            &mut info.spent_deposit_slots,
+        );
+        log.extend_created_slots(
+            &mut info.created_reward_slots,
+            &mut info.created_commitment_slots,
+            &mut info.created_entry_slots,
+            &mut info.created_deposit_slots,
+        );
 
-        let remove_entry_action = RewardDistributorRemoveEntryAction::from_constants(&constants);
-        let remove_entry_hash = remove_entry_action.tree_hash();
+        info.actions.push(action_spend);
+        info.logs.push(log);
+        info.latest_state = latest_state;
+        info
+    }
 
-        let stake_action = RewardDistributorStakeAction::from_constants(&constants);
-        let stake_hash = stake_action.tree_hash();
-
-        let unstake_action = RewardDistributorUnstakeAction::from_constants(&constants);
-        let unstake_hash = unstake_action.tree_hash();
-
-        let withdraw_incentives_action =
-            RewardDistributorWithdrawIncentivesAction::from_constants(&constants);
-        let withdraw_incentives_hash = withdraw_incentives_action.tree_hash();
-
-        let initiate_payout_action =
-            RewardDistributorInitiatePayoutAction::from_constants(&constants);
-        let initiate_payout_hash = initiate_payout_action.tree_hash();
-
-        let add_incentives_action =
-            RewardDistributorAddIncentivesAction::from_constants(&constants);
-        let add_incentives_hash = add_incentives_action.tree_hash();
-
-        let sync_action = RewardDistributorSyncAction::from_constants(&constants);
-        let sync_hash = sync_action.tree_hash();
-
-        let refresh_action = RewardDistributorRefreshAction::from_constants(&constants);
-        let refresh_hash = refresh_action.tree_hash();
-
+    /// Runs an action, and returns the new ephemeral state, the new state, and the action's puzzle hash.
+    fn run_action(
+        ctx: &mut SpendContext,
+        action_spend: Spend,
+        ephemeral_state_and_state: (NodePtr, NodePtr),
+    ) -> Result<((NodePtr, NodePtr), TreeHash), DriverError> {
         let actual_solution = ctx.alloc(&clvm_tuple!(
-            current_state_and_ephemeral,
+            ephemeral_state_and_state,
             action_spend.solution
         ))?;
 
         let output = ctx.run(action_spend.puzzle, actual_solution)?;
-        let (new_state_and_ephemeral, _) =
-            ctx.extract::<match_tuple!((NodePtr, RewardDistributorState), NodePtr)>(output)?;
+        let (new_state, _) = ctx.extract::<match_tuple!((NodePtr, NodePtr), NodePtr)>(output)?;
 
-        let changes = RewardDistributorStateTransition {
-            old_state: current_state_and_ephemeral.1,
-            new_state: new_state_and_ephemeral.1,
-        };
+        Ok((new_state, ctx.tree_hash(action_spend.puzzle)))
+    }
 
-        let raw_action_hash = ctx.tree_hash(action_spend.puzzle);
+    /// Decodes the state between two actions, and returns whether it can be represented.
+    ///
+    /// The puzzle only checks the last state, so the reserves or shares can be negative until a later
+    /// action adds to them. If so, they are zero in the returned state, which is only used to find the
+    /// slots of an action. Those only depend on the cumulative payout.
+    fn decode_state(
+        ctx: &SpendContext,
+        state: NodePtr,
+    ) -> Result<(RewardDistributorState, bool), DriverError> {
+        if let Ok(state) = ctx.extract::<RewardDistributorState>(state) {
+            return Ok((state, true));
+        }
 
-        let log = if raw_action_hash == new_epoch_hash {
+        let (_total_reserves, (_active_shares, ((cumulative_payout, _), round_time_info))) =
+            ctx.extract::<(NodePtr, (NodePtr, ((u128, NodePtr), RoundTimeInfo)))>(state)?;
+
+        Ok((
+            RewardDistributorState {
+                total_reserves: 0,
+                active_shares: 0,
+                round_reward_info: RoundRewardInfo {
+                    cumulative_payout,
+                    remaining_rewards: 0,
+                },
+                round_time_info,
+            },
+            false,
+        ))
+    }
+
+    /// Parses an action that has been run. Returns [`None`] if it isn't one of the distributor's
+    /// actions.
+    fn action_log(
+        ctx: &mut SpendContext,
+        solution: NodePtr,
+        action_puzzle_hash: TreeHash,
+        ephemeral_state: NodePtr,
+        changes: RewardDistributorStateTransition,
+        constants: &RewardDistributorConstants,
+    ) -> Result<Option<RewardDistributorActionLog>, DriverError> {
+        let new_epoch_action = RewardDistributorNewEpochAction::from_constants(constants);
+        let new_epoch_hash = new_epoch_action.tree_hash();
+
+        let commit_incentives_action =
+            RewardDistributorCommitIncentivesAction::from_constants(constants);
+        let commit_incentives_hash = commit_incentives_action.tree_hash();
+
+        let add_entry_action = RewardDistributorAddEntryAction::from_constants(constants);
+        let add_entry_hash = add_entry_action.tree_hash();
+
+        let remove_entry_action = RewardDistributorRemoveEntryAction::from_constants(constants);
+        let remove_entry_hash = remove_entry_action.tree_hash();
+
+        let stake_action = RewardDistributorStakeAction::from_constants(constants);
+        let stake_hash = stake_action.tree_hash();
+
+        let unstake_action = RewardDistributorUnstakeAction::from_constants(constants);
+        let unstake_hash = unstake_action.tree_hash();
+
+        let withdraw_incentives_action =
+            RewardDistributorWithdrawIncentivesAction::from_constants(constants);
+        let withdraw_incentives_hash = withdraw_incentives_action.tree_hash();
+
+        let initiate_payout_action =
+            RewardDistributorInitiatePayoutAction::from_constants(constants);
+        let initiate_payout_hash = initiate_payout_action.tree_hash();
+
+        let add_incentives_action = RewardDistributorAddIncentivesAction::from_constants(constants);
+        let add_incentives_hash = add_incentives_action.tree_hash();
+
+        let sync_action = RewardDistributorSyncAction::from_constants(constants);
+        let sync_hash = sync_action.tree_hash();
+
+        let refresh_action = RewardDistributorRefreshAction::from_constants(constants);
+        let refresh_hash = refresh_action.tree_hash();
+
+        let log = if action_puzzle_hash == new_epoch_hash {
             RewardDistributorActionLog::NewEpoch(RewardDistributorNewEpochAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
+                ctx, solution, changes,
             )?)
-        } else if raw_action_hash == commit_incentives_hash {
+        } else if action_puzzle_hash == commit_incentives_hash {
             RewardDistributorActionLog::CommitIncentives(
                 RewardDistributorCommitIncentivesAction::get_log(
                     ctx,
-                    action_spend.solution,
+                    solution,
                     changes,
                     constants.epoch_seconds,
                 )?,
             )
-        } else if raw_action_hash == add_entry_hash {
+        } else if action_puzzle_hash == add_entry_hash {
             RewardDistributorActionLog::AddEntry(RewardDistributorAddEntryAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
+                ctx, solution, changes,
             )?)
-        } else if raw_action_hash == stake_hash {
+        } else if action_puzzle_hash == stake_hash {
             RewardDistributorActionLog::Stake(RewardDistributorStakeAction::get_log(
                 ctx,
-                action_spend.solution,
+                solution,
                 changes,
                 constants.reward_distributor_type,
             )?)
-        } else if raw_action_hash == remove_entry_hash {
+        } else if action_puzzle_hash == remove_entry_hash {
             RewardDistributorActionLog::RemoveEntry(RewardDistributorRemoveEntryAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
+                ctx, solution, changes,
             )?)
-        } else if raw_action_hash == unstake_hash {
+        } else if action_puzzle_hash == unstake_hash {
             RewardDistributorActionLog::Unstake(RewardDistributorUnstakeAction::get_log(
                 ctx,
-                action_spend.solution,
+                solution,
                 changes,
                 constants.launcher_id,
                 constants.reward_distributor_type,
-                current_state_and_ephemeral.0,
+                ephemeral_state,
             )?)
-        } else if raw_action_hash == withdraw_incentives_hash {
+        } else if action_puzzle_hash == withdraw_incentives_hash {
             RewardDistributorActionLog::WithdrawIncentives(
                 RewardDistributorWithdrawIncentivesAction::get_log(
                     ctx,
-                    action_spend.solution,
+                    solution,
                     changes,
                     constants.withdrawal_share_bps,
                 )?,
             )
-        } else if raw_action_hash == initiate_payout_hash {
+        } else if action_puzzle_hash == initiate_payout_hash {
             RewardDistributorActionLog::InitiatePayout(
-                RewardDistributorInitiatePayoutAction::get_log(
-                    ctx,
-                    action_spend.solution,
-                    changes,
-                )?,
+                RewardDistributorInitiatePayoutAction::get_log(ctx, solution, changes)?,
             )
-        } else if raw_action_hash == refresh_hash {
+        } else if action_puzzle_hash == refresh_hash {
             let RewardDistributorType::CuratedNft {
                 store_launcher_id, ..
             } = constants.reward_distributor_type
             else {
-                return Err(DriverError::InvalidMerkleProof);
+                return Ok(None);
             };
 
             RewardDistributorActionLog::RefreshNftsFromDl(RewardDistributorRefreshAction::get_log(
                 ctx,
-                action_spend.solution,
+                solution,
                 changes,
                 store_launcher_id,
             )?)
-        } else if raw_action_hash == add_incentives_hash {
+        } else if action_puzzle_hash == add_incentives_hash {
             RewardDistributorActionLog::AddIncentives(
-                RewardDistributorAddIncentivesAction::get_log(ctx, action_spend.solution, changes)?,
+                RewardDistributorAddIncentivesAction::get_log(ctx, solution, changes)?,
             )
-        } else if raw_action_hash == sync_hash {
+        } else if action_puzzle_hash == sync_hash {
             RewardDistributorActionLog::Sync(RewardDistributorSyncAction::get_log(
-                ctx,
-                action_spend.solution,
-                changes,
+                ctx, solution, changes,
             )?)
         } else {
-            return Err(DriverError::InvalidMerkleProof);
+            return Ok(None);
         };
 
-        log.extend_spent_slots(
-            &mut spent_reward_slots,
-            &mut spent_commitment_slots,
-            &mut spent_entry_slots,
-            &mut spent_deposit_slots,
-        );
-        log.extend_created_slots(
-            &mut created_reward_slots,
-            &mut created_commitment_slots,
-            &mut created_entry_slots,
-            &mut created_deposit_slots,
-        );
+        Ok(Some(log))
+    }
 
-        Ok(RewardDistributorPendingSpendInfo {
-            actions: vec![action_spend],
-            spent_reward_slots,
-            spent_commitment_slots,
-            spent_entry_slots,
-            spent_deposit_slots,
-            created_reward_slots,
-            created_commitment_slots,
-            created_entry_slots,
-            created_deposit_slots,
-            logs: vec![log],
-            latest_state: new_state_and_ephemeral,
-            signature: Signature::default(),
-            other_cats: vec![],
-        })
+    /// Adds the slots of an action that can't be parsed to its log, except for those that can't be
+    /// represented.
+    ///
+    /// This is expected for an entry with a negative counter, whose created slot can be represented if its
+    /// counter is now zero, and for a reward slot whose rewards are negative until a later action.
+    fn add_representable_slots(
+        ctx: &mut SpendContext,
+        log: &mut RewardDistributorUnparsedActionLog,
+        solution: NodePtr,
+        ephemeral_state: NodePtr,
+        old_state: RewardDistributorState,
+        constants: &RewardDistributorConstants,
+    ) -> Result<(), DriverError> {
+        let action_puzzle_hash = TreeHash::from(log.action_puzzle_hash);
+        let payout_action = RewardDistributorInitiatePayoutAction::from_constants(constants);
+        let unstake_action = RewardDistributorUnstakeAction::from_constants(constants);
+        let commit_action = RewardDistributorCommitIncentivesAction::from_constants(constants);
+        let withdraw_action = RewardDistributorWithdrawIncentivesAction::from_constants(constants);
+
+        if action_puzzle_hash == payout_action.tree_hash() {
+            log.created_entry_slots.extend(
+                RewardDistributorInitiatePayoutAction::representable_slot(
+                    ctx, solution, old_state,
+                )?,
+            );
+        } else if action_puzzle_hash == unstake_action.tree_hash() {
+            let (created_entry_slot, spent_deposit_slots) =
+                RewardDistributorUnstakeAction::representable_slots(
+                    ctx,
+                    solution,
+                    constants.launcher_id,
+                    constants.reward_distributor_type,
+                    ephemeral_state,
+                )?;
+            log.created_entry_slots.extend(created_entry_slot);
+            log.spent_deposit_slots = spent_deposit_slots;
+        } else if action_puzzle_hash == commit_action.tree_hash() {
+            let (spent_reward_slot, commitment_slot, created_reward_slots) =
+                RewardDistributorCommitIncentivesAction::slots(
+                    ctx,
+                    solution,
+                    constants.epoch_seconds,
+                )?;
+            log.spent_reward_slots.extend(spent_reward_slot);
+            log.created_commitment_slots.extend(commitment_slot);
+            log.created_reward_slots
+                .extend(created_reward_slots.into_iter().flatten());
+        } else if action_puzzle_hash == withdraw_action.tree_hash() {
+            let (spent_reward_slot, commitment_slot, created_reward_slot) =
+                RewardDistributorWithdrawIncentivesAction::slots(
+                    ctx,
+                    solution,
+                    constants.withdrawal_share_bps,
+                )?;
+            log.spent_reward_slots.extend(spent_reward_slot);
+            log.spent_commitment_slots.extend(commitment_slot);
+            log.created_reward_slots.extend(created_reward_slot);
+        }
+
+        Ok(())
     }
 
     /// Parses all of the actions in an action-layer inner solution into a [`RewardDistributorPendingSpendInfo`].
+    ///
+    /// An action that runs but can't be parsed is included as a
+    /// [`RewardDistributorActionLog::Unparsed`]. Its slots are left out if they can't be represented.
     pub fn pending_info_from_spend(
         ctx: &mut SpendContext,
         inner_solution: NodePtr,
@@ -361,24 +487,91 @@ impl RewardDistributor {
         constants: RewardDistributorConstants,
         signature: Signature,
     ) -> Result<RewardDistributorPendingSpendInfo, DriverError> {
-        let mut pending_spend_info = RewardDistributorPendingSpendInfo::new(initial_state);
-
         let inner_solution = ActionLayer::<RewardDistributorState, NodePtr>::parse_spend_solution(
             ctx,
             inner_solution,
         )?;
 
-        for raw_action in &inner_solution.action_spends {
-            let delta = Self::pending_info_delta_from_spend(
-                ctx,
-                *raw_action,
-                pending_spend_info.latest_state,
-                constants,
-            )?;
+        Self::pending_info_from_actions(
+            ctx,
+            &inner_solution.action_spends,
+            initial_state,
+            &constants,
+            signature,
+        )
+    }
 
-            pending_spend_info.add_delta(delta);
+    fn pending_info_from_actions(
+        ctx: &mut SpendContext,
+        action_spends: &[Spend],
+        initial_state: RewardDistributorState,
+        constants: &RewardDistributorConstants,
+        signature: Signature,
+    ) -> Result<RewardDistributorPendingSpendInfo, DriverError> {
+        let mut pending_spend_info = RewardDistributorPendingSpendInfo::new(initial_state);
+        let mut state = (NodePtr::NIL, ctx.alloc(&initial_state)?);
+
+        for raw_action in action_spends {
+            let (ephemeral_state, old_state) = state;
+            let (new_state, action_puzzle_hash) = Self::run_action(ctx, *raw_action, state)?;
+            state = new_state;
+
+            let (old_state, is_old_state_exact) = Self::decode_state(ctx, old_state)?;
+            let (new_state, is_new_state_exact) = Self::decode_state(ctx, new_state.1)?;
+            let is_exact = is_old_state_exact && is_new_state_exact;
+            let changes = RewardDistributorStateTransition {
+                old_state,
+                new_state,
+            };
+
+            let log = Self::action_log(
+                ctx,
+                raw_action.solution,
+                action_puzzle_hash,
+                ephemeral_state,
+                changes,
+                constants,
+            );
+            let log = match log {
+                Ok(None) => return Err(DriverError::InvalidMerkleProof),
+                Ok(Some(log)) if is_exact => log,
+                Ok(Some(log)) => {
+                    let mut unparsed = RewardDistributorUnparsedActionLog::new(
+                        action_puzzle_hash.into(),
+                        "The state before or after the action can't be represented".to_string(),
+                        None,
+                    );
+                    unparsed.add_slots(&log);
+                    RewardDistributorActionLog::Unparsed(unparsed)
+                }
+                Err(error) => {
+                    let mut unparsed = RewardDistributorUnparsedActionLog::new(
+                        action_puzzle_hash.into(),
+                        error.to_string(),
+                        is_exact.then_some(changes),
+                    );
+                    Self::add_representable_slots(
+                        ctx,
+                        &mut unparsed,
+                        raw_action.solution,
+                        ephemeral_state,
+                        old_state,
+                        constants,
+                    )
+                    .unwrap_or_default();
+                    RewardDistributorActionLog::Unparsed(unparsed)
+                }
+            };
+
+            pending_spend_info.add_delta(Self::pending_info_from_log(
+                *raw_action,
+                log,
+                (state.0, new_state),
+            ));
         }
 
+        // The last state is the one of the child, so it has to be exact
+        pending_spend_info.latest_state = (state.0, ctx.extract(state.1)?);
         pending_spend_info.signature = signature;
         Ok(pending_spend_info)
     }
@@ -410,25 +603,26 @@ impl RewardDistributor {
             return Ok(None);
         };
 
-        let solution = ctx.extract::<SingletonSolution<NodePtr>>(solution_ptr)?;
+        let solution = parse_singleton_solution(ctx, solution_ptr)?;
         let proof = solution.lineage_proof;
 
-        let pending_spend = Self::pending_info_from_spend(
+        let inner_solution = ActionLayer::<RewardDistributorState, NodePtr>::parse_spend_solution(
             ctx,
             solution.inner_solution,
+        )?;
+        let finalizer_solution =
+            ctx.extract::<ReserveFinalizerSolution>(inner_solution.finalizer_solution)?;
+
+        let pending_spend = Self::pending_info_from_actions(
+            ctx,
+            &inner_solution.action_spends,
             info.state,
-            constants,
+            &constants,
             signature,
         )?;
 
-        let inner_solution =
-            RawActionLayerSolution::<NodePtr, NodePtr, ReserveFinalizerSolution>::from_clvm(
-                ctx,
-                solution.inner_solution,
-            )?;
-
         let reserve = Reserve::new(
-            inner_solution.finalizer_solution.reserve_parent_id,
+            finalizer_solution.reserve_parent_id,
             reserve_lineage_proof.unwrap_or(LineageProof {
                 parent_parent_coin_info: Bytes32::default(),
                 parent_inner_puzzle_hash: Bytes32::default(),
@@ -451,7 +645,9 @@ impl RewardDistributor {
         }))
     }
 
-    /// Returns the lineage proof for the child of this distributor coin.
+    /// Returns the lineage proof for the child of this distributor coin, and for the slots it creates.
+    ///
+    /// This hashes all of the distributor's actions, so it should only be done once for many slots.
     pub fn child_lineage_proof(&self) -> LineageProof {
         LineageProof {
             parent_parent_coin_info: self.coin.parent_coin_info,
@@ -632,12 +828,12 @@ impl RewardDistributor {
             ));
         }
 
-        let slot_value = RewardDistributorRewardSlotValue {
-            counter: 0,
-            epoch_start: initial_state.round_time_info.epoch_end,
-            next_epoch_initialized: false,
-            rewards: 0,
-        };
+        let slot_value = RewardDistributorRewardSlotValue::new(
+            0,
+            initial_state.round_time_info.epoch_end,
+            false,
+            0,
+        );
 
         let slot = Slot::new(
             lineage_proof,
@@ -661,13 +857,70 @@ impl RewardDistributor {
         self.pending_spend.other_cats = other_cats;
     }
 
+    /// Parses a CAT spend that will be added to a new ring.
+    ///
+    /// The inner puzzle is kept as it is, even if it's a [`RevocationLayer`](crate::RevocationLayer).
+    /// The values that link the spend to its current ring are ignored. They have to be replaced
+    /// anyway, and the CAT puzzle accepts subtotals that can't be represented.
+    fn parse_ring_cat(
+        ctx: &mut SpendContext,
+        spend: &CoinSpend,
+    ) -> Result<Option<CatSpend>, DriverError> {
+        let puzzle = ctx.alloc(&spend.puzzle_reveal)?;
+        let puzzle = Puzzle::parse(ctx, puzzle);
+        let Some(layer) = CatLayer::<NodePtr>::parse_puzzle(ctx, puzzle)? else {
+            return Ok(None);
+        };
+
+        let solution = ctx.alloc(&spend.solution)?;
+        let (inner_solution, (lineage_proof, _)) =
+            ctx.extract::<(NodePtr, (Option<LineageProof>, NodePtr))>(solution)?;
+
+        let inner_puzzle_hash = ctx.tree_hash(layer.inner_puzzle).into();
+        let info = CatInfo::new(layer.asset_id, None, inner_puzzle_hash);
+
+        Ok(Some(CatSpend::new(
+            Cat::new(spend.coin, lineage_proof, info),
+            Spend::new(layer.inner_puzzle, inner_solution),
+        )))
+    }
+
+    /// Sets the lineage proof of the reserve to the one it's spent with.
+    ///
+    /// The reserve isn't always a child of the last one, since the finalizer accepts any reserve coin
+    /// with the right amount.
+    fn set_reserve_proof(
+        &mut self,
+        ctx: &mut SpendContext,
+        coin_spends: &[CoinSpend],
+    ) -> Result<(), DriverError> {
+        let Some(reserve_spend) = coin_spends
+            .iter()
+            .find(|spend| spend.coin == self.reserve.coin)
+        else {
+            return Err(DriverError::Custom(
+                "Reserve spend not found in mempool item".to_string(),
+            ));
+        };
+
+        self.reserve.proof = Self::parse_ring_cat(ctx, reserve_spend)?
+            .and_then(|spend| spend.cat.lineage_proof)
+            .ok_or_else(|| {
+                DriverError::Custom(
+                    "Reserve spend in mempool item doesn't have a lineage proof".to_string(),
+                )
+            })?;
+
+        Ok(())
+    }
+
     /// Parses the latest distributor from a mempool item and prepares to spend it again.
     ///
-    /// Finds the first distributor spend in the bundle and the matching reserve spend, follows the
-    /// distributor's children to the latest coin, and parses that coin's actions into
-    /// `pending_spend`. Other spends of the reserve CAT are kept as pending other CATs so they are
-    /// in the same ring as the new reserve spend. All remaining spends are inserted into `ctx`, and
-    /// the bundle's aggregated signature becomes the pending signature.
+    /// Finds the earliest distributor spend in the bundle, follows the distributor's children to the
+    /// latest coin, and parses that coin's actions into `pending_spend`, with its reserve spend. Other
+    /// spends of the reserve CAT are kept as pending other CATs so they are in the same ring as the
+    /// new reserve spend. All remaining spends are inserted into `ctx`, and the bundle's aggregated
+    /// signature becomes the pending signature.
     ///
     /// # Errors
     ///
@@ -677,114 +930,61 @@ impl RewardDistributor {
         mempool_item: SpendBundle,
         constants: RewardDistributorConstants,
     ) -> Result<Option<Self>, DriverError> {
+        let coin_spends = &mempool_item.coin_spends;
         let mut registry = None;
 
-        let mut other_cats = vec![];
-
-        for spend in &mempool_item.coin_spends {
-            if registry.is_none()
-                && let Some(parsed_registry) =
-                    Self::from_spend(ctx, spend, None, constants, Signature::default())?
-            {
-                registry = Some(parsed_registry);
-            } else {
-                // CAT spends are added to other_cats so the ring is built when the registry
-                // is spent (so it includes the reserve)
-                let puzzle_ptr = ctx.alloc(&spend.puzzle_reveal)?;
-                let puzzle = Puzzle::parse(ctx, puzzle_ptr);
-                let solution_ptr = ctx.alloc(&spend.solution)?;
-
-                if let Ok(Some(parsed_cat)) = Cat::parse(ctx, spend.coin, puzzle, solution_ptr)
-                    && parsed_cat.cat.info.asset_id == constants.reserve_asset_id
-                {
-                    other_cats.push(CatSpend::new(
-                        parsed_cat.cat,
-                        Spend::new(parsed_cat.p2_puzzle.ptr(), parsed_cat.p2_solution),
-                    ));
-                }
+        for spend in coin_spends {
+            registry = Self::from_spend(ctx, spend, None, constants, Signature::default())?;
+            if registry.is_some() {
+                break;
             }
         }
 
-        let Some(registry) = registry else {
+        let Some(mut registry) = registry else {
             return Ok(None);
         };
 
-        // find & set actual reserve
-        // note that we initialized the registy with reserve_lineage_proof=None, so
-        // only the reserve parent id and amount are correct (but NOT puzzle hash)
-        // the puzzle hash can be obtained from the registry constants
-        let reserve_coin = Coin::new(
-            registry.reserve.coin.parent_coin_info,
-            registry.info.constants.reserve_full_puzzle_hash,
-            registry.reserve.coin.amount,
-        );
-        let Some(reserve_spend) = mempool_item
-            .coin_spends
+        // the spends can be in any order, so go back to the earliest one
+        while let Some(parent_spend) = coin_spends
             .iter()
-            .find(|c| c.coin == reserve_coin)
-        else {
-            return Err(DriverError::Custom(
-                "Reserve spend not found in mempool item".to_string(),
-            ));
-        };
-
-        let reserve_sol_ptr = ctx.alloc(&reserve_spend.solution)?;
-        let reserve_solution = ctx.extract::<CatSolution<NodePtr>>(reserve_sol_ptr)?;
-
-        // Could theoretically be a bit more optimized, but this ensures
-        //  consistent behavior even if there are future changes in the
-        //  way attributes are calculated for the reward distributor
-        let Some(mut registry) = RewardDistributor::from_spend(
-            ctx,
-            mempool_item
-                .coin_spends
-                .iter()
-                .find(|c| c.coin == registry.coin)
-                .ok_or(DriverError::Custom(
-                    "Couldn't find distributor spend in mempool item".to_string(),
-                ))?,
-            reserve_solution.lineage_proof,
-            constants,
-            Signature::default(),
-        )?
-        else {
-            return Err(DriverError::Custom(
-                "Couldn't rebuild distributor from spend a second time - something's pretty off"
-                    .to_string(),
-            ));
-        };
-
-        while let Some(registry_spend) = mempool_item
-            .coin_spends
-            .iter()
-            .find(|c| c.coin.amount != 0 && c.coin.parent_coin_info == registry.coin.coin_id())
+            .find(|c| c.coin.coin_id() == registry.coin.parent_coin_info)
+            && let Some(parent) =
+                Self::from_spend(ctx, parent_spend, None, constants, Signature::default())?
         {
-            let Some(new_registry) = Self::from_spend(
-                ctx,
-                registry_spend,
-                Some(registry.reserve.child_lineage_proof()),
-                registry.info.constants,
-                Signature::default(),
-            )?
-            else {
-                break;
-            };
-
-            registry = new_registry;
+            registry = parent;
         }
 
-        // insert all other spends into the context
+        // find next child coin, if it exists
+        // amount != 0 makes sure we don't try to parse a slot
+        while let Some(child_spend) = coin_spends
+            .iter()
+            .find(|c| c.coin.amount != 0 && c.coin.parent_coin_info == registry.coin.coin_id())
+            && let Some(mut child) =
+                Self::from_spend(ctx, child_spend, None, constants, Signature::default())?
+        {
+            child.set_earlier_slots(registry);
+            registry = child;
+        }
+
+        registry.set_reserve_proof(ctx, coin_spends)?;
+
+        let mut other_cats = vec![];
+
         for spend in mempool_item.coin_spends {
-            if spend.coin == registry.coin || other_cats.iter().any(|c| c.cat.coin == spend.coin) {
+            // these are spent again with the new actions
+            if spend.coin == registry.coin || spend.coin == registry.reserve.coin {
                 continue;
             }
 
-            ctx.insert(spend);
+            // CAT spends are added to other_cats so the ring is built when the registry is spent
+            if let Ok(Some(cat_spend)) = Self::parse_ring_cat(ctx, &spend)
+                && cat_spend.cat.info.asset_id == constants.reserve_asset_id
+            {
+                other_cats.push(cat_spend);
+            } else {
+                ctx.insert(spend);
+            }
         }
-
-        // filter out 'old' reserve spend from other_cats
-        // finish_spend will add the latest reserve spend
-        other_cats.retain(|c| c.cat.coin != registry.reserve.coin);
 
         registry.set_pending_other_cats(other_cats);
         registry.set_pending_signature(mempool_item.aggregated_signature);
@@ -884,13 +1084,21 @@ impl RewardDistributor {
     where
         SlotValue: Copy + ToTreeHash,
     {
+        self.slot_with_proof(self.child_lineage_proof(), slot_value, nonce)
+    }
+
+    fn slot_with_proof<V>(
+        &self,
+        proof: LineageProof,
+        value: V,
+        nonce: RewardDistributorSlotNonce,
+    ) -> Slot<V>
+    where
+        V: Copy + ToTreeHash,
+    {
         Slot::new(
-            LineageProof {
-                parent_parent_coin_info: self.coin.parent_coin_info,
-                parent_inner_puzzle_hash: self.info.inner_puzzle_hash().into(),
-                parent_amount: self.coin.amount,
-            },
-            SlotInfo::from_value(self.info.constants.launcher_id, nonce.to_u64(), slot_value),
+            proof,
+            SlotInfo::from_value(self.info.constants.launcher_id, nonce.to_u64(), value),
         )
     }
 
@@ -914,75 +1122,175 @@ impl RewardDistributor {
         Ok(())
     }
 
-    /// Returns the latest version of a reward slot, matched by epoch start, taking pending actions into account.
-    pub fn actual_reward_slot_value(
-        &self,
-        slot: Slot<RewardDistributorRewardSlotValue>,
-    ) -> Slot<RewardDistributorRewardSlotValue> {
-        let mut slot = slot;
+    /// Keeps the slots created by `parent`, and by the spends before it in the same mempool item. They
+    /// can't be found in the actions of this spend.
+    fn set_earlier_slots(&mut self, mut parent: Self) {
+        let mut reward_slots = mem::take(&mut parent.pending_spend.earlier_reward_slots);
+        let mut entry_slots = mem::take(&mut parent.pending_spend.replaced_entry_slots);
+        let mut deposit_slots = mem::take(&mut parent.pending_spend.replaced_deposit_slots);
 
-        for slot_value in &self.pending_spend.created_reward_slots {
-            if slot_value.epoch_start == slot.info.value.epoch_start {
-                slot = self
-                    .created_slot_value_to_slot(*slot_value, RewardDistributorSlotNonce::REWARD);
+        let proof = parent.child_lineage_proof();
+
+        for value in &parent.pending_spend.created_reward_slots {
+            reward_slots.push(parent.slot_with_proof(
+                proof,
+                *value,
+                RewardDistributorSlotNonce::REWARD,
+            ));
+        }
+
+        for log in &parent.pending_spend.logs {
+            for (spent, created) in log.recreated_entry_slots() {
+                let slot =
+                    parent.slot_with_proof(proof, created, RewardDistributorSlotNonce::ENTRY);
+                entry_slots.push((spent, slot));
             }
+
+            for (spent, created) in log.recreated_deposit_slots() {
+                let slot =
+                    parent.slot_with_proof(proof, created, RewardDistributorSlotNonce::DEPOSIT);
+                deposit_slots.push((spent, slot));
+            }
+        }
+
+        self.pending_spend.earlier_reward_slots = reward_slots;
+        self.pending_spend.replaced_entry_slots = entry_slots;
+        self.pending_spend.replaced_deposit_slots = deposit_slots;
+    }
+
+    /// Follows the replacements of a slot in the `earlier` spends of the same mempool item, and then in
+    /// the pending actions, until it isn't spent anymore.
+    fn latest_slot<V>(
+        &self,
+        mut slot: Slot<V>,
+        earlier: &[(V, Slot<V>)],
+        nonce: RewardDistributorSlotNonce,
+        recreated_slots: impl Fn(&RewardDistributorActionLog) -> Vec<(V, V)>,
+    ) -> Slot<V>
+    where
+        V: Copy + PartialEq + ToTreeHash,
+    {
+        if let Some(earlier_slot) = follow_replacements(
+            earlier
+                .iter()
+                .map(|(spent, slot)| (*spent, slot, slot.info.value)),
+            slot.info.value,
+        ) {
+            slot = earlier_slot.clone();
+        }
+
+        let pending = self.pending_spend.logs.iter().flat_map(recreated_slots);
+
+        if let Some(value) = follow_replacements(
+            pending.map(|(spent, created)| (spent, created, created)),
+            slot.info.value,
+        ) {
+            slot = self.created_slot_value_to_slot(value, nonce);
         }
 
         slot
     }
 
-    /// Returns the latest version of an entry slot, matched by payout puzzle hash, taking pending actions into account.
+    /// Returns the latest version of a reward slot, matched by epoch start, taking pending actions into
+    /// account.
+    ///
+    /// This includes earlier spends of the same mempool item.
+    pub fn actual_reward_slot_value(
+        &self,
+        mut slot: Slot<RewardDistributorRewardSlotValue>,
+    ) -> Slot<RewardDistributorRewardSlotValue> {
+        let earlier_slots = self.pending_spend.earlier_reward_slots.iter().cloned();
+        let created_slots = self.pending_spend.created_reward_slots.iter().copied();
+
+        // The counter increases each time, but the actions aren't always listed in that order
+        let is_newer = |value: &RewardDistributorRewardSlotValue, than: &Slot<_>| {
+            let than: &RewardDistributorRewardSlotValue = &than.info.value;
+            value.epoch_start == than.epoch_start && value.counter > than.counter
+        };
+
+        if let Some(earlier) = earlier_slots
+            .filter(|earlier| is_newer(&earlier.info.value, &slot))
+            .max_by_key(|earlier| earlier.info.value.counter)
+        {
+            slot = earlier;
+        }
+
+        if let Some(created) = created_slots
+            .filter(|created| is_newer(created, &slot))
+            .max_by_key(|created| created.counter)
+        {
+            slot = self.created_slot_value_to_slot(created, RewardDistributorSlotNonce::REWARD);
+        }
+
+        slot
+    }
+
+    /// Returns the latest version of an entry slot, taking pending actions into account.
+    ///
+    /// This follows the pending actions that spend the slot and create it again, including the ones in
+    /// earlier spends of the same mempool item. Another entry can have the same payout puzzle hash,
+    /// so it's only followed if all of its values are the same.
     pub fn actual_entry_slot_value(
         &self,
         slot: Slot<RewardDistributorEntrySlotValue>,
     ) -> Slot<RewardDistributorEntrySlotValue> {
-        let mut slot = slot;
-
-        for slot_value in &self.pending_spend.created_entry_slots {
-            if slot_value.payout_puzzle_hash == slot.info.value.payout_puzzle_hash {
-                slot =
-                    self.created_slot_value_to_slot(*slot_value, RewardDistributorSlotNonce::ENTRY);
-            }
-        }
-
-        slot
+        self.latest_slot(
+            slot,
+            &self.pending_spend.replaced_entry_slots,
+            RewardDistributorSlotNonce::ENTRY,
+            RewardDistributorActionLog::recreated_entry_slots,
+        )
     }
 
-    /// Returns the latest version of a commitment slot, matched by epoch start, taking pending actions into account.
+    /// Returns the latest version of a commitment slot, taking pending actions into account.
+    ///
+    /// No action creates a commitment slot again after spending it, so this is always the same slot.
+    /// There can be other commitments for the same epoch.
     pub fn actual_commitment_slot_value(
         &self,
         slot: Slot<RewardDistributorCommitmentSlotValue>,
     ) -> Slot<RewardDistributorCommitmentSlotValue> {
-        let mut slot = slot;
-
-        for slot_value in &self.pending_spend.created_commitment_slots {
-            if slot_value.epoch_start == slot.info.value.epoch_start {
-                slot = self.created_slot_value_to_slot(
-                    *slot_value,
-                    RewardDistributorSlotNonce::COMMITMENT,
-                );
-            }
-        }
-
         slot
     }
 
-    /// Returns the latest version of a deposit slot, matched by payout puzzle hash and asset, taking pending actions into account.
+    /// Returns the latest version of a deposit slot, taking pending actions into account.
+    ///
+    /// This follows the pending actions that spend the slot and create it again, including the ones in
+    /// earlier spends of the same mempool item. Another deposit can have the same payout puzzle hash
+    /// and CAT amount, so it's only followed if all of its values are the same.
     pub fn actual_deposit_slot_value(
         &self,
         slot: Slot<RewardDistributorDepositSlotValue>,
     ) -> Slot<RewardDistributorDepositSlotValue> {
-        let mut slot = slot;
-
-        for slot_value in &self.pending_spend.created_deposit_slots {
-            if slot_value.payout_puzzle_hash == slot.info.value.payout_puzzle_hash
-                && slot_value.launcher_id_or_cat_amount == slot.info.value.launcher_id_or_cat_amount
-            {
-                slot = self
-                    .created_slot_value_to_slot(*slot_value, RewardDistributorSlotNonce::DEPOSIT);
-            }
-        }
-
-        slot
+        self.latest_slot(
+            slot,
+            &self.pending_spend.replaced_deposit_slots,
+            RewardDistributorSlotNonce::DEPOSIT,
+            RewardDistributorActionLog::recreated_deposit_slots,
+        )
     }
+}
+
+/// Follows the replacements of a slot value until it isn't spent anymore, and returns the last one.
+/// Each replacement has the spent value, the item to return, and the value that was created.
+///
+/// They can be in any order, because a spend can list the action that creates a slot after the one
+/// that spends it. Each one is only followed once, since a deposit can be replaced by an equal one.
+fn follow_replacements<V: PartialEq, T>(
+    replacements: impl Iterator<Item = (V, T, V)>,
+    mut value: V,
+) -> Option<T> {
+    let mut replacements = replacements.collect::<Vec<_>>();
+    let mut latest = None;
+
+    while let Some(index) = replacements
+        .iter()
+        .position(|(spent, _, _)| *spent == value)
+    {
+        let (_, item, created) = replacements.remove(index);
+        latest = Some(item);
+        value = created;
+    }
+
+    latest
 }
