@@ -7,6 +7,9 @@ use clvm_traits::{
 };
 use clvm_utils::ToTreeHash;
 use hex_literal::hex;
+use num_bigint::BigInt;
+
+use super::counter_serde;
 
 /// Smallest 32-byte slot key, used as the left sentinel of a sorted slot list.
 ///
@@ -783,13 +786,19 @@ impl<N, E: ClvmEncoder<Node = N>> ToClvm<E> for RewardDistributorCommitmentSlotV
 /// The entry's pending reward is
 /// `shares * (cumulative_payout - initial_cumulative_payout) / precision`, where
 /// `cumulative_payout` comes from the distributor's state.
-#[derive(
-    ToClvm, FromClvm, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
-)]
+#[derive(ToClvm, FromClvm, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[clvm(list)]
 pub struct RewardDistributorEntrySlotValue {
-    /// Number of times the slot has been spent and re-created.
-    pub counter: u64,
+    /// Number of times the slot has been spent and re-created, which is added to the counter that the
+    /// entry was created with.
+    ///
+    /// Entries usually start at 0. But the stake puzzle accepts any negative counter for a new entry, and
+    /// adds 1 to it, so this can be a negative number of any size.
+    ///
+    /// It's serialized with serde as a number if it fits in a [`u64`] or [`i64`], and otherwise as a
+    /// decimal string. Formats that aren't human-readable always use a string.
+    #[serde(with = "counter_serde")]
+    pub counter: BigInt,
     /// Puzzle hash that receives the entry's rewards. For staking distributors, it is also
     /// the custody puzzle hash that receives the unstaked assets.
     pub payout_puzzle_hash: Bytes32,

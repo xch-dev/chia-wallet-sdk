@@ -15,7 +15,7 @@ use clvm_traits::{clvm_quote, clvm_tuple};
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
-use super::{RawEntrySlot, checked_add, checked_sub, entry_payout, recreated_entry_slot};
+use super::{checked_add, checked_sub, entry_payout};
 
 use crate::{
     Cat, CatMaker, CatSpend, DriverError, Layer, Nft, P2DelegatedBySingletonLayer,
@@ -268,8 +268,7 @@ impl RewardDistributorUnstakeAction {
     /// # Errors
     ///
     /// Returns an error if the solution can't be parsed or the unlock puzzle fails, or with
-    /// [`DriverError::ArithmeticOverflow`] if the unlock puzzle removes more shares than the entry has or
-    /// the slot counter overflows.
+    /// [`DriverError::ArithmeticOverflow`] if the unlock puzzle removes more shares than the entry has.
     pub fn get_log(
         ctx: &mut SpendContext,
         solution: NodePtr,
@@ -291,7 +290,7 @@ impl RewardDistributorUnstakeAction {
         )?;
 
         let created_entry_slot = RewardDistributorEntrySlotValue {
-            counter: checked_add(spent_entry_slot.counter, 1)?,
+            counter: &spent_entry_slot.counter + 1,
             payout_puzzle_hash: spent_entry_slot.payout_puzzle_hash,
             initial_cumulative_payout: spent_entry_slot.initial_cumulative_payout,
             shares: checked_sub(spent_entry_slot.shares, removed_shares)?,
@@ -316,54 +315,6 @@ impl RewardDistributorUnstakeAction {
             nft_entries,
             changes,
         })
-    }
-
-    /// Returns the created entry slot, if it can be represented, and the spent deposit slots, for an
-    /// action that can't be parsed by [`RewardDistributorUnstakeAction::get_log`].
-    pub(crate) fn representable_slots(
-        ctx: &mut SpendContext,
-        solution: NodePtr,
-        launcher_id: Bytes32,
-        distributor_type: RewardDistributorType,
-        ephemeral_state: NodePtr,
-    ) -> Result<
-        (
-            Option<RewardDistributorEntrySlotValue>,
-            Vec<RewardDistributorDepositSlotValue>,
-        ),
-        DriverError,
-    > {
-        let (entry_slot, (_entry_payout_info, unlock_puzzle_solution)) =
-            ctx.extract::<(RawEntrySlot, (NodePtr, NodePtr))>(solution)?;
-        let (counter, (custody, (initial_cumulative_payout, shares))) = entry_slot;
-
-        let removed_shares = Self::removed_shares(
-            ctx,
-            custody,
-            unlock_puzzle_solution,
-            launcher_id,
-            distributor_type,
-            ephemeral_state,
-        )?;
-        let (cat_amount, nft_entries) =
-            Self::unstake_cat_and_nft_from_solution(ctx, unlock_puzzle_solution, distributor_type)?;
-
-        Ok((
-            recreated_entry_slot(
-                ctx,
-                counter,
-                custody,
-                initial_cumulative_payout,
-                checked_sub(shares, removed_shares)?,
-            ),
-            Self::spent_deposit_slots(
-                ctx,
-                custody,
-                unlock_puzzle_solution,
-                cat_amount,
-                nft_entries.as_deref(),
-            )?,
-        ))
     }
 
     /// Runs the unlock puzzle to get the number of shares it removes.
@@ -537,7 +488,7 @@ impl RewardDistributorUnstakeAction {
         let action_solution = ctx.alloc(&RewardDistributorUnstakeActionSolution {
             unlock_puzzle_solution: nfts_unlock_info,
             entry_payout_info,
-            entry_slot: entry_slot.info.value,
+            entry_slot: entry_slot.info.value.clone(),
         })?;
         let action_puzzle = self.construct_puzzle(ctx)?;
 
@@ -643,7 +594,7 @@ impl RewardDistributorUnstakeAction {
                 cat_maker_solution_rest: (),
             },
             entry_payout_info,
-            entry_slot: entry_slot.info.value,
+            entry_slot: entry_slot.info.value.clone(),
         })?;
         let action_puzzle = self.construct_puzzle(ctx)?;
 

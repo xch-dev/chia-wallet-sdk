@@ -145,7 +145,7 @@ impl RewardDistributorRemoveEntryAction {
         let action_solution = ctx.alloc(&RewardDistributorRemoveEntryActionSolution {
             manager_singleton_inner_puzzle_hash,
             entry_payout_info,
-            entry_slot: entry_slot.info.value,
+            entry_slot: entry_slot.info.value.clone(),
         })?;
         let action_puzzle = self.construct_puzzle(ctx)?;
 

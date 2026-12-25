@@ -9,14 +9,15 @@ use chia_sdk_types::{
 };
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
+use num_bigint::BigInt;
 
-use super::{checked_add, entry_payout, recreated_entry_slot};
+use super::entry_payout;
 
 use crate::{
     DriverError, RewardDistributor, RewardDistributorConstants,
     RewardDistributorCreatedAnnouncementPrefix, RewardDistributorInitiatePayoutActionLog,
-    RewardDistributorReceivedMessagePrefix, RewardDistributorState,
-    RewardDistributorStateTransition, SingletonAction, Slot, Spend, SpendContext, decode_integer,
+    RewardDistributorReceivedMessagePrefix, RewardDistributorStateTransition, SingletonAction,
+    Slot, Spend, SpendContext, decode_integer,
 };
 
 /// The reward distributor action that pays an entry the rewards it has earned so far.
@@ -109,26 +110,25 @@ impl RewardDistributorInitiatePayoutAction {
     ///
     /// # Errors
     ///
-    /// Returns an error if the solution can't be parsed, or with
-    /// [`DriverError::ArithmeticOverflow`] if the slot counter overflows.
+    /// Returns an error if the solution can't be parsed.
     pub fn get_log(
         ctx: &SpendContext,
         solution: NodePtr,
         changes: RewardDistributorStateTransition,
     ) -> Result<RewardDistributorInitiatePayoutActionLog, DriverError> {
         let (counter, (entry_payout_amount, (payout_puzzle_hash, (payout_rounding_error, rest)))) =
-            ctx.extract::<(u64, (u64, (Bytes32, (NodePtr, NodePtr))))>(solution)?;
+            ctx.extract::<(BigInt, (u64, (Bytes32, (NodePtr, NodePtr))))>(solution)?;
         let (shares, initial_cumulative_payout) = ctx.extract::<(u64, u128)>(rest)?;
 
         Ok(RewardDistributorInitiatePayoutActionLog {
             spent_entry_slot: RewardDistributorEntrySlotValue {
-                counter,
+                counter: counter.clone(),
                 payout_puzzle_hash,
                 initial_cumulative_payout,
                 shares,
             },
             created_entry_slot: RewardDistributorEntrySlotValue {
-                counter: checked_add(counter, 1)?,
+                counter: counter + 1,
                 payout_puzzle_hash,
                 initial_cumulative_payout: changes.old_state.round_reward_info.cumulative_payout,
                 shares,
@@ -137,25 +137,6 @@ impl RewardDistributorInitiatePayoutAction {
             payout_rounding_error: decode_integer(ctx, payout_rounding_error)?,
             changes,
         })
-    }
-
-    /// Returns the created slot if it can be represented, for an action that can't be parsed by
-    /// [`RewardDistributorInitiatePayoutAction::get_log`].
-    pub(crate) fn representable_slot(
-        ctx: &SpendContext,
-        solution: NodePtr,
-        state: RewardDistributorState,
-    ) -> Result<Option<RewardDistributorEntrySlotValue>, DriverError> {
-        let (counter, (_, (payout_puzzle_hash, (_, (shares, _))))) =
-            ctx.extract::<(NodePtr, (NodePtr, (Bytes32, (NodePtr, (u64, NodePtr)))))>(solution)?;
-
-        Ok(recreated_entry_slot(
-            ctx,
-            counter,
-            payout_puzzle_hash,
-            state.round_reward_info.cumulative_payout,
-            shares,
-        ))
     }
 
     /// Pays out the entry in `entry_slot` in the pending spend of `distributor`, and spends the
@@ -204,7 +185,7 @@ impl RewardDistributorInitiatePayoutAction {
 
         // spend self
         let action_solution = ctx.alloc(&RewardDistributorInitiatePayoutActionSolution {
-            slot_counter: entry_slot.info.value.counter,
+            slot_counter: entry_slot.info.value.counter.clone(),
             entry_payout_amount: withdrawal_amount,
             entry_payout_puzzle_hash: entry_slot.info.value.payout_puzzle_hash,
             entry_initial_cumulative_payout: entry_slot.info.value.initial_cumulative_payout,

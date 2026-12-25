@@ -24,11 +24,9 @@ pub use sync::*;
 pub use unstake::*;
 pub use withdraw_incentives::*;
 
-use chia_protocol::Bytes32;
-use chia_sdk_types::puzzles::{RewardDistributorEntryPayoutInfo, RewardDistributorEntrySlotValue};
-use clvmr::NodePtr;
+use chia_sdk_types::puzzles::RewardDistributorEntryPayoutInfo;
 
-use crate::{DriverError, SpendContext, decode_integer};
+use crate::DriverError;
 
 use super::checked_add;
 
@@ -42,29 +40,6 @@ fn bps_of(amount: u64, bps: u64) -> Result<u64, DriverError> {
 /// Subtracts `b` from `a`, failing with [`DriverError::ArithmeticOverflow`] instead of wrapping.
 fn checked_sub(a: u64, b: u64) -> Result<u64, DriverError> {
     a.checked_sub(b).ok_or(DriverError::ArithmeticOverflow)
-}
-
-/// An entry slot whose counter might not be representable: the counter, payout puzzle hash, initial cumulative payout, and shares.
-type RawEntrySlot = (NodePtr, (Bytes32, (u128, u64)));
-
-/// Returns the recreated slot of an entry, or [`None`] if its counter is still negative.
-fn recreated_entry_slot(
-    ctx: &SpendContext,
-    old_counter: NodePtr,
-    payout_puzzle_hash: Bytes32,
-    initial_cumulative_payout: u128,
-    shares: u64,
-) -> Option<RewardDistributorEntrySlotValue> {
-    let counter = decode_integer::<i128>(ctx, old_counter)
-        .ok()?
-        .checked_add(1)?;
-
-    Some(RewardDistributorEntrySlotValue {
-        counter: u64::try_from(counter).ok()?,
-        payout_puzzle_hash,
-        initial_cumulative_payout,
-        shares,
-    })
 }
 
 /// Calculates `shares * (cumulative_payout - initial_cumulative_payout)`, the payout owed to
@@ -127,6 +102,7 @@ mod tests {
     };
     use clvm_utils::ToTreeHash;
     use clvmr::NodePtr;
+    use num_bigint::BigInt;
 
     use crate::{
         Cat, CatInfo, DriverError, Reserve, RewardDistributor, RewardDistributorConstants,
@@ -584,27 +560,29 @@ mod tests {
     }
 
     #[test]
-    fn test_initiate_payout_counter_overflow_is_an_error() -> anyhow::Result<()> {
+    fn test_initiate_payout_counter_above_u64() -> anyhow::Result<()> {
         let ctx = &mut SpendContext::new();
         let solution = ctx.alloc(&RewardDistributorInitiatePayoutActionSolution {
-            slot_counter: u64::MAX,
+            slot_counter: u64::MAX.into(),
             entry_payout_amount: 0,
             entry_payout_puzzle_hash: Bytes32::default(),
             payout_rounding_error: 0,
             entry_shares: 0,
             entry_initial_cumulative_payout: 0,
         })?;
-        assert!(is_overflow(RewardDistributorInitiatePayoutAction::get_log(
-            ctx,
-            solution,
-            no_changes()
-        )));
+        let log = RewardDistributorInitiatePayoutAction::get_log(ctx, solution, no_changes())?;
+        assert_eq!(log.spent_entry_slot.counter, u64::MAX.into());
+        assert_eq!(log.created_entry_slot.counter, after_u64_max());
         Ok(())
     }
 
-    fn entry_slot(counter: u64, shares: u64) -> RewardDistributorEntrySlotValue {
+    fn after_u64_max() -> BigInt {
+        BigInt::from(u64::MAX) + 1
+    }
+
+    fn entry_slot(counter: impl Into<BigInt>, shares: u64) -> RewardDistributorEntrySlotValue {
         RewardDistributorEntrySlotValue {
-            counter,
+            counter: counter.into(),
             payout_puzzle_hash: Bytes32::new([5; 32]),
             initial_cumulative_payout: 0,
             shares,
@@ -637,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn test_refresh_counter_overflow_is_an_error() -> anyhow::Result<()> {
+    fn test_refresh_counter_above_u64() -> anyhow::Result<()> {
         let ctx = &mut SpendContext::new();
         let solution = ctx.alloc(&RewardDistributorRefreshNftsFromDlActionSolution {
             dl_root_hash: Bytes32::default(),
@@ -661,12 +639,13 @@ mod tests {
                 nfts: vec![],
             }],
         })?;
-        assert!(is_overflow(RewardDistributorRefreshAction::get_log(
+        let log = RewardDistributorRefreshAction::get_log(
             ctx,
             solution,
             no_changes(),
-            Bytes32::default()
-        )));
+            Bytes32::default(),
+        )?;
+        assert_eq!(log.created_entry_slots, [entry_slot(after_u64_max(), 1)]);
         Ok(())
     }
 
@@ -677,7 +656,7 @@ mod tests {
 
     fn stake_solution(
         ctx: &mut SpendContext,
-        existing_slot_counter: i128,
+        existing_slot_counter: impl Into<BigInt>,
         existing_slot_shares: u64,
         cat_amount: u64,
     ) -> Result<RewardDistributorStakeActionSolution<NodePtr>, DriverError> {
@@ -688,7 +667,7 @@ mod tests {
         })?;
         Ok(RewardDistributorStakeActionSolution {
             lock_puzzle_solution,
-            existing_slot_counter,
+            existing_slot_counter: existing_slot_counter.into(),
             entry_custody_puzzle_hash: Bytes32::new([5; 32]),
             existing_slot_cumulative_payout: 0,
             existing_slot_shares,
@@ -696,7 +675,7 @@ mod tests {
     }
 
     fn stake_log(
-        existing_slot_counter: i128,
+        existing_slot_counter: impl Into<BigInt>,
         existing_slot_shares: u64,
         cat_amount: u64,
     ) -> Result<RewardDistributorStakeActionLog, DriverError> {
@@ -715,49 +694,65 @@ mod tests {
             .created_entry_slot
             .expect("the custody puzzle hash is 32 bytes");
         assert_eq!(slot.shares, u64::MAX);
-        assert_eq!(slot.counter, 1);
+        assert_eq!(slot.counter, 1.into());
 
         Ok(())
     }
 
     #[test]
-    fn test_stake_counter_overflow_is_an_error() -> anyhow::Result<()> {
-        // `get_log` rejects a counter that doesn't fit in a `u64` before this, but
-        // `created_slot_value` is public.
-        let ctx = &mut SpendContext::new();
-        let solution = stake_solution(ctx, i128::MAX, 0, 1)?;
-        assert!(is_overflow(
-            RewardDistributorStakeAction::created_slot_value(
+    fn test_stake_counter_above_u64() -> anyhow::Result<()> {
+        let log = stake_log(u64::MAX, 2, 1)?;
+        assert_eq!(log.spent_entry_slot, Some(entry_slot(u64::MAX, 2)));
+        assert_eq!(log.created_entry_slot, Some(entry_slot(after_u64_max(), 3)));
+        Ok(())
+    }
+
+    fn stake_with_existing_slot(
+        ctx: &mut SpendContext,
+        existing_slot: RewardDistributorEntrySlotValue,
+    ) -> Result<(), DriverError> {
+        let mut distributor = distributor_of_type(state(0, 0, 0), 0, CAT_TYPE);
+        let nonce = RewardDistributorSlotNonce::ENTRY.to_u64();
+        let existing_slot = slot(&distributor, nonce, existing_slot);
+        let cat = Cat::new(
+            Coin::new(Bytes32::default(), Bytes32::default(), 1),
+            None,
+            CatInfo::new(Bytes32::new([6; 32]), None, Bytes32::default()),
+        );
+        distributor
+            .new_action::<RewardDistributorStakeAction>()
+            .spend_for_cat_mode(
                 ctx,
-                &state(0, 0, 0),
-                CAT_TYPE,
-                &solution
+                &mut distributor,
+                cat,
+                Bytes32::new([5; 32]),
+                Some(existing_slot),
             )
-        ));
-        assert!(stake_log(i128::MAX, 0, 1).is_err());
+            .map(|_| ())
+    }
+
+    #[test]
+    fn test_stake_into_an_entry_with_a_negative_counter_is_an_error() -> anyhow::Result<()> {
+        let ctx = &mut SpendContext::new();
+        for shares in [0, 3] {
+            let result = stake_with_existing_slot(ctx, entry_slot(-1, shares));
+            assert!(matches!(result, Err(DriverError::Custom(_))));
+            assert!(ctx.take().is_empty());
+        }
+
+        stake_with_existing_slot(ctx, entry_slot(0, 3))?;
+        assert_eq!(ctx.take().len(), 1);
+
         Ok(())
     }
 
     #[test]
     fn test_stake_spend_with_entry_ahead_of_the_distributor_is_an_error() {
         let ctx = &mut SpendContext::new();
-        let mut distributor = distributor_of_type(state(0, 0, 0), 0, CAT_TYPE);
-        let existing_slot = entry_slot_ahead_of_the_distributor(&distributor);
-        let cat = Cat::new(
-            Coin::new(Bytes32::default(), Bytes32::default(), 1),
-            None,
-            CatInfo::new(Bytes32::new([6; 32]), None, Bytes32::default()),
-        );
-
-        let action = distributor.new_action::<RewardDistributorStakeAction>();
-        let result = action.spend_for_cat_mode(
-            ctx,
-            &mut distributor,
-            cat,
-            Bytes32::new([5; 32]),
-            Some(existing_slot),
-        );
-        assert!(is_overflow(result));
+        let mut existing_slot = entry_slot(0, 1);
+        existing_slot.initial_cumulative_payout = 1;
+        assert!(is_overflow(stake_with_existing_slot(ctx, existing_slot)));
+        assert!(ctx.take().is_empty());
     }
 
     fn unstake_log(
@@ -799,7 +794,10 @@ mod tests {
     }
 
     #[test]
-    fn test_unstake_counter_overflow_is_an_error() {
-        assert!(is_overflow(unstake_log(entry_slot(u64::MAX, 5), 5)));
+    fn test_unstake_counter_above_u64() -> anyhow::Result<()> {
+        let log = unstake_log(entry_slot(u64::MAX, 5), 5)?;
+        assert_eq!(log.created_entry_slot, entry_slot(after_u64_max(), 0));
+
+        Ok(())
     }
 }

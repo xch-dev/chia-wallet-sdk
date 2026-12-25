@@ -37,6 +37,7 @@ clvm-traits = { workspace = true, features = ["chia-secp"] }
 clvm-utils = { workspace = true }
 clvmr = { workspace = true }
 hex-literal = { workspace = true }
+num-bigint = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 chialisp = { workspace = true }
@@ -51,3 +52,4 @@ anyhow = { workspace = true }
 rstest = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
+serde_json = { workspace = true }

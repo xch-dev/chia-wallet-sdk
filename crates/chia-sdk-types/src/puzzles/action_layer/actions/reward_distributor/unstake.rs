@@ -75,7 +75,7 @@ pub struct RewardDistributorUnstakeActionArgs<UP> {
 }
 
 /// Solution to the unstake action.
-#[derive(FromClvm, ToClvm, Copy, Debug, Clone, PartialEq, Eq)]
+#[derive(FromClvm, ToClvm, Debug, Clone, PartialEq, Eq)]
 #[clvm(list)]
 pub struct RewardDistributorUnstakeActionSolution<UPS> {
     /// Current value of the entry's slot.

@@ -4,6 +4,7 @@ use chia_protocol::Bytes32;
 use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::TreeHash;
 use hex_literal::hex;
+use num_bigint::BigInt;
 
 use crate::Mod;
 
@@ -147,11 +148,11 @@ impl Mod for RewardDistributorInitiatePayoutWithApprovalActionArgs {
 
 /// Solution to both initiate payout actions. The `entry_*` fields are the current value
 /// of the entry's slot.
-#[derive(FromClvm, ToClvm, Copy, Debug, Clone, PartialEq, Eq)]
+#[derive(FromClvm, ToClvm, Debug, Clone, PartialEq, Eq)]
 #[clvm(list)]
 pub struct RewardDistributorInitiatePayoutActionSolution {
     /// Counter of the entry's slot.
-    pub slot_counter: u64,
+    pub slot_counter: BigInt,
     /// Amount paid: `shares * (cumulative_payout - initial_cumulative_payout) / precision`.
     pub entry_payout_amount: u64,
     /// Puzzle hash that receives the payout.

@@ -417,40 +417,18 @@ impl RewardDistributor {
     /// Adds the slots of an action that can't be parsed to its log, except for those that can't be
     /// represented.
     ///
-    /// This is expected for an entry with a negative counter, whose created slot can be represented if its
-    /// counter is now zero, and for a reward slot whose rewards are negative until a later action.
+    /// This is expected for a reward slot whose rewards are negative until a later action.
     fn add_representable_slots(
-        ctx: &mut SpendContext,
+        ctx: &SpendContext,
         log: &mut RewardDistributorUnparsedActionLog,
         solution: NodePtr,
-        ephemeral_state: NodePtr,
-        old_state: RewardDistributorState,
         constants: &RewardDistributorConstants,
     ) -> Result<(), DriverError> {
         let action_puzzle_hash = TreeHash::from(log.action_puzzle_hash);
-        let payout_action = RewardDistributorInitiatePayoutAction::from_constants(constants);
-        let unstake_action = RewardDistributorUnstakeAction::from_constants(constants);
         let commit_action = RewardDistributorCommitIncentivesAction::from_constants(constants);
         let withdraw_action = RewardDistributorWithdrawIncentivesAction::from_constants(constants);
 
-        if action_puzzle_hash == payout_action.tree_hash() {
-            log.created_entry_slots.extend(
-                RewardDistributorInitiatePayoutAction::representable_slot(
-                    ctx, solution, old_state,
-                )?,
-            );
-        } else if action_puzzle_hash == unstake_action.tree_hash() {
-            let (created_entry_slot, spent_deposit_slots) =
-                RewardDistributorUnstakeAction::representable_slots(
-                    ctx,
-                    solution,
-                    constants.launcher_id,
-                    constants.reward_distributor_type,
-                    ephemeral_state,
-                )?;
-            log.created_entry_slots.extend(created_entry_slot);
-            log.spent_deposit_slots = spent_deposit_slots;
-        } else if action_puzzle_hash == commit_action.tree_hash() {
+        if action_puzzle_hash == commit_action.tree_hash() {
             let (spent_reward_slot, commitment_slot, created_reward_slots) =
                 RewardDistributorCommitIncentivesAction::slots(
                     ctx,
@@ -554,8 +532,6 @@ impl RewardDistributor {
                         ctx,
                         &mut unparsed,
                         raw_action.solution,
-                        ephemeral_state,
-                        old_state,
                         constants,
                     )
                     .unwrap_or_default();
@@ -1082,7 +1058,7 @@ impl RewardDistributor {
         nonce: RewardDistributorSlotNonce,
     ) -> Slot<SlotValue>
     where
-        SlotValue: Copy + ToTreeHash,
+        SlotValue: ToTreeHash,
     {
         self.slot_with_proof(self.child_lineage_proof(), slot_value, nonce)
     }
@@ -1094,7 +1070,7 @@ impl RewardDistributor {
         nonce: RewardDistributorSlotNonce,
     ) -> Slot<V>
     where
-        V: Copy + ToTreeHash,
+        V: ToTreeHash,
     {
         Slot::new(
             proof,
@@ -1168,13 +1144,13 @@ impl RewardDistributor {
         recreated_slots: impl Fn(&RewardDistributorActionLog) -> Vec<(V, V)>,
     ) -> Slot<V>
     where
-        V: Copy + PartialEq + ToTreeHash,
+        V: Clone + PartialEq + ToTreeHash,
     {
         if let Some(earlier_slot) = follow_replacements(
             earlier
                 .iter()
-                .map(|(spent, slot)| (*spent, slot, slot.info.value)),
-            slot.info.value,
+                .map(|(spent, slot)| (spent.clone(), slot, slot.info.value.clone())),
+            slot.info.value.clone(),
         ) {
             slot = earlier_slot.clone();
         }
@@ -1182,8 +1158,8 @@ impl RewardDistributor {
         let pending = self.pending_spend.logs.iter().flat_map(recreated_slots);
 
         if let Some(value) = follow_replacements(
-            pending.map(|(spent, created)| (spent, created, created)),
-            slot.info.value,
+            pending.map(|(spent, created)| (spent, created.clone(), created)),
+            slot.info.value.clone(),
         ) {
             slot = self.created_slot_value_to_slot(value, nonce);
         }

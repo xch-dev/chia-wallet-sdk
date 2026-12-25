@@ -3609,7 +3609,7 @@ mod tests {
                     manager_singleton_inner_puzzle_hash,
                 )?;
             let entry1_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
             registry = registry.finish_spend(ctx, vec![])?.0;
@@ -3640,7 +3640,7 @@ mod tests {
                     None,
                 )?;
             let entry1_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
             registry = registry.finish_spend(ctx, vec![])?.0;
@@ -3877,7 +3877,7 @@ mod tests {
                     )?
             };
             let entry1_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
             registry = registry.finish_spend(ctx, vec![])?.0;
@@ -4362,7 +4362,7 @@ mod tests {
                     manager_singleton_inner_puzzle_hash,
                 )?;
             let entry2_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
 
@@ -4389,7 +4389,7 @@ mod tests {
                 .new_action::<RewardDistributorStakeAction>()
                 .spend_for_cat_mode(ctx, &mut registry, offered_cat2, nft2_bls.puzzle_hash, None)?;
             let entry2_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
 
@@ -4403,7 +4403,7 @@ mod tests {
                     Some(entry2_slot),
                 )?;
             let entry2_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[1],
+                registry.pending_spend.created_entry_slots[1].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
             let cat3_deposit = registry.created_slot_value_to_slot(
@@ -4617,7 +4617,7 @@ mod tests {
                         dl_inner_puzzle_hash.into(),
                     )?;
                 let entry2_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[0],
+                    registry.pending_spend.created_entry_slots[0].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
 
@@ -4643,7 +4643,7 @@ mod tests {
                         dl_inner_puzzle_hash.into(),
                     )?;
                 let entry3_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[1],
+                    registry.pending_spend.created_entry_slots[1].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
 
@@ -4669,7 +4669,7 @@ mod tests {
                         None,
                     )?;
                 let entry2_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[0],
+                    registry.pending_spend.created_entry_slots[0].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
                 let (sec_conds3, notarized_payments3, locked_nfts3) = registry
@@ -4683,7 +4683,7 @@ mod tests {
                         None,
                     )?;
                 let entry3_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[1],
+                    registry.pending_spend.created_entry_slots[1].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
 
@@ -4841,7 +4841,7 @@ mod tests {
                         dl_inner_puzzle_hash.into(),
                     )?;
                 entry3_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[0],
+                    registry.pending_spend.created_entry_slots[0].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
                 nft3_deposit = registry.created_slot_value_to_slot(
@@ -4986,11 +4986,11 @@ mod tests {
                         dl_inner_puzzle_hash.into(),
                     )?;
                 entry2_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[0],
+                    registry.pending_spend.created_entry_slots[0].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
                 entry3_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[1],
+                    registry.pending_spend.created_entry_slots[1].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
                 nft2_deposit = registry.created_slot_value_to_slot(
@@ -5123,7 +5123,7 @@ mod tests {
                     cat3_deposit,
                 )?;
             let new_entry2_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
             assert_eq!(new_entry2_slot.info.value.shares, 2);

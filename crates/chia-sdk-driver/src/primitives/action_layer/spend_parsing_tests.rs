@@ -26,6 +26,7 @@ use clvm_traits::{ToClvm, clvm_list, clvm_tuple};
 use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 
+use num_bigint::BigInt;
 use rstest::rstest;
 
 use crate::{
@@ -1495,14 +1496,14 @@ fn distributor_slots(
     entries: &[RewardDistributorEntrySlotValue],
     deposits: &[RewardDistributorDepositSlotValue],
 ) -> Vec<Bytes32> {
-    fn puzzle_hashes<T: Copy + ToTreeHash>(
+    fn puzzle_hashes<T: Clone + ToTreeHash>(
         distributor: &RewardDistributor,
         values: &[T],
         nonce: RewardDistributorSlotNonce,
     ) -> Vec<Bytes32> {
         values
             .iter()
-            .map(|value| distributor.created_slot_value_to_slot(*value, nonce))
+            .map(|value| distributor.created_slot_value_to_slot(value.clone(), nonce))
             .map(|slot| slot.coin.puzzle_hash)
             .collect()
     }
@@ -1844,14 +1845,14 @@ fn test_payout_with_padded_rounding_error() -> anyhow::Result<()> {
     let ctx = &mut SpendContext::new();
     let puzzle = payout_puzzle(ctx)?;
     let slot = RewardDistributorEntrySlotValue {
-        counter: 3,
+        counter: 3.into(),
         payout_puzzle_hash: Bytes32::new([16; 32]),
         initial_cumulative_payout: 90,
         shares: 3,
     };
     let rounding_error = padded(ctx, 0)?;
     let solution = ctx.alloc(&(
-        slot.counter,
+        slot.counter.clone(),
         (
             30,
             (
@@ -1870,11 +1871,11 @@ fn test_payout_with_padded_rounding_error() -> anyhow::Result<()> {
         Spend::new(puzzle, solution),
         Unreported::NONE,
     )?;
-    assert_eq!(parsed.pending_spend.spent_entry_slots, [slot]);
+    assert_eq!(parsed.pending_spend.spent_entry_slots, [slot.clone()]);
     assert_eq!(
         parsed.pending_spend.created_entry_slots,
         [RewardDistributorEntrySlotValue {
-            counter: 4,
+            counter: 4.into(),
             initial_cumulative_payout: 100,
             ..slot
         }]
@@ -1897,17 +1898,17 @@ fn test_remove_entry_with_padded_rounding_error() -> anyhow::Result<()> {
         action.precision,
     ))?;
     let slot = RewardDistributorEntrySlotValue {
-        counter: 3,
+        counter: 3.into(),
         payout_puzzle_hash: Bytes32::new([16; 32]),
         initial_cumulative_payout: 90,
         shares: 3,
     };
     let rounding_error = padded(ctx, 0)?;
-    let solution = ctx.alloc(&(slot, ((30, rounding_error), Bytes32::new([17; 32]))))?;
+    let solution = ctx.alloc(&(slot.clone(), ((30, rounding_error), Bytes32::new([17; 32]))))?;
 
     let (parsed, child) =
         parse_distributor_action(ctx, MANAGED, Spend::new(puzzle, solution), Unreported::NONE)?;
-    assert_eq!(parsed.pending_spend.spent_entry_slots, [slot]);
+    assert_eq!(parsed.pending_spend.spent_entry_slots, [slot.clone()]);
     assert!(matches!(
         parsed.pending_spend.logs.as_slice(),
         [RewardDistributorActionLog::RemoveEntry(_)]
@@ -1976,8 +1977,8 @@ fn test_stake_collection_nft_with_odd_owner() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The counter of a new entry is parsed whatever its encoding is, and its slot is left out if the
-/// counter can't be represented.
+/// Any negative counter creates a new entry, whatever its size and encoding are. The entry's counter is
+/// one higher.
 #[test]
 fn test_stake_counter_of_new_entry() -> anyhow::Result<()> {
     let ctx = &mut SpendContext::new();
@@ -1997,16 +1998,14 @@ fn test_stake_counter_of_new_entry() -> anyhow::Result<()> {
         cat_maker_solution_rest: (),
     })?;
 
-    let minus_one = ctx.alloc(&-1)?;
     let padded_minus_one = ctx.new_atom(&[0xff; 100])?;
-    let minus_two = ctx.alloc(&-2)?;
-    let large_negative = ctx.new_atom(&[&[0x80][..], &[0; 24]].concat())?;
-
-    for (counter, unreported) in [
-        (minus_one, 0),
-        (padded_minus_one, 0),
-        (minus_two, 1),
-        (large_negative, 1),
+    for (counter, value) in [
+        (ctx.alloc(&-1)?, BigInt::from(-1)),
+        (padded_minus_one, BigInt::from(-1)),
+        (ctx.alloc(&-2)?, BigInt::from(-2)),
+        (ctx.alloc(&i64::MIN)?, i64::MIN.into()),
+        (ctx.alloc(&i128::MIN)?, i128::MIN.into()),
+        (ctx.alloc(&lowest_counter())?, lowest_counter()),
     ] {
         let solution = ctx.alloc(&(lock_solution, (counter, (custody_puzzle_hash, ((), ())))))?;
 
@@ -2014,7 +2013,7 @@ fn test_stake_counter_of_new_entry() -> anyhow::Result<()> {
             ctx,
             CAT_STAKING,
             Spend::new(puzzle, solution),
-            Unreported::new(0, unreported),
+            Unreported::NONE,
         )?;
         assert_eq!(child.info.state.active_shares, 17);
         assert_eq!(parsed.pending_spend.created_deposit_slots.len(), 1);
@@ -2022,68 +2021,67 @@ fn test_stake_counter_of_new_entry() -> anyhow::Result<()> {
             panic!("expected a stake");
         };
         assert_eq!(log.spent_entry_slot, None);
-        assert_eq!(log.created_entry_slot.is_none(), unreported > 0);
+        assert_eq!(
+            log.created_entry_slot,
+            Some(RewardDistributorEntrySlotValue {
+                counter: value + 1,
+                payout_puzzle_hash: custody_puzzle_hash,
+                initial_cumulative_payout: 100,
+                shares: 7,
+            })
+        );
     }
 
     Ok(())
 }
 
-/// Spends an active distributor with an action that can't be represented. It has to be parsed anyway,
-/// and the slots that can be represented have to be reported.
-fn parse_unrepresentable_distributor_action(
-    ctx: &mut SpendContext,
-    distributor_type: RewardDistributorType,
-    action: Spend,
-    payout_amount: u64,
-) -> anyhow::Result<RewardDistributor> {
-    let mut distributor = active_distributor(distributor_type);
-    let constants = distributor.info.constants;
-    let coin = distributor.coin;
-    assert!(distributor.insert_action_spend(ctx, action).is_err());
-
-    distributor.pending_spend.actions.push(action);
-    distributor.pending_spend.latest_state.1.total_reserves -= payout_amount;
-    let _ = distributor.finish_spend(ctx, vec![])?;
-    let spend = take_spend(ctx, coin);
-
-    let (parsed, child) = parse_distributor_spend(ctx, &spend, &constants, Unreported::new(1, 0))?;
-    assert_eq!(child.info.state.total_reserves, 10_000 - payout_amount);
-    assert_eq!(parsed.pending_spend.spent_entry_slots, []);
-    let [RewardDistributorActionLog::Unparsed(log)] = parsed.pending_spend.logs.as_slice() else {
-        panic!("expected an action that can't be represented");
-    };
-    assert_eq!(log.action_puzzle_hash, ctx.tree_hash(action.puzzle).into());
-    assert_eq!(
-        log.changes.map(|changes| changes.new_state),
-        Some(child.info.state)
-    );
-
-    Ok(parsed)
+/// A counter that's too low for any fixed-size integer.
+fn lowest_counter() -> BigInt {
+    BigInt::from(-1) << 200
 }
 
-/// The slot of an entry is reported once its counter reaches zero.
-#[test]
-fn test_entry_whose_counter_reaches_zero() -> anyhow::Result<()> {
+/// An entry's slots are reported and followed whatever its counter is.
+#[rstest]
+#[case(lowest_counter())]
+#[case(i128::MIN.into())]
+#[case((-2).into())]
+#[case((-1).into())]
+#[case(0.into())]
+#[case(u64::MAX.into())]
+fn test_entry_counter(#[case] counter: BigInt) -> anyhow::Result<()> {
     let ctx = &mut SpendContext::new();
     let constants = active_distributor(CAT_STAKING).info.constants;
     let hash = |byte| Bytes32::new([byte; 32]);
-    let entry = |initial_cumulative_payout, shares| RewardDistributorEntrySlotValue {
-        counter: 0,
+    let spent = RewardDistributorEntrySlotValue {
+        counter: counter.clone(),
         payout_puzzle_hash: hash(16),
-        initial_cumulative_payout,
-        shares,
+        initial_cumulative_payout: 90,
+        shares: 7,
+    };
+    let assert_replaced = |parsed: &RewardDistributor, created: RewardDistributorEntrySlotValue| {
+        assert_eq!(parsed.pending_spend.spent_entry_slots, [spent.clone()]);
+        assert_eq!(parsed.pending_spend.created_entry_slots, [created.clone()]);
+        let slot = active_distributor(CAT_STAKING)
+            .created_slot_value_to_slot(spent.clone(), RewardDistributorSlotNonce::ENTRY);
+        assert_eq!(parsed.actual_entry_slot_value(slot).info.value, created);
     };
 
     let puzzle = payout_puzzle(ctx)?;
-    let solution = ctx.alloc(&(-1, (70, (hash(16), (0, (7, 90))))))?;
-    let parsed = parse_unrepresentable_distributor_action(
-        ctx,
-        CAT_STAKING,
-        Spend::new(puzzle, solution),
-        70,
-    )?;
-    assert_eq!(parsed.pending_spend.created_entry_slots, [entry(100, 7)]);
-    assert_eq!(parsed.pending_spend.spent_deposit_slots, []);
+    let solution = ctx.alloc(&(counter.clone(), (70, (hash(16), (0, (7, 90))))))?;
+    let payout = Spend::new(puzzle, solution);
+    let (parsed, _) = parse_distributor_action(ctx, CAT_STAKING, payout, Unreported::NONE)?;
+    assert!(matches!(
+        parsed.pending_spend.logs[..],
+        [RewardDistributorActionLog::InitiatePayout(_)]
+    ));
+    assert_replaced(
+        &parsed,
+        RewardDistributorEntrySlotValue {
+            counter: &counter + 1,
+            initial_cumulative_payout: 100,
+            ..spent.clone()
+        },
+    );
 
     let args = RewardDistributorUnstakeAction::new_args(
         ctx,
@@ -2093,17 +2091,21 @@ fn test_entry_whose_counter_reaches_zero() -> anyhow::Result<()> {
         CAT_STAKING,
     )?;
     let puzzle = ctx.curry(args)?;
-    let solution = ctx.alloc(&(
-        (-1, (hash(16), (90, 7))),
-        ((50, 0), (hash(20), (5, (5, ())))),
-    ))?;
-    let parsed = parse_unrepresentable_distributor_action(
-        ctx,
-        CAT_STAKING,
-        Spend::new(puzzle, solution),
-        50,
-    )?;
-    assert_eq!(parsed.pending_spend.created_entry_slots, [entry(90, 2)]);
+    let solution = ctx.alloc(&(spent.clone(), ((50, 0), (hash(20), (5, (5, ()))))))?;
+    let unstake = Spend::new(puzzle, solution);
+    let (parsed, _) = parse_distributor_action(ctx, CAT_STAKING, unstake, Unreported::NONE)?;
+    assert!(matches!(
+        parsed.pending_spend.logs[..],
+        [RewardDistributorActionLog::Unstake(_)]
+    ));
+    assert_replaced(
+        &parsed,
+        RewardDistributorEntrySlotValue {
+            counter: counter + 1,
+            shares: 2,
+            ..spent.clone()
+        },
+    );
     assert_eq!(
         parsed.pending_spend.spent_deposit_slots,
         [RewardDistributorDepositSlotValue::new(
@@ -2292,8 +2294,8 @@ fn test_refresh_listed_before_incentives() -> anyhow::Result<()> {
     assert_eq!(child.info.state.total_reserves, 10);
     assert_eq!(unparsed_changes(&parsed), [false; 2]);
 
-    let entry = |counter, initial_cumulative_payout, shares| RewardDistributorEntrySlotValue {
-        counter,
+    let entry = |counter: i32, initial_cumulative_payout, shares| RewardDistributorEntrySlotValue {
+        counter: BigInt::from(counter),
         payout_puzzle_hash: custody_puzzle_hash,
         initial_cumulative_payout,
         shares,
@@ -2323,8 +2325,8 @@ fn test_unstake_listed_before_its_stake() -> anyhow::Result<()> {
     let distributor = reward_distributor_with_state(CAT_STAKING, state);
     let constants = distributor.info.constants;
     let custody_puzzle_hash = Bytes32::new([16; 32]);
-    let entry = |counter, shares| RewardDistributorEntrySlotValue {
-        counter,
+    let entry = |counter: i32, shares| RewardDistributorEntrySlotValue {
+        counter: BigInt::from(counter),
         payout_puzzle_hash: custody_puzzle_hash,
         initial_cumulative_payout: 100,
         shares,
@@ -2420,7 +2422,7 @@ fn test_curated_nfts_with_odd_solutions() -> anyhow::Result<()> {
 
     let (parsed, _) =
         parse_distributor_action(ctx, CURATED, Spend::new(puzzle, solution), Unreported::NONE)?;
-    let [entry] = parsed.pending_spend.created_entry_slots[..] else {
+    let [entry] = parsed.pending_spend.created_entry_slots.as_slice() else {
         panic!("expected an entry");
     };
     assert_eq!(entry.shares, 2);
@@ -2468,33 +2470,37 @@ fn test_curated_nfts_with_odd_solutions() -> anyhow::Result<()> {
         ),
     ))?;
 
-    let (parsed, child) = parse_distributor_action(
-        ctx,
-        CURATED,
-        Spend::new(puzzle, solution),
-        Unreported::new(1, 0),
-    )?;
+    let (parsed, child) =
+        parse_distributor_action(ctx, CURATED, Spend::new(puzzle, solution), Unreported::NONE)?;
     let slot = RewardDistributorEntrySlotValue {
-        counter: 3,
+        counter: 3.into(),
         payout_puzzle_hash: custody_puzzle_hash,
         initial_cumulative_payout: 90,
         shares: 3,
     };
-    assert_eq!(parsed.pending_spend.spent_entry_slots, [slot]);
+    let negative_slot = RewardDistributorEntrySlotValue {
+        counter: (-1).into(),
+        payout_puzzle_hash: hash(19),
+        ..slot.clone()
+    };
+    assert_eq!(
+        parsed.pending_spend.spent_entry_slots,
+        [negative_slot, slot.clone()]
+    );
     assert_eq!(
         parsed.pending_spend.created_entry_slots,
         [
             RewardDistributorEntrySlotValue {
-                counter: 0,
+                counter: 0.into(),
                 payout_puzzle_hash: hash(19),
                 initial_cumulative_payout: 100,
                 shares: 2,
             },
             RewardDistributorEntrySlotValue {
-                counter: 4,
+                counter: 4.into(),
                 initial_cumulative_payout: 100,
                 shares: 2,
-                ..slot
+                ..slot.clone()
             }
         ]
     );
@@ -2502,7 +2508,7 @@ fn test_curated_nfts_with_odd_solutions() -> anyhow::Result<()> {
     // The slot is matched with its own replacement
     let latest = parsed.actual_entry_slot_value(
         active_distributor(MANAGED)
-            .created_slot_value_to_slot(slot, RewardDistributorSlotNonce::ENTRY),
+            .created_slot_value_to_slot(slot.clone(), RewardDistributorSlotNonce::ENTRY),
     );
     assert_eq!(
         latest.info.value,
@@ -2533,14 +2539,15 @@ fn test_curated_nfts_with_odd_solutions() -> anyhow::Result<()> {
     let (parsed, _) =
         parse_distributor_action(ctx, CURATED, Spend::new(puzzle, solution), Unreported::NONE)?;
     let old_slots = active_distributor(MANAGED);
-    let old_slot = old_slots.created_slot_value_to_slot(slot, RewardDistributorSlotNonce::ENTRY);
+    let old_slot =
+        old_slots.created_slot_value_to_slot(slot.clone(), RewardDistributorSlotNonce::ENTRY);
     assert_eq!(
         parsed.actual_entry_slot_value(old_slot).info.value,
         RewardDistributorEntrySlotValue {
-            counter: 5,
+            counter: 5.into(),
             initial_cumulative_payout: 100,
             shares: 1,
-            ..slot
+            ..slot.clone()
         }
     );
     let deposit = |shares| {
@@ -2574,7 +2581,7 @@ fn test_unstake_nft_with_odd_owner() -> anyhow::Result<()> {
     let constants = active_distributor(CURATED).info.constants;
     let hash = |byte| Bytes32::new([byte; 32]);
     let slot = RewardDistributorEntrySlotValue {
-        counter: 3,
+        counter: 3.into(),
         payout_puzzle_hash: hash(16),
         initial_cumulative_payout: 90,
         shares: 3,
@@ -2592,12 +2599,12 @@ fn test_unstake_nft_with_odd_owner() -> anyhow::Result<()> {
         hash(20),
         (hash(21), (hash(22), (hash(23), ("owner", (hash(24), 2))))),
     );
-    let solution = ctx.alloc(&(slot, ((20, 0), [nft])))?;
+    let solution = ctx.alloc(&(slot.clone(), ((20, 0), [nft])))?;
 
     let (parsed, child) =
         parse_distributor_action(ctx, CURATED, Spend::new(puzzle, solution), Unreported::NONE)?;
-    assert_eq!(parsed.pending_spend.spent_entry_slots, [slot]);
-    let [entry] = parsed.pending_spend.created_entry_slots[..] else {
+    assert_eq!(parsed.pending_spend.spent_entry_slots, [slot.clone()]);
+    let [entry] = parsed.pending_spend.created_entry_slots.as_slice() else {
         panic!("expected an entry");
     };
     assert_eq!(entry.shares, 1);
@@ -2672,8 +2679,8 @@ fn test_actual_slots_with_the_same_owner() -> anyhow::Result<()> {
     let mut distributor = active_distributor(CAT_STAKING);
     let constants = distributor.info.constants;
     let custody = Bytes32::new([16; 32]);
-    let entry = |counter, initial_cumulative_payout, shares| RewardDistributorEntrySlotValue {
-        counter,
+    let entry = |counter: i32, initial_cumulative_payout, shares| RewardDistributorEntrySlotValue {
+        counter: BigInt::from(counter),
         payout_puzzle_hash: custody,
         initial_cumulative_payout,
         shares,
@@ -2706,7 +2713,7 @@ fn test_actual_slots_with_the_same_owner() -> anyhow::Result<()> {
     };
     let solution = ctx.alloc(&(lock_solution, (-1, (custody, (0, 0)))))?;
     distributor.insert_action_spend(ctx, Spend::new(puzzle, solution))?;
-    let second = distributor.pending_spend.created_entry_slots[0];
+    let second = distributor.pending_spend.created_entry_slots[0].clone();
     assert_eq!(second, entry(0, 100, 7));
 
     assert_eq!(distributor.actual_entry_slot_value(slot.clone()), slot);
@@ -2735,6 +2742,7 @@ fn test_actual_slots_with_the_same_owner() -> anyhow::Result<()> {
 #[rstest]
 fn test_actual_slots_after_several_spends(
     #[values(false, true)] reversed: bool,
+    #[values(lowest_counter(), (-2).into(), 3.into())] counter: BigInt,
 ) -> anyhow::Result<()> {
     let ctx = &mut SpendContext::new();
     let mut sim = Simulator::new();
@@ -2743,7 +2751,7 @@ fn test_actual_slots_after_several_spends(
     let parent = active_distributor(CAT_STAKING);
     let slot = parent.created_slot_value_to_slot(
         RewardDistributorEntrySlotValue {
-            counter: 3,
+            counter: counter.clone(),
             payout_puzzle_hash: Bytes32::new([16; 32]),
             initial_cumulative_payout: 90,
             shares: 3,
@@ -2769,7 +2777,7 @@ fn test_actual_slots_after_several_spends(
     for time in [20, 25, 30] {
         let _ = pay_out(ctx, &mut distributor, time, latest_slot)?;
         latest_slot = distributor.created_slot_value_to_slot(
-            distributor.pending_spend.created_entry_slots[0],
+            distributor.pending_spend.created_entry_slots[0].clone(),
             RewardDistributorSlotNonce::ENTRY,
         );
         (distributor, _) = distributor.finish_spend(ctx, vec![])?;
@@ -2788,7 +2796,10 @@ fn test_actual_slots_after_several_spends(
     );
 
     let _ = pay_out(ctx, &mut distributor, 40, slot)?;
-    assert_eq!(distributor.pending_spend.created_entry_slots[1].counter, 7);
+    assert_eq!(
+        distributor.pending_spend.created_entry_slots[1].counter,
+        counter + 4
+    );
     let _ = distributor.finish_spend(ctx, vec![])?;
     sim.spend_coins(ctx.take(), &[])?;
 

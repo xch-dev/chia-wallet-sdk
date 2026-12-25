@@ -5,10 +5,12 @@ import {
   Coin,
   CoinSpend,
   CommitmentSlot,
+  EntrySlot,
   fromHex,
   LineageProof,
   RewardDistributorCommitmentSlotValue,
   RewardDistributorConstants,
+  RewardDistributorEntrySlotValue,
   RewardDistributorRewardSlotValue,
   RewardDistributorType,
   RewardSlot,
@@ -64,7 +66,7 @@ test("the extra zeros of reward distributor amounts are part of the slot", (t) =
   );
 });
 
-// A distributor spend that unstakes 5 of the 7 shares of an entry
+// A distributor spend that unstakes 5 of the 7 shares of an entry whose counter is -1
 const DISTRIBUTOR =
   "ff02ffff01ff02ffff01ff02ffff03ffff18ff2fff3480ffff01ff04ffff04ff20ffff04ff2f" +
   "ff808080ffff04ffff02ff3effff04ff02ffff04ff05ffff04ffff02ff2affff04ff02ffff04" +
@@ -182,13 +184,52 @@ const SOLUTION =
   "1414ff05ff058080a00c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c" +
   "0c0c0c80";
 
-test("an entry whose counter reaches zero is reported", (t) => {
-  const clvm = new Clvm();
+// The same distributor pays out an entry, which makes its reserves negative until the next action
+const UNPARSED_SOLUTION =
+  "ffffa05a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5affa05b" +
+  "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5bff0180ff01ffff" +
+  "ffff02ffff01ff02ffff01ff02ffff03ffff22ffff22ffff22ffff09ffff12ffff11ff8204ef" +
+  "ff8207ff80ff8205ff80ffff10ffff12ff81bfff1780ff8202ff8080ffff15ff8202ffffff01" +
+  "81ff8080ffff15ff17fe82076b80ffff20ffff15ff0bff81bf808080ffff01ff04ffff04ff4f" +
+  "ffff04ffff11ff81affe82eb7fffff04ff82016fffff04ffff04ff8204efffff10ff8206effe" +
+  "833b5fff80ff8203ef80808080ffff04ffff04ffff0142ffff04ffff0112ffff04ff80ffff04" +
+  "ffff02ff04ffff04ff0affff04ff05ffff04ffff0bffff0101ffff02ff0effff04ffff04ff5f" +
+  "ff82017f80ffff04ff8207ffff8205ff80808080ff8080808080ff8080808080ffff04ffff04" +
+  "ffff0133ffff04ffff02ff04ffff04ff0affff04ff05ffff04ffff0bffff0101ffff02ff0eff" +
+  "ff04ffff04ffff10ff5fffff010180ff82017f80ffff04ff8204efff8205ff80808080ff8080" +
+  "808080ffff04ff80ffff04ffff04ff82017fff8080ff8080808080ffff04ffff04ffff013eff" +
+  "ff04ffff0effff0170ffff0bffff0102ffff0bffff0101ff82017f80ffff0bffff0101ff81bf" +
+  "808080ff808080ffff04ffff04ffff0181d6ffff04ffff0133ffff04ff82017fffff04ff81bf" +
+  "fe831db7ff808080ff808080808080ffff01ff088080ff0180ffff04ffff04ffff01ff0bffff" +
+  "0102ffff0bffff0182010280ffff0bffff0102ffff0bffff0102ffff0bffff0182010180ff05" +
+  "80ffff0bffff0102ffff02ff02ffff04ff02ff078080ffff0bffff010180808080ffff04ffff" +
+  "01ff02ffff03ff03ffff01ff0bffff0102ffff0bffff0182010480fe827dffffff01fe822dbd" +
+  "80ff0180ffff01ff0bffff0102ffff0bffff0101ff0480ffff0bffff0102ffff0bffff0101ff" +
+  "0680ffff0bffff0102ffff0bffff0101ff0580ffff0bffff0101ff07808080808080ff018080" +
+  "ffff04ffff01a065dabf50367099a41de153feca4f46eb3f3ff18e185dcdae13a63825e04c1e" +
+  "9affff04ffff0101ffff04ffff0101ff0180808080ffff02ffff01ff02ffff03ffff22ffff22" +
+  "ffff15ff8203f7ff8202f780ffff15ff2fff808080ffff09ff3fffff13ffff12ff2fff0580ff" +
+  "ff01822710808080ffff01ff04ffff04ff27ffff04ffff11ffff10ff57ff2f80ff3f80ffff04" +
+  "ff81b7ffff04ffff04ff820277ffff10ff820377ffff12ffff11ff2fff3f80ff0b808080ff82" +
+  "01f780808080ffff04ffff04ffff013effff04ffff0effff0169ffff0bffff0102ffff0bffff" +
+  "0101ff2f80ffff0bffff0101fe833abfff8080ff808080ffff04ffff04ffff0181d6ffff04ff" +
+  "ff0133ffff04ff02ffff04ff3fffff04ffff04ff02ff8080ff808080808080ff80808080fe83" +
+  "07b6bfff0180ffff04ffff01a00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b" +
+  "0b0b0b0b0b0b0bffff04ffff0180fe82edbf808080ffffff05ff80ffa0a61e45d2efa13e86a8" +
+  "7c95bd7cddb44c753736628510c7c5c6036b5ddf0afcf2ffa0b36323374bc01f066c619c1d2b" +
+  "22e7f653c17b312f19a022f4fbb0cab6fff383ffa044db74c3ad1248ab33a45fb105509418f5" +
+  "270482da43fedf701819235449d3f680ffff02ff02ffa04a7d865c7cf9e94d70092d52ffc2a6" +
+  "6e4763207ce0bf1c1dd7ea008de251980affa00374b9f9fab7e5522705f8cbd6ce041749902d" +
+  "7ccc60152824731cbc1522372efe8203ef80ffffff81ffff824e20ffa0101010101010101010" +
+  "1010101010101010101010101010101010101010101010ff80ff8207d05affff824e208080a0" +
+  "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c80";
+
+function parseDistributor(clvm: Clvm, solution: string) {
   const puzzle = clvm.deserializeWithBackrefs(fromHex(DISTRIBUTOR));
   const spend = new CoinSpend(
     new Coin(Buffer.alloc(32, 5), puzzle.treeHash(), 1n),
     puzzle.serialize(),
-    clvm.deserializeWithBackrefs(fromHex(SOLUTION)).serialize(),
+    clvm.deserializeWithBackrefs(fromHex(solution)).serialize(),
   );
   const constants = RewardDistributorConstants.withoutLauncherId(
     RewardDistributorType.cat(Buffer.alloc(32, 15)),
@@ -203,20 +244,70 @@ test("an entry whose counter reaches zero is reported", (t) => {
     Buffer.alloc(32, 13),
   ).withLauncherId(Buffer.alloc(32, 10));
 
-  const distributor = clvm.rewardDistributorFromSpend(spend, null, constants)!;
-  const [log] = distributor.pendingLogs();
-  t.is(log.kind, "Unparsed");
-  t.is(log.unstake, null);
-  t.true(log.unparsed!.error.length > 0);
+  return clvm.rewardDistributorFromSpend(spend, null, constants)!;
+}
 
-  const [entry] = log.unparsed!.createdEntrySlots;
-  t.is(entry.counter, 0n);
-  t.is(entry.shares, 2n);
-  t.is(toHex(entry.payoutPuzzleHash), "10".repeat(32));
-  t.is(log.unparsed!.spentEntrySlots.length, 0);
-  t.is(log.unparsed!.changes!.oldState.activeShares, 10n);
-  t.is(log.unparsed!.changes!.newState.activeShares, 5n);
-  t.is(log.unparsed!.spentDepositSlots.length, 1);
-  t.is(log.unparsed!.spentDepositSlots[0].shares, 5n);
-  t.is(distributor.pendingCreatedEntrySlots().length, 1);
+test("an entry with a negative counter is reported", (t) => {
+  const distributor = parseDistributor(new Clvm(), SOLUTION);
+  const [log] = distributor.pendingLogs();
+  t.is(log.kind, "Unstake");
+  t.is(log.unparsed, null);
+
+  const { spentEntrySlot, createdEntrySlot, spentDepositSlots } = log.unstake!;
+  t.is(spentEntrySlot.counter, -1n);
+  t.is(spentEntrySlot.shares, 7n);
+  t.is(createdEntrySlot.counter, 0n);
+  t.is(createdEntrySlot.shares, 2n);
+  t.is(toHex(createdEntrySlot.payoutPuzzleHash), "10".repeat(32));
+  t.is(spentDepositSlots.length, 1);
+  t.is(spentDepositSlots[0].shares, 5n);
+  t.is(distributor.pendingCreatedEntrySlots()[0].value.counter, 0n);
+});
+
+test("actions are reported if the state between them can't be represented", (t) => {
+  const distributor = parseDistributor(new Clvm(), UNPARSED_SOLUTION);
+  const logs = distributor.pendingLogs();
+  t.deepEqual(
+    logs.map((log) => log.kind),
+    ["Unparsed", "Unparsed"],
+  );
+
+  const [payout, incentives] = logs.map((log) => log.unparsed!);
+  t.true(payout.error.length > 0);
+  t.is(payout.changes, null);
+  t.is(payout.spentEntrySlots[0].counter, -1n);
+  t.is(payout.createdEntrySlots[0].counter, 0n);
+  t.is(payout.createdEntrySlots[0].shares, 2000n);
+  t.is(incentives.createdEntrySlots.length, 0);
+});
+
+test("the counter of an entry slot can have any size", (t) => {
+  const clvm = new Clvm();
+  const payout = Buffer.alloc(32, 2);
+
+  for (const counter of [
+    0n,
+    -1n,
+    -129n,
+    2n ** 64n - 1n,
+    2n ** 64n,
+    -(2n ** 200n),
+  ]) {
+    const value = new RewardDistributorEntrySlotValue(counter, payout, 5n, 7n);
+    t.is(value.counter, counter);
+
+    const slot = EntrySlot.new(proof(), LAUNCHER_ID, value);
+    t.is(slot.value.counter, counter);
+    t.is(
+      toHex(slot.valueHash()),
+      toHex(
+        clvm
+          .pair(
+            clvm.int(counter),
+            clvm.pair(clvm.atom(payout), clvm.pair(clvm.int(5n), clvm.int(7n))),
+          )
+          .treeHash(),
+      ),
+    );
+  }
 });

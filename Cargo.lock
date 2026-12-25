@@ -934,6 +934,7 @@ dependencies = [
  "clvmr",
  "hex",
  "hex-literal 1.1.0",
+ "num-bigint",
  "rand",
  "rand_chacha",
  "rstest",
@@ -941,6 +942,7 @@ dependencies = [
  "rue-lir",
  "rue-options",
  "serde",
+ "serde_json",
  "sha3 0.12.0",
  "thiserror 2.0.21",
 ]

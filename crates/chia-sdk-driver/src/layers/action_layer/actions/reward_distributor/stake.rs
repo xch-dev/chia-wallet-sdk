@@ -20,7 +20,7 @@ use chia_sdk_types::{
 use clvm_traits::{ToClvm, clvm_tuple};
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
-use num_bigint::BigInt;
+use num_bigint::{BigInt, Sign};
 
 use super::{checked_add, entry_payout_precision};
 
@@ -29,7 +29,7 @@ use crate::{
     RewardDistributorConstants, RewardDistributorCreatedAnnouncementPrefix,
     RewardDistributorNftStakeEntry, RewardDistributorReceivedMessagePrefix,
     RewardDistributorStakeActionLog, RewardDistributorState, RewardDistributorStateTransition,
-    RewardDistributorType, SingletonAction, Slot, Spend, SpendContext, decode_integer,
+    RewardDistributorType, SingletonAction, Slot, Spend, SpendContext,
 };
 
 /// A [`StakeNftFromDidInfo`], whose owner can be any atom: the metadata hash, metadata updater hash
@@ -361,7 +361,7 @@ impl RewardDistributorStakeAction {
     /// # Errors
     ///
     /// Returns an error if the lock puzzle can't be constructed or fails, or with
-    /// [`DriverError::ArithmeticOverflow`] if the entry's shares or slot counter overflow.
+    /// [`DriverError::ArithmeticOverflow`] if the entry's shares overflow.
     pub fn created_slot_value<LPS>(
         ctx: &mut SpendContext,
         state: &RewardDistributorState,
@@ -384,12 +384,7 @@ impl RewardDistributorStakeAction {
         let (new_shares, _conds): (u64, NodePtr) = ctx.extract(lock_puzzle_output)?;
 
         Ok(RewardDistributorEntrySlotValue {
-            counter: u64::try_from(
-                solution
-                    .existing_slot_counter
-                    .checked_add(1)
-                    .ok_or(DriverError::ArithmeticOverflow)?,
-            )?,
+            counter: &solution.existing_slot_counter + 1,
             payout_puzzle_hash: solution.entry_custody_puzzle_hash,
             initial_cumulative_payout: state.round_reward_info.cumulative_payout,
             shares: checked_add(solution.existing_slot_shares, new_shares)?,
@@ -404,7 +399,7 @@ impl RewardDistributorStakeAction {
     /// # Errors
     ///
     /// Returns an error if the solution can't be parsed or the lock puzzle fails, or with
-    /// [`DriverError::ArithmeticOverflow`] if the entry's shares or slot counter overflow.
+    /// [`DriverError::ArithmeticOverflow`] if the entry's shares overflow.
     pub fn get_log(
         ctx: &mut SpendContext,
         solution: NodePtr,
@@ -412,7 +407,7 @@ impl RewardDistributorStakeAction {
         distributor_type: RewardDistributorType,
     ) -> Result<RewardDistributorStakeActionLog, DriverError> {
         let (lock_puzzle_solution, (existing_slot_counter, (entry_custody_puzzle_hash, rest))) =
-            ctx.extract::<(NodePtr, (NodePtr, (NodePtr, (u128, u64))))>(solution)?;
+            ctx.extract::<(NodePtr, (BigInt, (NodePtr, (u128, u64))))>(solution)?;
         let (existing_slot_cumulative_payout, existing_slot_shares) = rest;
 
         let (cat_amount, nft_entries) =
@@ -433,39 +428,26 @@ impl RewardDistributorStakeAction {
 
         let stake_solution = RewardDistributorStakeActionSolution {
             lock_puzzle_solution,
-            // Any lower counter has the same effect as -2: the new entry's counter is negative
-            existing_slot_counter: decode_integer::<BigInt>(ctx, existing_slot_counter)?
-                .max((-2).into())
-                .try_into()
-                .map_err(|_| DriverError::ArithmeticOverflow)?,
+            existing_slot_counter,
             entry_custody_puzzle_hash: custody,
             existing_slot_cumulative_payout,
             existing_slot_shares,
         };
 
         // Any negative counter is for a new entry, not only -1
-        let spent_entry_slot = if stake_solution.existing_slot_counter < 0 {
+        let spent_entry_slot = if stake_solution.existing_slot_counter.sign() == Sign::Minus {
             None
         } else {
             Some(RewardDistributorEntrySlotValue {
-                counter: u64::try_from(stake_solution.existing_slot_counter)?,
+                counter: stake_solution.existing_slot_counter.clone(),
                 payout_puzzle_hash: custody,
                 initial_cumulative_payout: stake_solution.existing_slot_cumulative_payout,
                 shares: stake_solution.existing_slot_shares,
             })
         };
 
-        // The counter of the new slot is one higher, so it can also be negative
-        let created_entry_slot = if stake_solution.existing_slot_counter < -1 {
-            None
-        } else {
-            Some(Self::created_slot_value(
-                ctx,
-                &changes.old_state,
-                distributor_type,
-                &stake_solution,
-            )?)
-        };
+        let created_entry_slot =
+            Self::created_slot_value(ctx, &changes.old_state, distributor_type, &stake_solution)?;
 
         let created_deposit_slots = if let Some(cat_amount) = cat_amount {
             vec![RewardDistributorDepositSlotValue::cat(custody, cat_amount)]
@@ -482,12 +464,33 @@ impl RewardDistributorStakeAction {
 
         Ok(RewardDistributorStakeActionLog {
             spent_entry_slot,
-            created_entry_slot,
+            created_entry_slot: Some(created_entry_slot),
             created_deposit_slots,
             cat_amount,
             nft_entries,
             changes,
         })
+    }
+
+    /// Returns the latest version of the entry slot to add shares to.
+    ///
+    /// The puzzle ignores the slot if its counter is negative, and creates a new entry instead. So this is
+    /// an error, rather than an invalid spend.
+    fn latest_existing_slot(
+        distributor: &RewardDistributor,
+        existing_slot: Option<Slot<RewardDistributorEntrySlotValue>>,
+    ) -> Result<Option<Slot<RewardDistributorEntrySlotValue>>, DriverError> {
+        let existing_slot = existing_slot.map(|slot| distributor.actual_entry_slot_value(slot));
+
+        if let Some(slot) = &existing_slot
+            && slot.info.value.counter.sign() == Sign::Minus
+        {
+            return Err(DriverError::Custom(
+                "Shares can't be added to an entry that has a negative counter".to_string(),
+            ));
+        }
+
+        Ok(existing_slot)
     }
 
     /// Stakes `offered_nfts` in a [`RewardDistributorType::NftCollection`] distributor, in the
@@ -509,7 +512,8 @@ impl RewardDistributorStakeAction {
     /// Returns an error if `nft_launcher_proofs` isn't the same length as `offered_nfts`, if any
     /// of the spends can't be created, or with [`DriverError::ArithmeticOverflow`] if
     /// `existing_slot`'s initial cumulative payout is after the distributor's, its unclaimed
-    /// rewards don't fit in a [`u128`], or its shares or slot counter overflow.
+    /// rewards don't fit in a [`u128`], or its shares overflow. It's
+    /// also an error if `existing_slot` has a negative counter, since the puzzle can't add shares to it.
     #[allow(clippy::cast_possible_wrap)]
     pub fn spend_for_collection_nft_mode(
         self,
@@ -591,7 +595,7 @@ impl RewardDistributorStakeAction {
             ));
         }
 
-        let existing_slot = existing_slot.map(|s| distributor.actual_entry_slot_value(s));
+        let existing_slot = Self::latest_existing_slot(distributor, existing_slot)?;
 
         // spend self
         let lock_puzzle_solution = RewardDistributorNftsFromDidLockingPuzzleSolution {
@@ -602,7 +606,7 @@ impl RewardDistributorStakeAction {
             lock_puzzle_solution,
             existing_slot_counter: existing_slot
                 .as_ref()
-                .map_or(-1i128, |s| i128::from(s.info.value.counter)),
+                .map_or_else(|| (-1).into(), |s| s.info.value.counter.clone()),
             entry_custody_puzzle_hash,
             existing_slot_cumulative_payout: existing_slot
                 .as_ref()
@@ -670,7 +674,8 @@ impl RewardDistributorStakeAction {
     /// `offered_nfts`, if any of the spends can't be created, or with
     /// [`DriverError::ArithmeticOverflow`] if the total of `nft_shares` overflows,
     /// `existing_slot`'s initial cumulative payout is after the distributor's, its unclaimed
-    /// rewards don't fit in a [`u128`], or its shares or slot counter overflow.
+    /// rewards don't fit in a [`u128`], or its shares overflow. It's
+    /// also an error if `existing_slot` has a negative counter, since the puzzle can't add shares to it.
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::cast_possible_wrap)]
     pub fn spend_for_curated_nft_mode(
@@ -765,7 +770,7 @@ impl RewardDistributorStakeAction {
             ));
         }
 
-        let existing_slot = existing_slot.map(|s| distributor.actual_entry_slot_value(s));
+        let existing_slot = Self::latest_existing_slot(distributor, existing_slot)?;
 
         // spend self
         let lock_puzzle_solution = RewardDistributorNftsFromDlLockingPuzzleSolution {
@@ -780,7 +785,7 @@ impl RewardDistributorStakeAction {
             lock_puzzle_solution,
             existing_slot_counter: existing_slot
                 .as_ref()
-                .map_or(-1i128, |s| i128::from(s.info.value.counter)),
+                .map_or_else(|| (-1).into(), |s| s.info.value.counter.clone()),
             entry_custody_puzzle_hash,
             existing_slot_cumulative_payout: existing_slot
                 .as_ref()
@@ -843,8 +848,8 @@ impl RewardDistributorStakeAction {
     ///
     /// Returns an error if any of the spends can't be created, or with
     /// [`DriverError::ArithmeticOverflow`] if `existing_slot`'s initial cumulative payout is after
-    /// the distributor's, its unclaimed rewards don't fit in a [`u128`], or its shares or slot
-    /// counter overflow.
+    /// the distributor's, its unclaimed rewards don't fit in a [`u128`], or its shares overflow. It's
+    /// also an error if `existing_slot` has a negative counter, since the puzzle can't add shares to it.
     #[allow(clippy::cast_possible_wrap)]
     pub fn spend_for_cat_mode(
         self,
@@ -887,7 +892,7 @@ impl RewardDistributorStakeAction {
                 )),
             ));
 
-        let existing_slot = existing_slot.map(|s| distributor.actual_entry_slot_value(s));
+        let existing_slot = Self::latest_existing_slot(distributor, existing_slot)?;
 
         // spend self
         let lock_puzzle_solution = RewardDistributorCatLockingPuzzleSolution {
@@ -899,7 +904,7 @@ impl RewardDistributorStakeAction {
             lock_puzzle_solution,
             existing_slot_counter: existing_slot
                 .as_ref()
-                .map_or(-1i128, |s| i128::from(s.info.value.counter)),
+                .map_or_else(|| (-1).into(), |s| s.info.value.counter.clone()),
             entry_custody_puzzle_hash,
             existing_slot_cumulative_payout: existing_slot
                 .as_ref()

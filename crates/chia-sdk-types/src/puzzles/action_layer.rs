@@ -63,6 +63,7 @@ mod actions;
 mod any_metadata_updater;
 mod cat_nft_metadata;
 mod compact_representation;
+mod counter_serde;
 mod default_finalizer;
 mod handle_nft_metadata;
 mod p2_delegated_by_singleton;
