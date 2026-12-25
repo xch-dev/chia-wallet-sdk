@@ -1149,13 +1149,27 @@ impl RewardDistributor {
     where
         V: Clone + PartialEq + ToTreeHash,
     {
-        if let Some(earlier_slot) = follow_replacements(
+        // The same value can come back, so replacements from before the slot was created don't apply
+        let created_by = slot.coin.parent_coin_info;
+        let first = if created_by == self.coin.coin_id() {
+            earlier.len()
+        } else {
             earlier
                 .iter()
-                .map(|(spent, slot)| (spent, slot, &slot.info.value)),
-            &slot.info.value,
-        ) {
-            slot = earlier_slot.clone();
+                .position(|(_, created)| created.coin.parent_coin_info == created_by)
+                .unwrap_or(0)
+        };
+
+        for spend in earlier[first..]
+            .chunk_by(|(_, a), (_, b)| a.coin.parent_coin_info == b.coin.parent_coin_info)
+        {
+            let replacements = spend
+                .iter()
+                .map(|(spent, created)| (spent, created, &created.info.value));
+
+            if let Some(created) = follow_replacements(replacements, &slot.info.value) {
+                slot = created.clone();
+            }
         }
 
         let pending = self.pending_spend.logs.iter().flat_map(recreated_slots);
@@ -1208,7 +1222,8 @@ impl RewardDistributor {
     ///
     /// This follows the pending actions that spend the slot and create it again, including the ones in
     /// earlier spends of the same mempool item. Another entry can have the same payout puzzle hash,
-    /// so it's only followed if all of its values are the same.
+    /// so it's only followed if all of its values are the same. Two entries with exactly the same values
+    /// can't be told apart, so this can return the replacement of the other one.
     pub fn actual_entry_slot_value(
         &self,
         slot: Slot<RewardDistributorEntrySlotValue>,
@@ -1236,7 +1251,8 @@ impl RewardDistributor {
     ///
     /// This follows the pending actions that spend the slot and create it again, including the ones in
     /// earlier spends of the same mempool item. Another deposit can have the same payout puzzle hash
-    /// and CAT amount, so it's only followed if all of its values are the same.
+    /// and CAT amount, so it's only followed if all of its values are the same. Two deposits with
+    /// exactly the same values can't be told apart, so this can return the replacement of the other one.
     pub fn actual_deposit_slot_value(
         &self,
         slot: Slot<RewardDistributorDepositSlotValue>,
@@ -1253,8 +1269,9 @@ impl RewardDistributor {
 /// Follows the replacements of a slot value until it isn't spent anymore, and returns the last one.
 /// Each replacement has the spent value, the item to return, and the value that was created.
 ///
-/// They can be in any order, because a spend can list the action that creates a slot after the one
-/// that spends it. Each one is only followed once, since a deposit can be replaced by an equal one.
+/// These are the replacements of a single spend. They can be in any order, because a spend can list the
+/// action that creates a slot after the one that spends it. Each one is only followed once, since a
+/// deposit can be replaced by an equal one.
 fn follow_replacements<V: PartialEq, T>(
     replacements: impl Iterator<Item = (V, T, V)>,
     mut value: V,

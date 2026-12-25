@@ -40,7 +40,7 @@ use crate::{
     RewardDistributorNewEpochAction, RewardDistributorPendingSpendInfo,
     RewardDistributorRefreshAction, RewardDistributorRemoveEntryAction,
     RewardDistributorStakeAction, RewardDistributorState, RewardDistributorSyncAction,
-    RewardDistributorType, RewardDistributorUnstakeAction,
+    RewardDistributorType, RewardDistributorUnparsedActionLog, RewardDistributorUnstakeAction,
     RewardDistributorWithdrawIncentivesAction, SingletonAction, Slot, Spend, SpendContext,
     XchandlesActionLog, XchandlesConstants, XchandlesExecuteUpdateAction, XchandlesExpireAction,
     XchandlesExpirePricingPuzzle, XchandlesExtendAction, XchandlesInitiateUpdateAction,
@@ -2839,6 +2839,71 @@ fn test_actual_slots_after_several_spends(
     sim.spend_coins(ctx.take(), &[])?;
 
     Ok(())
+}
+
+/// The shares of a deposit can go back to an earlier value. Each slot is only followed through the
+/// spends after the one that created it.
+#[test]
+fn test_actual_deposit_slot_with_a_repeated_value() {
+    let value = |shares| {
+        RewardDistributorDepositSlotValue::nft(
+            Bytes32::new([16; 32]),
+            shares,
+            Bytes32::new([20; 32]),
+        )
+    };
+    let mut distributor = active_distributor(CURATED);
+    let mut slots = Vec::new();
+    let mut replaced = Vec::new();
+    let mut previous = None;
+    // The last spend replaces the deposit twice
+    for spend in [&[3][..], &[2], &[3], &[2, 3]] {
+        for &shares in spend {
+            let slot = distributor
+                .created_slot_value_to_slot(value(shares), RewardDistributorSlotNonce::DEPOSIT);
+            replaced.extend(previous.map(|previous| (previous, slot.clone())));
+            previous = Some(slot.info.value);
+            slots.push(slot);
+        }
+        distributor = distributor.child(distributor.info.state);
+    }
+    distributor.pending_spend.replaced_deposit_slots = replaced;
+
+    // This one was spent by the same spend that created it
+    let _ = slots.remove(3);
+    for slot in &slots {
+        assert_eq!(
+            distributor.actual_deposit_slot_value(slot.clone()),
+            slots[3]
+        );
+    }
+
+    // A pending action can also replace a slot with an equal one
+    for shares in [3, 2] {
+        distributor
+            .pending_spend
+            .logs
+            .push(RewardDistributorActionLog::Unparsed(
+                RewardDistributorUnparsedActionLog {
+                    action_puzzle_hash: Bytes32::default(),
+                    error: String::new(),
+                    spent_reward_slots: vec![],
+                    spent_commitment_slots: vec![],
+                    spent_entry_slots: vec![],
+                    spent_deposit_slots: vec![value(3)],
+                    created_reward_slots: vec![],
+                    created_commitment_slots: vec![],
+                    created_entry_slots: vec![],
+                    created_deposit_slots: vec![value(shares)],
+                    changes: None,
+                },
+            ));
+        let latest = distributor
+            .created_slot_value_to_slot(value(shares), RewardDistributorSlotNonce::DEPOSIT);
+        for slot in slots.iter().chain([&latest]) {
+            assert_eq!(distributor.actual_deposit_slot_value(slot.clone()), latest);
+        }
+    }
 }
 
 /// A reward slot is followed through the earlier spends of the same mempool item.
