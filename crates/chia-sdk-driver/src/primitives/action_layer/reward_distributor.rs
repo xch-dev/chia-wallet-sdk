@@ -1117,15 +1117,18 @@ impl RewardDistributor {
 
         for log in &parent.pending_spend.logs {
             for (spent, created) in log.recreated_entry_slots() {
-                let slot =
-                    parent.slot_with_proof(proof, created, RewardDistributorSlotNonce::ENTRY);
-                entry_slots.push((spent, slot));
+                let slot = parent.slot_with_proof(
+                    proof,
+                    created.clone(),
+                    RewardDistributorSlotNonce::ENTRY,
+                );
+                entry_slots.push((spent.clone(), slot));
             }
 
             for (spent, created) in log.recreated_deposit_slots() {
                 let slot =
-                    parent.slot_with_proof(proof, created, RewardDistributorSlotNonce::DEPOSIT);
-                deposit_slots.push((spent, slot));
+                    parent.slot_with_proof(proof, *created, RewardDistributorSlotNonce::DEPOSIT);
+                deposit_slots.push((*spent, slot));
             }
         }
 
@@ -1141,7 +1144,7 @@ impl RewardDistributor {
         mut slot: Slot<V>,
         earlier: &[(V, Slot<V>)],
         nonce: RewardDistributorSlotNonce,
-        recreated_slots: impl Fn(&RewardDistributorActionLog) -> Vec<(V, V)>,
+        recreated_slots: impl Fn(&RewardDistributorActionLog) -> Vec<(&V, &V)>,
     ) -> Slot<V>
     where
         V: Clone + PartialEq + ToTreeHash,
@@ -1149,8 +1152,8 @@ impl RewardDistributor {
         if let Some(earlier_slot) = follow_replacements(
             earlier
                 .iter()
-                .map(|(spent, slot)| (spent.clone(), slot, slot.info.value.clone())),
-            slot.info.value.clone(),
+                .map(|(spent, slot)| (spent, slot, &slot.info.value)),
+            &slot.info.value,
         ) {
             slot = earlier_slot.clone();
         }
@@ -1158,10 +1161,10 @@ impl RewardDistributor {
         let pending = self.pending_spend.logs.iter().flat_map(recreated_slots);
 
         if let Some(value) = follow_replacements(
-            pending.map(|(spent, created)| (spent, created.clone(), created)),
-            slot.info.value.clone(),
+            pending.map(|(spent, created)| (spent, created, created)),
+            &slot.info.value,
         ) {
-            slot = self.created_slot_value_to_slot(value, nonce);
+            slot = self.created_slot_value_to_slot(value.clone(), nonce);
         }
 
         slot

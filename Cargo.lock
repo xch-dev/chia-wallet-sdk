@@ -920,6 +920,7 @@ name = "chia-sdk-types"
 version = "0.40.0"
 dependencies = [
  "anyhow",
+ "bincode",
  "chia-bls 0.54.0",
  "chia-consensus",
  "chia-protocol",

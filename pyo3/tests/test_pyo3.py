@@ -482,7 +482,10 @@ def test_entry_slot_counter(counter):
     proof = LineageProof(b"\x03" * 32, b"\x04" * 32, 1)
     slot = EntrySlot.new(proof, b"\x01" * 32, value)
     assert slot.value.counter == counter
-    expected = clvm.alloc((counter, (payout, (5, 7))))
+    expected = clvm.pair(
+        clvm.alloc(counter),
+        clvm.pair(clvm.alloc(payout), clvm.pair(clvm.alloc(5), clvm.alloc(7))),
+    )
     assert slot.value_hash() == expected.tree_hash()
 
 

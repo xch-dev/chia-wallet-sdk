@@ -388,20 +388,20 @@ impl RewardDistributorActionLog {
     pub(crate) fn recreated_entry_slots(
         &self,
     ) -> Vec<(
-        RewardDistributorEntrySlotValue,
-        RewardDistributorEntrySlotValue,
+        &RewardDistributorEntrySlotValue,
+        &RewardDistributorEntrySlotValue,
     )> {
         match self {
             Self::InitiatePayout(log) => {
-                vec![(log.spent_entry_slot.clone(), log.created_entry_slot.clone())]
+                vec![(&log.spent_entry_slot, &log.created_entry_slot)]
             }
             Self::Unstake(log) => {
-                vec![(log.spent_entry_slot.clone(), log.created_entry_slot.clone())]
+                vec![(&log.spent_entry_slot, &log.created_entry_slot)]
             }
             Self::Stake(log) => log
                 .spent_entry_slot
-                .clone()
-                .zip(log.created_entry_slot.clone())
+                .as_ref()
+                .zip(log.created_entry_slot.as_ref())
                 .into_iter()
                 .collect(),
             Self::RefreshNftsFromDl(log) => {
@@ -423,8 +423,8 @@ impl RewardDistributorActionLog {
     pub(crate) fn recreated_deposit_slots(
         &self,
     ) -> Vec<(
-        RewardDistributorDepositSlotValue,
-        RewardDistributorDepositSlotValue,
+        &RewardDistributorDepositSlotValue,
+        &RewardDistributorDepositSlotValue,
     )> {
         match self {
             Self::RefreshNftsFromDl(log) => {
@@ -446,6 +446,6 @@ impl RewardDistributorActionLog {
 }
 
 /// Pairs the slots that an action spent with the ones that replaced them.
-fn pair_slots<V: Clone>(spent: &[V], created: &[V]) -> Vec<(V, V)> {
-    spent.iter().cloned().zip(created.iter().cloned()).collect()
+fn pair_slots<'a, V>(spent: &'a [V], created: &'a [V]) -> Vec<(&'a V, &'a V)> {
+    spent.iter().zip(created).collect()
 }

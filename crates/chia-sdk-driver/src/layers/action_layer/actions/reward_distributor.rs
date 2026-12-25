@@ -707,13 +707,11 @@ mod tests {
         Ok(())
     }
 
-    fn stake_with_existing_slot(
+    fn stake_cat(
         ctx: &mut SpendContext,
-        existing_slot: RewardDistributorEntrySlotValue,
+        distributor: &mut RewardDistributor,
+        existing_slot: Slot<RewardDistributorEntrySlotValue>,
     ) -> Result<(), DriverError> {
-        let mut distributor = distributor_of_type(state(0, 0, 0), 0, CAT_TYPE);
-        let nonce = RewardDistributorSlotNonce::ENTRY.to_u64();
-        let existing_slot = slot(&distributor, nonce, existing_slot);
         let cat = Cat::new(
             Coin::new(Bytes32::default(), Bytes32::default(), 1),
             None,
@@ -723,12 +721,22 @@ mod tests {
             .new_action::<RewardDistributorStakeAction>()
             .spend_for_cat_mode(
                 ctx,
-                &mut distributor,
+                distributor,
                 cat,
                 Bytes32::new([5; 32]),
                 Some(existing_slot),
             )
             .map(|_| ())
+    }
+
+    fn stake_with_existing_slot(
+        ctx: &mut SpendContext,
+        existing_slot: RewardDistributorEntrySlotValue,
+    ) -> Result<(), DriverError> {
+        let mut distributor = distributor_of_type(state(0, 0, 0), 0, CAT_TYPE);
+        let nonce = RewardDistributorSlotNonce::ENTRY.to_u64();
+        let existing_slot = slot(&distributor, nonce, existing_slot);
+        stake_cat(ctx, &mut distributor, existing_slot)
     }
 
     #[test]
@@ -742,6 +750,88 @@ mod tests {
 
         stake_with_existing_slot(ctx, entry_slot(0, 3))?;
         assert_eq!(ctx.take().len(), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_stake_nfts_into_an_entry_with_a_negative_counter_is_an_error() {
+        let ctx = &mut SpendContext::new();
+        let custody = Bytes32::new([5; 32]);
+        let nonce = RewardDistributorSlotNonce::ENTRY.to_u64();
+
+        let collection = RewardDistributorType::NftCollection {
+            collection_did_launcher_id: Bytes32::new([7; 32]),
+        };
+        let mut distributor = distributor_of_type(state(0, 0, 0), 0, collection);
+        let existing_slot = slot(&distributor, nonce, entry_slot(-1, 3));
+        let result = distributor
+            .new_action::<RewardDistributorStakeAction>()
+            .spend_for_collection_nft_mode(
+                ctx,
+                &mut distributor,
+                &[],
+                &[],
+                custody,
+                Some(existing_slot),
+            );
+        assert!(matches!(result, Err(DriverError::Custom(_))));
+        assert!(ctx.take().is_empty());
+
+        let curated = RewardDistributorType::CuratedNft {
+            store_launcher_id: Bytes32::new([7; 32]),
+            refreshable: false,
+        };
+        let mut distributor = distributor_of_type(state(0, 0, 0), 0, curated);
+        let existing_slot = slot(&distributor, nonce, entry_slot(-1, 3));
+        let result = distributor
+            .new_action::<RewardDistributorStakeAction>()
+            .spend_for_curated_nft_mode(
+                ctx,
+                &mut distributor,
+                &[],
+                &[],
+                &[],
+                custody,
+                Some(existing_slot),
+                Bytes32::default(),
+                None,
+                Bytes32::default(),
+                Bytes32::default(),
+            );
+        assert!(matches!(result, Err(DriverError::Custom(_))));
+        assert!(ctx.take().is_empty());
+    }
+
+    /// A pending payout adds 1 to the counter, so shares can be added to an entry that was at -1.
+    #[test]
+    fn test_stake_after_a_payout_of_an_entry_with_a_negative_counter() -> anyhow::Result<()> {
+        for (counter, staked_counter) in [(-1, Some(1)), (-2, None)] {
+            let ctx = &mut SpendContext::new();
+            let mut state = state(10, 0, 0);
+            state.round_reward_info.cumulative_payout = 1;
+            let mut distributor = distributor_of_type(state, 0, CAT_TYPE);
+            let nonce = RewardDistributorSlotNonce::ENTRY.to_u64();
+            let existing_slot = slot(&distributor, nonce, entry_slot(counter, 3));
+
+            let (_, payout_amount) = distributor
+                .new_action::<RewardDistributorInitiatePayoutAction>()
+                .spend(ctx, &mut distributor, existing_slot.clone())?;
+            assert_eq!(payout_amount, 3);
+            ctx.take();
+
+            let result = stake_cat(ctx, &mut distributor, existing_slot);
+            if let Some(staked_counter) = staked_counter {
+                result?;
+                let created = &distributor.pending_spend.created_entry_slots;
+                assert_eq!(created[0].counter, (counter + 1).into());
+                assert_eq!(created[1].counter, staked_counter.into());
+                assert_eq!(created[1].shares, 4);
+            } else {
+                assert!(matches!(result, Err(DriverError::Custom(_))));
+                assert!(ctx.take().is_empty());
+            }
+        }
 
         Ok(())
     }

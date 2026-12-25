@@ -434,20 +434,20 @@ impl RewardDistributorStakeAction {
             existing_slot_shares,
         };
 
+        let created_entry_slot =
+            Self::created_slot_value(ctx, &changes.old_state, distributor_type, &stake_solution)?;
+
         // Any negative counter is for a new entry, not only -1
         let spent_entry_slot = if stake_solution.existing_slot_counter.sign() == Sign::Minus {
             None
         } else {
             Some(RewardDistributorEntrySlotValue {
-                counter: stake_solution.existing_slot_counter.clone(),
+                counter: stake_solution.existing_slot_counter,
                 payout_puzzle_hash: custody,
                 initial_cumulative_payout: stake_solution.existing_slot_cumulative_payout,
                 shares: stake_solution.existing_slot_shares,
             })
         };
-
-        let created_entry_slot =
-            Self::created_slot_value(ctx, &changes.old_state, distributor_type, &stake_solution)?;
 
         let created_deposit_slots = if let Some(cat_amount) = cat_amount {
             vec![RewardDistributorDepositSlotValue::cat(custody, cat_amount)]

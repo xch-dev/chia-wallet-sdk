@@ -122,6 +122,24 @@ mod tests {
         Ok(())
     }
 
+    /// Formats that aren't human-readable can't tell a number from a string when they're read.
+    #[rstest]
+    fn test_entry_counter_in_a_binary_format(
+        #[values(0.into(), (-1).into(), u64::MAX.into(), BigInt::from(-1) << 200)] counter: BigInt,
+    ) -> anyhow::Result<()> {
+        let config = bincode::config::standard();
+        let slot = slot(counter);
+        let bytes = bincode::serde::encode_to_vec(&slot, config)?;
+        let (decoded, length) = bincode::serde::decode_from_slice::<
+            RewardDistributorEntrySlotValue,
+            _,
+        >(&bytes, config)?;
+        assert_eq!(decoded, slot);
+        assert_eq!(length, bytes.len());
+
+        Ok(())
+    }
+
     /// Any size is supported, and doesn't lose any digits.
     #[rstest]
     fn test_large_entry_counter(#[values(1, -1)] sign: i8, #[values(127, 128, 2000)] bits: usize) {

@@ -30,7 +30,10 @@ use crate::{
 type RefreshedNft = (NodePtr, (u64, (NodePtr, (Bytes32, NodePtr))));
 
 /// A [`SlotAndNfts`]: the entry slot, payout info, total shares delta and NFTs.
-type RefreshedSlot = (NodePtr, (NodePtr, (NodePtr, Vec<RefreshedNft>)));
+type RefreshedSlot = (
+    RewardDistributorEntrySlotValue,
+    (NodePtr, (NodePtr, Vec<RefreshedNft>)),
+);
 
 /// The reward distributor action that updates the shares of staked NFTs from the curated
 /// `DataLayer` store, in a refreshable [`RewardDistributorType::CuratedNft`] distributor.
@@ -178,7 +181,6 @@ impl RewardDistributorRefreshAction {
         let mut nft_entries = Vec::new();
 
         for (slot, (_payout_info, (total_shares_delta, nfts))) in slots_and_nfts {
-            let slot = ctx.extract::<RewardDistributorEntrySlotValue>(slot)?;
             let custody = slot.payout_puzzle_hash;
             let shares_delta = decode_integer::<i128>(ctx, total_shares_delta)?;
             let shares = i128::from(slot.shares)

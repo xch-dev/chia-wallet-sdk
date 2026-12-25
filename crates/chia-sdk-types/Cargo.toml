@@ -49,6 +49,7 @@ sha3 = { workspace = true, optional = true }
 [dev-dependencies]
 hex = { workspace = true }
 anyhow = { workspace = true }
+bincode = { workspace = true, features = ["serde"] }
 rstest = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }

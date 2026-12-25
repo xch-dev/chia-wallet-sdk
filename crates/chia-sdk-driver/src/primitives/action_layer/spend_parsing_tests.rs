@@ -1,5 +1,7 @@
 //! Tests that spends the action puzzles accept are parsed, and that only what they did is reported.
 
+use std::slice;
+
 use chia_bls::Signature;
 use chia_protocol::{Bytes32, Coin, CoinSpend, SpendBundle};
 use chia_puzzle_types::{
@@ -745,8 +747,7 @@ fn test_xchandles_execute_update() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A spend can list the action that creates a slot after the one that spends it, so the latest
-/// version of a slot is the one with the highest counter.
+/// The slot that the oracle creates would have a counter that doesn't fit in a `u64`.
 #[test]
 fn test_xchandles_oracle_with_the_largest_counter() -> anyhow::Result<()> {
     let ctx = &mut SpendContext::new();
@@ -775,6 +776,8 @@ fn test_xchandles_oracle_with_the_largest_counter() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A spend can list the action that creates a slot after the one that spends it, so the latest
+/// version of a slot is the one with the highest counter.
 #[test]
 fn test_actual_registry_slots_after_reordered_actions() {
     let hash = |byte| Bytes32::new([byte; 32]);
@@ -1871,7 +1874,10 @@ fn test_payout_with_padded_rounding_error() -> anyhow::Result<()> {
         Spend::new(puzzle, solution),
         Unreported::NONE,
     )?;
-    assert_eq!(parsed.pending_spend.spent_entry_slots, [slot.clone()]);
+    assert_eq!(
+        parsed.pending_spend.spent_entry_slots,
+        slice::from_ref(&slot)
+    );
     assert_eq!(
         parsed.pending_spend.created_entry_slots,
         [RewardDistributorEntrySlotValue {
@@ -1908,7 +1914,10 @@ fn test_remove_entry_with_padded_rounding_error() -> anyhow::Result<()> {
 
     let (parsed, child) =
         parse_distributor_action(ctx, MANAGED, Spend::new(puzzle, solution), Unreported::NONE)?;
-    assert_eq!(parsed.pending_spend.spent_entry_slots, [slot.clone()]);
+    assert_eq!(
+        parsed.pending_spend.spent_entry_slots,
+        slice::from_ref(&slot)
+    );
     assert!(matches!(
         parsed.pending_spend.logs.as_slice(),
         [RewardDistributorActionLog::RemoveEntry(_)]
@@ -2059,8 +2068,14 @@ fn test_entry_counter(#[case] counter: BigInt) -> anyhow::Result<()> {
         shares: 7,
     };
     let assert_replaced = |parsed: &RewardDistributor, created: RewardDistributorEntrySlotValue| {
-        assert_eq!(parsed.pending_spend.spent_entry_slots, [spent.clone()]);
-        assert_eq!(parsed.pending_spend.created_entry_slots, [created.clone()]);
+        assert_eq!(
+            parsed.pending_spend.spent_entry_slots,
+            slice::from_ref(&spent)
+        );
+        assert_eq!(
+            parsed.pending_spend.created_entry_slots,
+            slice::from_ref(&created)
+        );
         let slot = active_distributor(CAT_STAKING)
             .created_slot_value_to_slot(spent.clone(), RewardDistributorSlotNonce::ENTRY);
         assert_eq!(parsed.actual_entry_slot_value(slot).info.value, created);
@@ -2177,6 +2192,7 @@ fn test_withdrawal_listed_before_its_commitment(
     ))?;
     let solution = ctx.alloc(&(4, (epoch, (false, (-1000, (epoch, (clawback_ph, 1000)))))))?;
     let commit = Spend::new(puzzle, solution);
+    let puzzle_hashes = [withdraw, commit].map(|action| ctx.tree_hash(action.puzzle).into());
 
     let parsed = parse_unchecked_actions(
         ctx,
@@ -2194,6 +2210,22 @@ fn test_withdrawal_listed_before_its_commitment(
 
     let is_representable = total_reserves > 0;
     assert_eq!(unparsed_changes(&parsed), [is_representable; 2]);
+
+    let logs = pending.logs.iter().map(|log| match log {
+        RewardDistributorActionLog::Unparsed(log) => log,
+        _ => panic!("expected an action that can't be represented"),
+    });
+    let logs = logs.collect::<Vec<_>>();
+    assert_eq!(
+        [logs[0].action_puzzle_hash, logs[1].action_puzzle_hash],
+        puzzle_hashes
+    );
+    if let (Some(withdrawal), Some(commitment)) = (&logs[0].changes, &logs[1].changes) {
+        assert_eq!(withdrawal.old_state, state);
+        assert_eq!(withdrawal.new_state.total_reserves, total_reserves - 1000);
+        assert_eq!(commitment.old_state, withdrawal.new_state);
+        assert_eq!(commitment.new_state, state);
+    }
 
     let slot = parsed.created_slot_value_to_slot(reward(3), RewardDistributorSlotNonce::REWARD);
     assert_eq!(parsed.actual_reward_slot_value(slot).info.value, reward(5));
@@ -2603,7 +2635,10 @@ fn test_unstake_nft_with_odd_owner() -> anyhow::Result<()> {
 
     let (parsed, child) =
         parse_distributor_action(ctx, CURATED, Spend::new(puzzle, solution), Unreported::NONE)?;
-    assert_eq!(parsed.pending_spend.spent_entry_slots, [slot.clone()]);
+    assert_eq!(
+        parsed.pending_spend.spent_entry_slots,
+        slice::from_ref(&slot)
+    );
     let [entry] = parsed.pending_spend.created_entry_slots.as_slice() else {
         panic!("expected an entry");
     };
