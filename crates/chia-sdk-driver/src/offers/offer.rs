@@ -599,7 +599,8 @@ impl Offer {
     /// the requested payments, and the rest are the maker's spends.
     ///
     /// Returns [`DriverError::WrongPuzzleHash`] if the puzzle reveal of a spend doesn't match the
-    /// coin's puzzle hash.
+    /// coin's puzzle hash, and an error from [`RequestedPayments::parse`] if a requested payment
+    /// isn't supported.
     pub fn from_spend_bundle(
         allocator: &mut Allocator,
         spend_bundle: &SpendBundle,
