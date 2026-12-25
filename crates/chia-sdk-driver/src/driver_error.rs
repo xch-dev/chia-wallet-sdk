@@ -43,8 +43,8 @@ pub enum DriverError {
     #[error("clvm eval error: {0}")]
     Eval(#[from] EvalErr),
 
-    /// The curried mod hash argument of a CAT, NFT state, NFT ownership, or revocation layer
-    /// doesn't match the hash of the puzzle itself, so it wouldn't recreate the same layer.
+    /// The curried mod hash argument of a CAT, NFT state, NFT ownership, option contract, or
+    /// revocation layer doesn't match the hash of the puzzle itself, so it wouldn't recreate the same layer.
     #[error("invalid mod hash")]
     InvalidModHash,
 
@@ -52,6 +52,15 @@ pub enum DriverError {
     /// metadata updater puzzle hash.
     #[error("metadata updater puzzle hash mismatch")]
     MetadataUpdaterPuzzleHashMismatch,
+
+    /// An update built for the default metadata updater doesn't change the metadata, so the spend
+    /// would only waste its fee. The updater ignores an empty URI, and one of a kind that the
+    /// metadata has no entry for. [`NftMetadata`](chia_puzzle_types::nft::NftMetadata) leaves out
+    /// the entries of empty lists.
+    #[error(
+        "the metadata updater ignores this update, because the URI is empty or the metadata has no entry for this kind of URI"
+    )]
+    MetadataNotUpdated,
 
     /// A puzzle has a known outer layer, but a part that is required to be standard didn't parse.
     /// For example, an NFT ownership layer whose transfer program isn't the expected transfer
@@ -300,7 +309,8 @@ pub enum DriverError {
     #[error("two settlement coins with the same puzzle hash make the same notarized payment")]
     DuplicateSettlementPayment,
 
-    /// A singleton action changes its total amount or creates multiple odd children.
+    /// A singleton action changes its total amount or creates multiple odd children, or a settlement
+    /// payment of an option contract has an even amount.
     #[error("the amount does not match the amount of the singleton")]
     SingletonAmountMismatch,
 

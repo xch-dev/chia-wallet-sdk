@@ -175,6 +175,7 @@ mod tests {
     use chia_puzzle_types::nft::NftMetadata;
     use chia_puzzles::NFT_METADATA_UPDATER_DEFAULT_HASH;
     use chia_sdk_test::Simulator;
+    use chia_sdk_types::{Mod, puzzles::AnyMetadataUpdater};
     use indexmap::indexmap;
 
     use crate::{Action, HashedPtr, MetadataUpdate, Relation, UriKind};
@@ -235,6 +236,106 @@ mod tests {
         assert_ne!(sim.coin_state(nft.coin.coin_id()), None);
         assert_eq!(nft.info.p2_puzzle_hash, alice.puzzle_hash);
         assert_eq!(nft.info.metadata, updated_metadata);
+
+        Ok(())
+    }
+
+    /// The default metadata updater ignores empty URIs. It can also only prepend to a list of URIs
+    /// that already exists, and [`NftMetadata`] leaves out empty lists.
+    #[test]
+    fn test_action_update_nft_ignored_uri_is_rejected() -> Result<()> {
+        let mut sim = Simulator::new();
+        let mut ctx = SpendContext::new();
+
+        let alice = sim.bls(1);
+
+        let metadata = ctx.alloc_hashed(&NftMetadata {
+            data_hash: Some(Bytes32::default()),
+            data_uris: vec!["https://example.com/1".to_string()],
+            ..Default::default()
+        })?;
+
+        for (kind, uri) in [
+            (UriKind::Metadata, "https://example.com/2"),
+            (UriKind::License, "https://example.com/2"),
+            (UriKind::Data, ""),
+        ] {
+            let metadata_update_spend = MetadataUpdate {
+                kind,
+                uri: uri.to_string(),
+            }
+            .spend(&mut ctx)?;
+
+            let mut spends = Spends::new(alice.puzzle_hash);
+            spends.add(alice.coin);
+
+            let deltas = spends.apply(
+                &mut ctx,
+                &[
+                    Action::mint_nft(
+                        metadata,
+                        NFT_METADATA_UPDATER_DEFAULT_HASH.into(),
+                        Bytes32::default(),
+                        0,
+                        1,
+                    ),
+                    Action::update_nft(Id::New(0), vec![metadata_update_spend], None),
+                ],
+            )?;
+
+            let result = spends.finish_with_keys(
+                &mut ctx,
+                &deltas,
+                Relation::None,
+                &indexmap! { alice.puzzle_hash => alice.pk },
+            );
+
+            assert!(matches!(result, Err(DriverError::MetadataNotUpdated)));
+        }
+
+        Ok(())
+    }
+
+    /// Other metadata updaters can return the same metadata on purpose.
+    #[test]
+    fn test_action_update_nft_unchanged_with_custom_updater() -> Result<()> {
+        let mut sim = Simulator::new();
+        let mut ctx = SpendContext::new();
+
+        let alice = sim.bls(1);
+
+        let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+        let updater = ctx.alloc_mod::<AnyMetadataUpdater>()?;
+
+        let mut spends = Spends::new(alice.puzzle_hash);
+        spends.add(alice.coin);
+
+        let deltas = spends.apply(
+            &mut ctx,
+            &[
+                Action::mint_nft(
+                    metadata,
+                    AnyMetadataUpdater::mod_hash().into(),
+                    Bytes32::default(),
+                    0,
+                    1,
+                ),
+                Action::update_nft(Id::New(0), vec![Spend::new(updater, metadata.ptr())], None),
+            ],
+        )?;
+
+        let outputs = spends.finish_with_keys(
+            &mut ctx,
+            &deltas,
+            Relation::None,
+            &indexmap! { alice.puzzle_hash => alice.pk },
+        )?;
+
+        sim.spend_coins(ctx.take(), &[alice.sk])?;
+
+        let nft = outputs.nfts[&Id::New(0)];
+        assert_ne!(sim.coin_state(nft.coin.coin_id()), None);
+        assert_eq!(nft.info.metadata, metadata);
 
         Ok(())
     }

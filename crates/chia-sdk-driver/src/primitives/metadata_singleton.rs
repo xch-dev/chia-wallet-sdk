@@ -14,6 +14,7 @@ use clvmr::{Allocator, NodePtr};
 use crate::{
     DriverError, HashedPtr, Launcher, Layer, NftStateLayer, Puzzle, SettlementLayer, Singleton,
     SingletonInfo, SingletonLayer, Spend, SpendContext, SpendWithConditions, run_metadata_updater,
+    run_new_metadata_update,
 };
 
 /// The layers of a [`MetadataSingleton`]: a [`SingletonLayer`] and an [`NftStateLayer`], around the
@@ -292,6 +293,9 @@ impl MetadataSingleton {
 
     /// Transfers this singleton to a new p2 puzzle hash and runs the metadata updater with the
     /// provided spend, such as one from [`MetadataUpdate::spend`](crate::MetadataUpdate::spend).
+    ///
+    /// Returns [`DriverError::MetadataNotUpdated`] if the default metadata updater would ignore the
+    /// update. See [`MetadataUpdate`](crate::MetadataUpdate).
     pub fn transfer_with_metadata<I>(
         self,
         ctx: &mut SpendContext,
@@ -303,6 +307,13 @@ impl MetadataSingleton {
     where
         I: SpendWithConditions,
     {
+        run_new_metadata_update(
+            ctx,
+            self.info.metadata,
+            self.info.metadata_updater_puzzle_hash,
+            metadata_update,
+        )?;
+
         let memos = ctx.hint(p2_puzzle_hash)?;
 
         self.spend_with(
@@ -482,6 +493,17 @@ mod tests {
 
         // Without an ownership layer, the puzzle isn't an NFT
         assert!(NftInfo::parse(ctx, puzzle)?.is_none());
+
+        // The metadata has no entry for license URIs, so the updater would ignore this one
+        let update = MetadataUpdate {
+            kind: UriKind::License,
+            uri: "another.com".to_string(),
+        }
+        .spend(ctx)?;
+        assert!(matches!(
+            child.transfer_with_metadata(ctx, &bob_p2, bob.puzzle_hash, update, Conditions::new(),),
+            Err(DriverError::MetadataNotUpdated)
+        ));
 
         // Updating the metadata prepends the URI, which the parsed child includes
         let update = MetadataUpdate {

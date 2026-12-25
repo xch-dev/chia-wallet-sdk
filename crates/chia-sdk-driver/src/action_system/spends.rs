@@ -407,7 +407,8 @@ impl Spends<Unfinished> {
     ///
     /// If there is no such spend (for example, when only settlement coins are being spent) and
     /// there are conditions that must be included, an ephemeral coin is created with the
-    /// intermediate puzzle hash so that it can be spent to emit them. If
+    /// intermediate puzzle hash so that it can be spent to emit them. An option contract can't create
+    /// this coin, so this fails with [`DriverError::CannotEmitConditions`] if there are only options. If
     /// [`ConditionConfig::return_unplaced_conditions`] is set, they're returned in
     /// [`Spends::unplaced_conditions`] instead.
     ///
@@ -500,17 +501,8 @@ impl Spends<Unfinished> {
             }
         }
 
-        for option in self.options.values_mut() {
-            if let Some(mut item) =
-                option.intermediate_fungible_xch_spend(ctx, intermediate_puzzle_hash)?
-            {
-                let emitted = try_add_conditions(&mut item.kind, &mut conditions);
-                self.xch.items.push(item);
-                if emitted {
-                    return Ok(());
-                }
-            }
-        }
+        // Options can't be used, because the option contract puzzle wraps every coin it creates.
+        // The intermediate coin would have a different puzzle hash.
 
         for singleton in self.metadata_singletons.values_mut() {
             if let Some(mut item) =

@@ -11,7 +11,7 @@ use clvmr::NodePtr;
 use crate::{
     Asset, Did, DidInfo, DriverError, FungibleSpend, HashedPtr, Launcher, MetadataSingleton, Nft,
     NftInfo, OptionContract, OutputSet, SingletonInfo, Spend, SpendContext, SpendKind,
-    run_metadata_updater,
+    run_new_metadata_update,
 };
 
 /// The spends of a singleton in the transaction.
@@ -485,12 +485,11 @@ impl SingletonAsset for Nft {
         if let Some(spend) = metadata_update_spend {
             conditions.push(UpdateNftMetadata::new(spend.puzzle, spend.solution));
 
-            let metadata_info = run_metadata_updater(
+            let metadata_info = run_new_metadata_update(
                 ctx,
-                &singleton.asset.info.metadata,
+                singleton.asset.info.metadata,
                 singleton.asset.info.metadata_updater_puzzle_hash,
-                spend.puzzle,
-                spend.solution,
+                spend,
             )?;
 
             nft_info.metadata = metadata_info.new_metadata;

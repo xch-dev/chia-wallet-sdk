@@ -150,6 +150,9 @@ impl Nft {
     ///
     /// The child is hinted with the new p2 puzzle hash. The current owner is left unchanged.
     ///
+    /// Returns [`DriverError::MetadataNotUpdated`] if the default metadata updater would ignore the
+    /// update. See [`MetadataUpdate`].
+    ///
     /// This spend requires a [`Layer`] that supports [`SpendWithConditions`]. If it doesn't, you can
     /// use [`Nft::spend_with`] instead.
     pub fn transfer_with_metadata<I>(
@@ -163,6 +166,13 @@ impl Nft {
     where
         I: SpendWithConditions,
     {
+        run_new_metadata_update(
+            ctx,
+            self.info.metadata,
+            self.info.metadata_updater_puzzle_hash,
+            metadata_update,
+        )?;
+
         let memos = ctx.hint(p2_puzzle_hash)?;
 
         self.spend_with(
@@ -610,6 +620,23 @@ mod tests {
         assert!(matches!(
             error,
             DriverError::MetadataUpdaterPuzzleHashMismatch
+        ));
+
+        // There's no list of license URIs in the metadata for the updater to prepend to.
+        let ignored_update = MetadataUpdate {
+            kind: UriKind::License,
+            uri: "license.com".to_string(),
+        }
+        .spend(ctx)?;
+        assert!(matches!(
+            nft.transfer_with_metadata(
+                ctx,
+                &alice_p2,
+                alice.puzzle_hash,
+                ignored_update,
+                Conditions::new(),
+            ),
+            Err(DriverError::MetadataNotUpdated)
         ));
 
         let parent_nft = nft;
