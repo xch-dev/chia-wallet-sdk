@@ -2,13 +2,14 @@ use chia_protocol::Bytes32;
 use chia_puzzle_types::singleton::SingletonStruct;
 use chia_sdk_types::{
     Conditions, Mod, announcement_id,
+    conditions::CreateCoin,
     puzzles::{
-        DefaultCatMakerArgs, PrecommitSpendMode, PuzzleHashPuzzleAndSolution,
-        XchandlesHandleSlotValue, XchandlesOtherPrecommitData, XchandlesPricingSolution,
-        XchandlesRefundActionArgs, XchandlesRefundActionSolution, XchandlesSlotNonce,
+        DefaultCatMakerArgs, PrecommitSpendMode, PuzzleHashPuzzleAndSolution, SlotInfo,
+        XchandlesHandleSlotValue, XchandlesOtherPrecommitData, XchandlesRefundActionArgs,
+        XchandlesRefundActionSolution, XchandlesSlotNonce,
     },
 };
-use clvm_traits::{FromClvm, ToClvm};
+use clvm_traits::ToClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
@@ -18,7 +19,10 @@ use crate::{
     XchandlesRegistryCreatedAnnouncementPrefix,
 };
 
-use super::{XchandlesPrecommitValueLog, XchandlesRefundActionLog, run_pricing_output};
+use super::{
+    XchandlesPrecommitValueLog, XchandlesRefundActionLog, parse_pricing_solution,
+    run_pricing_output,
+};
 
 /// The `XCHandles` action that refunds a [`PrecommitCoin`] that can't be used for a registration.
 ///
@@ -90,61 +94,114 @@ impl XchandlesRefundAction {
     /// Parses an action solution into an [`XchandlesRefundActionLog`].
     ///
     /// The precommitted pricing puzzle in the solution is run to compute the price and the
-    /// registration time.
+    /// registration time. The puzzle doesn't check most of the precommit coin's value, so the parts
+    /// of it that can't be parsed are `None`.
+    ///
+    /// `conditions` are the conditions that the action outputs. The puzzle only spends the slot in
+    /// the solution if the precommit coin could otherwise be used for a registration, and barely
+    /// checks it if not. So the slot is only included in the log if the conditions recreate it.
     ///
     /// # Errors
     ///
-    /// Returns an error if the solution can't be parsed or the pricing puzzle fails.
+    /// Returns an error if the solution can't be parsed.
     pub fn get_log(
         ctx: &mut SpendContext,
         solution: NodePtr,
+        constants: &XchandlesConstants,
+        conditions: NodePtr,
     ) -> Result<XchandlesRefundActionLog, DriverError> {
-        let solution =
-            XchandlesRefundActionSolution::<NodePtr, (), NodePtr, NodePtr, Bytes32>::from_clvm(
-                ctx, solution,
-            )?;
+        let (pricing, (cat_maker, (handle, (_precommit_amount, (slot_value, other_data))))) =
+            ctx.extract::<(
+                (NodePtr, (NodePtr, NodePtr)),
+                (NodePtr, (NodePtr, (NodePtr, (NodePtr, NodePtr)))),
+            )>(solution)?;
 
-        let pricing_solution = ctx.extract::<XchandlesPricingSolution>(
-            solution.precommited_pricing_puzzle_and_solution.solution,
-        )?;
-
-        let (precommitted_total_price, precommitted_registered_time) = run_pricing_output(
+        // The puzzle accepts any precommit value that has a pricing puzzle which can be run
+        let (pricing_puzzle_hash, (pricing_puzzle, pricing_solution)) = pricing;
+        let precommit_value = Self::precommit_value(
             ctx,
-            solution.precommited_pricing_puzzle_and_solution.puzzle,
-            solution.precommited_pricing_puzzle_and_solution.solution,
-        )?;
-
-        let handle = solution.handle.clone();
-        let precommit_value = XchandlesPrecommitValueLog::new(
-            solution.precommited_cat_maker_and_solution.puzzle_hash,
-            solution.precommited_pricing_puzzle_and_solution.puzzle_hash,
+            pricing_puzzle_hash,
             pricing_solution,
+            cat_maker,
             handle,
-            solution.other_precommit_data.refund_and_secret.secret,
-            solution.other_precommit_data.launcher_ids.owner_launcher_id,
-            solution
-                .other_precommit_data
-                .launcher_ids
-                .resolved_launcher_id,
-        );
+            other_data,
+        )
+        .ok();
+        let precommitted_price = run_pricing_output(ctx, pricing_puzzle, pricing_solution).ok();
 
-        let spent_slot = solution.slot_value;
-        let created_slot = spent_slot.map(|slot| slot.with_counter(slot.counter + 1));
+        let spent_slot = ctx
+            .extract::<Option<XchandlesHandleSlotValue>>(slot_value)
+            .ok()
+            .flatten();
+        let created_slot =
+            spent_slot.and_then(|slot| Some(slot.with_counter(slot.counter.checked_add(1)?)));
+        let (spent_slot, created_slot) = match created_slot {
+            Some(slot) if Self::creates_slot(ctx, constants, conditions, slot)? => {
+                (spent_slot, created_slot)
+            }
+            _ => (None, None),
+        };
 
         Ok(XchandlesRefundActionLog {
             spent_slot,
             created_slot,
             precommit_value,
-            precommitted_total_price,
-            precommitted_registered_time,
+            precommitted_total_price: precommitted_price.map(|(price, _)| price),
+            precommitted_registered_time: precommitted_price.map(|(_, time)| time),
         })
+    }
+
+    fn precommit_value(
+        ctx: &SpendContext,
+        pricing_puzzle_hash: NodePtr,
+        pricing_solution: NodePtr,
+        cat_maker: NodePtr,
+        handle: NodePtr,
+        other_data: NodePtr,
+    ) -> Result<XchandlesPrecommitValueLog, DriverError> {
+        let cat_maker = ctx.extract::<PuzzleHashPuzzleAndSolution<NodePtr, NodePtr>>(cat_maker)?;
+        let other_data = ctx.extract::<XchandlesOtherPrecommitData<NodePtr>>(other_data)?;
+
+        Ok(XchandlesPrecommitValueLog::new(
+            cat_maker.puzzle_hash,
+            ctx.extract(pricing_puzzle_hash)?,
+            parse_pricing_solution(ctx, pricing_solution)?,
+            ctx.extract(handle)?,
+            ctx.extract(other_data.refund_and_secret.secret).ok(),
+            other_data.launcher_ids.owner_launcher_id,
+            other_data.launcher_ids.resolved_launcher_id,
+        ))
+    }
+
+    fn creates_slot(
+        ctx: &SpendContext,
+        constants: &XchandlesConstants,
+        conditions: NodePtr,
+        slot: XchandlesHandleSlotValue,
+    ) -> Result<bool, DriverError> {
+        let puzzle_hash = Slot::puzzle_hash(&SlotInfo::from_value(
+            constants.launcher_id,
+            XchandlesSlotNonce::HANDLE.to_u64(),
+            slot,
+        ))
+        .into();
+
+        Ok(ctx
+            .extract::<Vec<NodePtr>>(conditions)?
+            .into_iter()
+            .filter_map(|condition| ctx.extract::<CreateCoin<NodePtr>>(condition).ok())
+            .any(|create_coin| create_coin.puzzle_hash == puzzle_hash))
     }
 
     /// Refunds `precommit_coin` in the pending spend of `registry`.
     ///
     /// `precommited_pricing_puzzle_reveal` and `precommited_pricing_puzzle_solution` are the
-    /// pricing puzzle and solution the precommit coin committed to. If `slot` is provided, it's
-    /// spent and recreated as part of the action.
+    /// pricing puzzle and solution the precommit coin committed to.
+    ///
+    /// `slot` is the slot of the precommitted handle. It's required if the handle is registered and
+    /// the precommit coin matches the registry's current CAT maker, one of its current pricing
+    /// puzzles, and the price, in which case the action spends and recreates the slot. Otherwise,
+    /// the action doesn't use the slot, and it isn't spent if provided.
     ///
     /// Returns a condition that asserts the registry's refund announcement.
     ///
@@ -195,10 +252,13 @@ impl XchandlesRefundAction {
         .to_clvm(ctx)?;
         let action_puzzle = self.construct_puzzle(ctx)?;
 
+        let spent_slots = registry.pending_spend.spent_handle_slots.len();
         registry.insert_action_spend(ctx, Spend::new(action_puzzle, action_solution))?;
 
-        // if there's a slot, spend it
-        if let Some(slot) = slot {
+        // if the action uses the slot, spend it
+        if let Some(slot) = slot
+            && registry.pending_spend.spent_handle_slots.len() > spent_slots
+        {
             slot.spend(ctx, my_inner_puzzle_hash)?;
         }
 

@@ -9,14 +9,15 @@ use chia_sdk_types::{
 };
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
+use num_bigint::BigInt;
 
-use super::{checked_add, entry_payout};
+use super::entry_payout;
 
 use crate::{
     DriverError, RewardDistributor, RewardDistributorConstants,
     RewardDistributorCreatedAnnouncementPrefix, RewardDistributorInitiatePayoutActionLog,
     RewardDistributorReceivedMessagePrefix, RewardDistributorStateTransition, SingletonAction,
-    Slot, Spend, SpendContext,
+    Slot, Spend, SpendContext, decode_integer,
 };
 
 /// The reward distributor action that pays an entry the rewards it has earned so far.
@@ -109,30 +110,31 @@ impl RewardDistributorInitiatePayoutAction {
     ///
     /// # Errors
     ///
-    /// Returns an error if the solution can't be parsed, or with
-    /// [`DriverError::ArithmeticOverflow`] if the slot counter overflows.
+    /// Returns an error if the solution can't be parsed.
     pub fn get_log(
         ctx: &SpendContext,
         solution: NodePtr,
         changes: RewardDistributorStateTransition,
     ) -> Result<RewardDistributorInitiatePayoutActionLog, DriverError> {
-        let params = ctx.extract::<RewardDistributorInitiatePayoutActionSolution>(solution)?;
+        let (counter, (entry_payout_amount, (payout_puzzle_hash, (payout_rounding_error, rest)))) =
+            ctx.extract::<(BigInt, (u64, (Bytes32, (NodePtr, NodePtr))))>(solution)?;
+        let (shares, initial_cumulative_payout) = ctx.extract::<(u64, u128)>(rest)?;
 
         Ok(RewardDistributorInitiatePayoutActionLog {
             spent_entry_slot: RewardDistributorEntrySlotValue {
-                counter: params.slot_counter,
-                payout_puzzle_hash: params.entry_payout_puzzle_hash,
-                initial_cumulative_payout: params.entry_initial_cumulative_payout,
-                shares: params.entry_shares,
+                counter: counter.clone(),
+                payout_puzzle_hash,
+                initial_cumulative_payout,
+                shares,
             },
             created_entry_slot: RewardDistributorEntrySlotValue {
-                counter: checked_add(params.slot_counter, 1)?,
-                payout_puzzle_hash: params.entry_payout_puzzle_hash,
+                counter: counter + 1,
+                payout_puzzle_hash,
                 initial_cumulative_payout: changes.old_state.round_reward_info.cumulative_payout,
-                shares: params.entry_shares,
+                shares,
             },
-            entry_payout_amount: params.entry_payout_amount,
-            payout_rounding_error: params.payout_rounding_error,
+            entry_payout_amount,
+            payout_rounding_error: decode_integer(ctx, payout_rounding_error)?,
             changes,
         })
     }
@@ -183,7 +185,7 @@ impl RewardDistributorInitiatePayoutAction {
 
         // spend self
         let action_solution = ctx.alloc(&RewardDistributorInitiatePayoutActionSolution {
-            slot_counter: entry_slot.info.value.counter,
+            slot_counter: entry_slot.info.value.counter.clone(),
             entry_payout_amount: withdrawal_amount,
             entry_payout_puzzle_hash: entry_slot.info.value.payout_puzzle_hash,
             entry_initial_cumulative_payout: entry_slot.info.value.initial_cumulative_payout,

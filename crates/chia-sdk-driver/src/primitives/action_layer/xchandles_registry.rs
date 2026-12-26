@@ -3,11 +3,10 @@ use chia_protocol::{Bytes32, Coin, CoinSpend, SpendBundle};
 use chia_puzzle_types::singleton::{LauncherSolution, SingletonArgs, SingletonSolution};
 use chia_puzzle_types::{LineageProof, Proof};
 use chia_sdk_types::puzzles::{
-    DelegatedStateActionSolution, SlotInfo, XchandlesHandleSlotValue, XchandlesSlotNonce,
-    XchandlesUpdateSlotValue,
+    SlotInfo, XchandlesHandleSlotValue, XchandlesSlotNonce, XchandlesUpdateSlotValue,
 };
 use clvm_traits::{clvm_tuple, match_tuple};
-use clvm_utils::ToTreeHash;
+use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
 use crate::{
@@ -15,7 +14,8 @@ use crate::{
     Puzzle, SingletonAction, Spend, SpendContext, XchandlesActionLog,
     XchandlesDelegatedStateActionLog, XchandlesExecuteUpdateAction, XchandlesExpireAction,
     XchandlesExtendAction, XchandlesInitiateUpdateAction, XchandlesOracleAction,
-    XchandlesRefundAction, XchandlesRegisterAction, eve_singleton_inner_puzzle,
+    XchandlesRefundAction, XchandlesRegisterAction, XchandlesUnparsedActionLog,
+    eve_singleton_inner_puzzle, parse_singleton_solution,
 };
 
 use super::{Slot, XchandlesConstants, XchandlesRegistryInfo, XchandlesRegistryState};
@@ -133,13 +133,70 @@ impl XchandlesRegistry {
         ),
         DriverError,
     > {
+        let (new_state_and_ephemeral, action_puzzle_hash, conditions) =
+            Self::run_action(ctx, action_spend, current_state_and_ephemeral)?;
+
+        let log = Self::action_log(
+            ctx,
+            action_spend.solution,
+            action_puzzle_hash,
+            conditions,
+            (current_state_and_ephemeral.1, new_state_and_ephemeral.1),
+            constants,
+        )?
+        .ok_or(DriverError::InvalidMerkleProof)?;
+
         let mut created_handle_slots = vec![];
         let mut created_update_slots = vec![];
         let mut spent_handle_slots = vec![];
         let mut spent_update_slots = vec![];
 
-        let state = current_state_and_ephemeral.1;
+        log.extend_created_handle_slots(&mut created_handle_slots);
+        log.extend_created_update_slots(&mut created_update_slots);
+        log.extend_spent_handle_slots(&mut spent_handle_slots);
+        log.extend_spent_update_slots(&mut spent_update_slots);
 
+        Ok((
+            new_state_and_ephemeral,
+            log,
+            created_handle_slots,
+            created_update_slots,
+            spent_handle_slots,
+            spent_update_slots,
+        ))
+    }
+
+    /// Runs an action, and returns the new state, the action's puzzle hash and its conditions.
+    fn run_action(
+        ctx: &mut SpendContext,
+        action_spend: Spend,
+        current_state_and_ephemeral: (NodePtr, XchandlesRegistryState),
+    ) -> Result<((NodePtr, XchandlesRegistryState), TreeHash, NodePtr), DriverError> {
+        let actual_solution = ctx.alloc(&clvm_tuple!(
+            current_state_and_ephemeral,
+            action_spend.solution
+        ))?;
+
+        let output = ctx.run(action_spend.puzzle, actual_solution)?;
+        let (new_state_and_ephemeral, conditions) =
+            ctx.extract::<match_tuple!((NodePtr, XchandlesRegistryState), NodePtr)>(output)?;
+
+        Ok((
+            new_state_and_ephemeral,
+            ctx.tree_hash(action_spend.puzzle),
+            conditions,
+        ))
+    }
+
+    /// Parses an action that has been run. Returns [`None`] if it isn't one of the registry's actions.
+    fn action_log(
+        ctx: &mut SpendContext,
+        solution: NodePtr,
+        action_puzzle_hash: TreeHash,
+        conditions: NodePtr,
+        (old_state, new_state): (XchandlesRegistryState, XchandlesRegistryState),
+        constants: XchandlesConstants,
+    ) -> Result<Option<XchandlesActionLog>, DriverError> {
         let expire_action = XchandlesExpireAction::from_constants(&constants);
         let expire_action_hash = expire_action.tree_hash();
 
@@ -167,106 +224,67 @@ impl XchandlesRegistry {
             );
         let delegated_state_action_hash = delegated_state_action.tree_hash();
 
-        let actual_solution = ctx.alloc(&clvm_tuple!(
-            current_state_and_ephemeral,
-            action_spend.solution
-        ))?;
-
-        let output = ctx.run(action_spend.puzzle, actual_solution)?;
-        let (new_state_and_ephemeral, _) =
-            ctx.extract::<match_tuple!((NodePtr, XchandlesRegistryState), NodePtr)>(output)?;
-
-        let raw_action_hash = ctx.tree_hash(action_spend.puzzle);
-
-        let log = if raw_action_hash == extend_action_hash {
-            let action_log = XchandlesActionLog::Extend(XchandlesExtendAction::get_log(
-                ctx,
-                action_spend.solution,
-            )?);
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
-
-            action_log
-        } else if raw_action_hash == oracle_action_hash {
-            let action_log = XchandlesActionLog::Oracle(XchandlesOracleAction::get_log(
-                ctx,
-                action_spend.solution,
-            )?);
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
-
-            action_log
-        } else if raw_action_hash == initiate_update_action_hash {
-            let action_log = XchandlesActionLog::InitiateUpdate(
-                XchandlesInitiateUpdateAction::get_log(ctx, action_spend.solution, &constants)?,
-            );
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
-            action_log.extend_created_update_slots(&mut created_update_slots);
-
-            action_log
-        } else if raw_action_hash == execute_update_action_hash {
-            let action_log = XchandlesActionLog::ExecuteUpdate(
-                XchandlesExecuteUpdateAction::get_log(ctx, action_spend.solution)?,
-            );
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_spent_update_slots(&mut spent_update_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
-
-            action_log
-        } else if raw_action_hash == refund_action_hash {
-            let action_log = XchandlesActionLog::Refund(XchandlesRefundAction::get_log(
-                ctx,
-                action_spend.solution,
-            )?);
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
-
-            action_log
-        } else if raw_action_hash == expire_action_hash {
-            let action_log = XchandlesActionLog::Expire(XchandlesExpireAction::get_log(
-                ctx,
-                action_spend.solution,
-                state,
-            )?);
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
-
-            action_log
-        } else if raw_action_hash == register_action_hash {
-            let action_log = XchandlesActionLog::Register(XchandlesRegisterAction::get_log(
-                ctx,
-                action_spend.solution,
-            )?);
-            action_log.extend_spent_handle_slots(&mut spent_handle_slots);
-            action_log.extend_created_handle_slots(&mut created_handle_slots);
-
-            action_log
-        } else if raw_action_hash == delegated_state_action_hash {
-            // delegated state action has no effect on slots
-            let sol = ctx.extract::<DelegatedStateActionSolution<XchandlesRegistryState>>(
-                action_spend.solution,
-            )?;
-
+        let log = if action_puzzle_hash == extend_action_hash {
+            XchandlesActionLog::Extend(XchandlesExtendAction::get_log(ctx, solution)?)
+        } else if action_puzzle_hash == oracle_action_hash {
+            XchandlesActionLog::Oracle(XchandlesOracleAction::get_log(ctx, solution)?)
+        } else if action_puzzle_hash == initiate_update_action_hash {
+            XchandlesActionLog::InitiateUpdate(XchandlesInitiateUpdateAction::get_log(
+                ctx, solution, &constants,
+            )?)
+        } else if action_puzzle_hash == execute_update_action_hash {
+            XchandlesActionLog::ExecuteUpdate(XchandlesExecuteUpdateAction::get_log(ctx, solution)?)
+        } else if action_puzzle_hash == refund_action_hash {
+            XchandlesActionLog::Refund(XchandlesRefundAction::get_log(
+                ctx, solution, &constants, conditions,
+            )?)
+        } else if action_puzzle_hash == expire_action_hash {
+            XchandlesActionLog::Expire(XchandlesExpireAction::get_log(ctx, solution, old_state)?)
+        } else if action_puzzle_hash == register_action_hash {
+            XchandlesActionLog::Register(XchandlesRegisterAction::get_log(ctx, solution)?)
+        } else if action_puzzle_hash == delegated_state_action_hash {
             XchandlesActionLog::DelegatedState(XchandlesDelegatedStateActionLog {
-                old_state: current_state_and_ephemeral.1,
-                new_state: sol.new_state,
+                old_state,
+                new_state,
             })
         } else {
-            return Err(DriverError::InvalidMerkleProof);
+            return Ok(None);
         };
 
-        Ok((
-            new_state_and_ephemeral,
-            log,
-            created_handle_slots,
-            created_update_slots,
-            spent_handle_slots,
-            spent_update_slots,
-        ))
+        Ok(Some(log))
+    }
+
+    /// Returns the spent and created handle slots of an action that can't be parsed, except for those
+    /// that can't be represented.
+    ///
+    /// The other actions spend one handle slot and keep its expiration, so none of their handle slots
+    /// can be represented if they can't be parsed.
+    fn representable_slots(
+        ctx: &mut SpendContext,
+        solution: NodePtr,
+        action_puzzle_hash: TreeHash,
+        constants: XchandlesConstants,
+    ) -> (Vec<XchandlesHandleSlotValue>, Vec<XchandlesHandleSlotValue>) {
+        if action_puzzle_hash == XchandlesRegisterAction::from_constants(&constants).tree_hash() {
+            XchandlesRegisterAction::representable_slots(ctx, solution)
+        } else if action_puzzle_hash
+            == XchandlesExpireAction::from_constants(&constants).tree_hash()
+        {
+            XchandlesExpireAction::representable_slots(ctx, solution)
+        } else if action_puzzle_hash
+            == XchandlesExtendAction::from_constants(&constants).tree_hash()
+        {
+            XchandlesExtendAction::representable_slots(ctx, solution)
+        } else {
+            return (vec![], vec![]);
+        }
+        .unwrap_or_default()
     }
 
     /// Parses all of the actions in an action-layer inner solution into an [`XchandlesPendingSpendInfo`].
+    ///
+    /// An action that runs but can't be parsed is included as an [`XchandlesActionLog::Unparsed`]. Its
+    /// handle slots are left out if they can't be represented, and so are its update slots.
     pub fn pending_info_from_spend(
         ctx: &mut SpendContext,
         inner_solution: NodePtr,
@@ -289,19 +307,40 @@ impl XchandlesRegistry {
         )?;
 
         for raw_action in &inner_solution.action_spends {
-            let res = Self::pending_info_delta_from_spend(
-                ctx,
-                *raw_action,
-                state_incl_ephemeral,
-                constants,
-            )?;
+            let (new_state, action_puzzle_hash, conditions) =
+                Self::run_action(ctx, *raw_action, state_incl_ephemeral)?;
 
-            state_incl_ephemeral = res.0;
-            logs.push(res.1);
-            created_handle_slots.extend(res.2);
-            created_update_slots.extend(res.3);
-            spent_handle_slots.extend(res.4);
-            spent_update_slots.extend(res.5);
+            let log = match Self::action_log(
+                ctx,
+                raw_action.solution,
+                action_puzzle_hash,
+                conditions,
+                (state_incl_ephemeral.1, new_state.1),
+                constants,
+            ) {
+                Ok(log) => log.ok_or(DriverError::InvalidMerkleProof)?,
+                Err(error) => {
+                    let (spent_handle_slots, created_handle_slots) = Self::representable_slots(
+                        ctx,
+                        raw_action.solution,
+                        action_puzzle_hash,
+                        constants,
+                    );
+                    XchandlesActionLog::Unparsed(XchandlesUnparsedActionLog {
+                        action_puzzle_hash: action_puzzle_hash.into(),
+                        error: error.to_string(),
+                        spent_handle_slots,
+                        created_handle_slots,
+                    })
+                }
+            };
+
+            log.extend_created_handle_slots(&mut created_handle_slots);
+            log.extend_created_update_slots(&mut created_update_slots);
+            log.extend_spent_handle_slots(&mut spent_handle_slots);
+            log.extend_spent_update_slots(&mut spent_update_slots);
+            logs.push(log);
+            state_incl_ephemeral = new_state;
         }
 
         Ok(XchandlesPendingSpendInfo {
@@ -339,7 +378,7 @@ impl XchandlesRegistry {
             return Ok(None);
         };
 
-        let solution = ctx.extract::<SingletonSolution<NodePtr>>(solution_ptr)?;
+        let solution = parse_singleton_solution(ctx, solution_ptr)?;
         let proof = solution.lineage_proof;
 
         let pending_spend = Self::pending_info_from_spend(
@@ -716,13 +755,15 @@ impl XchandlesRegistry {
 
         for slot_value in &self.pending_spend.created_handle_slots {
             if slot_value.handle_hash < new_handle_hash
-                && slot_value.handle_hash >= left.info.value.handle_hash
+                && (slot_value.handle_hash > left.info.value.handle_hash
+                    || is_newer(slot_value, &left.info.value))
             {
                 left = self.created_handle_slot_value_to_slot(*slot_value);
             }
 
             if slot_value.handle_hash > new_handle_hash
-                && slot_value.handle_hash <= right.info.value.handle_hash
+                && (slot_value.handle_hash < right.info.value.handle_hash
+                    || is_newer(slot_value, &right.info.value))
             {
                 right = self.created_handle_slot_value_to_slot(*slot_value);
             }
@@ -738,7 +779,7 @@ impl XchandlesRegistry {
     ) -> Slot<XchandlesHandleSlotValue> {
         let mut slot = slot;
         for slot_value in &self.pending_spend.created_handle_slots {
-            if slot.info.value.handle_hash == slot_value.handle_hash {
+            if is_newer(slot_value, &slot.info.value) {
                 slot = self.created_handle_slot_value_to_slot(*slot_value);
             }
         }
@@ -746,18 +787,14 @@ impl XchandlesRegistry {
         slot
     }
 
-    /// Returns the latest version of an update slot, matched by initiator coin id, taking pending actions into account.
+    /// Returns the latest version of an update slot, taking pending actions into account.
+    ///
+    /// No action creates an update slot again after spending it, so this is always the same slot. The
+    /// same coin can initiate updates for several handles.
     pub fn actual_update_slot(
         &self,
         slot: Slot<XchandlesUpdateSlotValue>,
     ) -> Slot<XchandlesUpdateSlotValue> {
-        let mut slot = slot;
-        for slot_value in &self.pending_spend.created_update_slots {
-            if slot.info.value.update_initiator_coin_id == slot_value.update_initiator_coin_id {
-                slot = self.created_update_slot_value_to_slot(*slot_value);
-            }
-        }
-
         slot
     }
 
@@ -786,4 +823,10 @@ impl XchandlesRegistry {
 
         Ok(())
     }
+}
+
+/// Whether a slot is a later version of another one. The counter increases each time that a slot is
+/// spent and created again, but a spend doesn't always list the actions in that order.
+fn is_newer(value: &XchandlesHandleSlotValue, than: &XchandlesHandleSlotValue) -> bool {
+    value.handle_hash == than.handle_hash && value.counter > than.counter
 }

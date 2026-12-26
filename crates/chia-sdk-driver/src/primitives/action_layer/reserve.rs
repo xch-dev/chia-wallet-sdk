@@ -1,5 +1,5 @@
 use chia_protocol::{Bytes32, Coin};
-use chia_puzzle_types::{LineageProof, cat::CatArgs, singleton::SingletonSolution};
+use chia_puzzle_types::{LineageProof, cat::CatArgs};
 use chia_sdk_types::{
     conditions::CreateCoin,
     puzzles::{P2DelegatedBySingletonLayerArgs, P2DelegatedBySingletonLayerSolution},
@@ -11,7 +11,7 @@ use clvmr::{Allocator, NodePtr};
 
 use crate::{
     ActionLayer, Cat, CatInfo, CatSpend, DriverError, Layer, P2DelegatedBySingletonLayer, Spend,
-    SpendContext,
+    SpendContext, parse_singleton_solution,
 };
 
 /// A CAT that holds funds on behalf of a controller singleton.
@@ -176,6 +176,7 @@ impl Reserve {
     /// adds `condition` to the reserve's conditions. The returned puzzle quotes a `CREATE_COIN`
     /// that recreates the reserve with [`Reserveful::reserve_amount`] of the final state (index 0),
     /// followed by those conditions, just like the reserve finalizer does.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn delegated_puzzle_for_finalizer_controller<S>(
         &self,
         ctx: &mut SpendContext,
@@ -185,13 +186,14 @@ impl Reserve {
     where
         S: ToClvm<Allocator> + FromClvm<Allocator> + Clone + Reserveful,
     {
-        let controller_solution = ctx.extract::<SingletonSolution<NodePtr>>(controller_solution)?;
+        let controller_solution = parse_singleton_solution(ctx, controller_solution)?;
         let inner_solution = ActionLayer::<S, NodePtr>::parse_spend_solution(
             ctx,
             controller_solution.inner_solution,
         )?;
 
-        let mut state = (NodePtr::NIL, controller_initial_state);
+        // Only the final state is parsed, since the puzzle doesn't check the ones in between
+        let mut state = (NodePtr::NIL, ctx.alloc(&controller_initial_state)?);
         let mut reserve_conditions = Vec::new();
         for raw_action in inner_solution.action_spends {
             let actual_solution = ctx.alloc(&clvm_tuple!(state, raw_action.solution))?;
@@ -199,7 +201,7 @@ impl Reserve {
             let output = run_puzzle(ctx, raw_action.puzzle, actual_solution)?;
 
             let (new_state, conditions) =
-                ctx.extract::<match_tuple!((NodePtr, S), Vec<(i64, NodePtr)>)>(output)?;
+                ctx.extract::<match_tuple!((NodePtr, NodePtr), Vec<(i64, NodePtr)>)>(output)?;
             state = new_state;
 
             for (opcode, cond) in conditions.iter().rev() {
@@ -211,7 +213,7 @@ impl Reserve {
 
         // prepend CREATE_COIN, just like the reserve finalizer does
         // (list CREATE_COIN RESERVE_INNER_PUZZLE_HASH (f New_State) (list RESERVE_INNER_PUZZLE_HASH))
-        let new_reserve_amount = state.1.reserve_amount(0);
+        let new_reserve_amount = ctx.extract::<S>(state.1)?.reserve_amount(0);
         let cc = CreateCoin::new(
             self.inner_puzzle_hash,
             new_reserve_amount,

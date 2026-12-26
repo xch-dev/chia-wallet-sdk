@@ -17,7 +17,7 @@ use crate::{
     XchandlesRegistryReceivedMessagePrefix,
 };
 
-use super::{XchandlesExecuteUpdateActionLog, coin_id_from_owner_proof};
+use super::{super::checked_add, XchandlesExecuteUpdateActionLog, coin_id_from_owner_proof};
 
 /// The `XCHandles` action that applies an update started with
 /// [`XchandlesInitiateUpdateAction`](crate::XchandlesInitiateUpdateAction).
@@ -94,7 +94,7 @@ impl XchandlesExecuteUpdateAction {
                 solution.new_data.owner_launcher_id,
                 solution.new_data.resolved_launcher_id,
             )
-            .with_counter(spent_handle_slot.counter + 1);
+            .with_counter(checked_add(spent_handle_slot.counter, 1)?);
         let owner_coin_id = coin_id_from_owner_proof(
             solution.current_owner,
             solution.current_slot_value.owner_launcher_id,

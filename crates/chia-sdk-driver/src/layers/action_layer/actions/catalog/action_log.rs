@@ -65,8 +65,9 @@ pub struct CatalogRefundActionLog {
     pub created_slot: Option<CatalogSlotValue>,
     /// The asset id from the refunded precommit coin.
     pub registered_tail_hash: Bytes32,
-    /// The eve NFT p2 puzzle hash from the refunded precommit coin.
-    pub registered_initial_inner_puzzle_hash: Bytes32,
+    /// The eve NFT p2 puzzle hash from the refunded precommit coin, or `None` if it isn't 32 bytes
+    /// long. Such a precommit coin can't be used for a registration, but it can be refunded.
+    pub registered_initial_inner_puzzle_hash: Option<Bytes32>,
     /// The amount of the refunded precommit coin.
     pub precommit_amount: u64,
 }
@@ -96,6 +97,20 @@ pub struct CatalogDelegatedStateActionLog {
     pub new_state: CatalogRegistryState,
 }
 
+/// A `CATalog` registry action that was valid, but whose values can't be represented by the types
+/// that the SDK uses.
+///
+/// This isn't expected to be needed in practice. The slots of the action are missing from
+/// [`CatalogPendingSpendInfo`](crate::CatalogPendingSpendInfo), but the rest of the spend and the
+/// registry's state are still parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogUnparsedActionLog {
+    /// The puzzle hash of the action.
+    pub action_puzzle_hash: Bytes32,
+    /// Why the action couldn't be parsed.
+    pub error: String,
+}
+
 /// A parsed action from a `CATalog` registry spend.
 ///
 /// The logs of a pending or parsed spend are stored in
@@ -109,6 +124,8 @@ pub enum CatalogActionLog {
     Refund(CatalogRefundActionLog),
     /// A [`DelegatedStateAction`](crate::DelegatedStateAction).
     DelegatedState(CatalogDelegatedStateActionLog),
+    /// A valid action that couldn't be parsed.
+    Unparsed(CatalogUnparsedActionLog),
 }
 
 impl CatalogActionLog {
@@ -117,7 +134,7 @@ impl CatalogActionLog {
         match self {
             Self::Register(log) => log.extend_spent_slots(out),
             Self::Refund(log) => log.extend_spent_slots(out),
-            Self::DelegatedState(_) => {}
+            Self::DelegatedState(_) | Self::Unparsed(_) => {}
         }
     }
 
@@ -126,7 +143,7 @@ impl CatalogActionLog {
         match self {
             Self::Register(log) => log.extend_created_slots(out),
             Self::Refund(log) => log.extend_created_slots(out),
-            Self::DelegatedState(_) => {}
+            Self::DelegatedState(_) | Self::Unparsed(_) => {}
         }
     }
 }

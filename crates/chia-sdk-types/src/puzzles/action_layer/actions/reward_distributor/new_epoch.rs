@@ -5,7 +5,7 @@ use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::TreeHash;
 use hex_literal::hex;
 
-use crate::Mod;
+use crate::{Mod, puzzles::RewardDistributorAmount};
 
 /// Serialized reward distributor new epoch action, compiled from Rue.
 ///
@@ -83,11 +83,11 @@ pub struct RewardDistributorNewEpochActionSolution {
     /// Whether the reward slot's next epoch is initialized.
     pub slot_next_epoch_initialized: bool,
     /// Rewards of the reward slot.
-    pub slot_total_rewards: u64,
+    pub slot_total_rewards: RewardDistributorAmount,
     /// Rewards for the new epoch: the slot's rewards if the slot is for the new epoch,
     /// otherwise 0.
     #[clvm(rest)]
-    pub epoch_total_rewards: u64,
+    pub epoch_total_rewards: RewardDistributorAmount,
 }
 
 impl Mod for RewardDistributorNewEpochActionArgs {

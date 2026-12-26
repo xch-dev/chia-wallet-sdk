@@ -5,7 +5,7 @@ use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::TreeHash;
 use hex_literal::hex;
 
-use crate::Mod;
+use crate::{Mod, puzzles::RewardDistributorAmount};
 
 /// Serialized reward distributor withdraw incentives action, compiled from Rue.
 ///
@@ -79,9 +79,9 @@ pub struct RewardDistributorWithdrawIncentivesActionSolution {
     /// Clawback puzzle hash of the commitment, which receives the withdrawal.
     pub clawback_ph: Bytes32,
     /// Amount of the commitment.
-    pub committed_value: u64,
+    pub committed_value: RewardDistributorAmount,
     /// Rewards of the epoch's reward slot.
-    pub reward_slot_total_rewards: u64,
+    pub reward_slot_total_rewards: RewardDistributorAmount,
     /// Whether the reward slot's next epoch is initialized.
     #[clvm(rest)]
     pub reward_slot_next_epoch_initialized: bool,

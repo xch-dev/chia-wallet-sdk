@@ -42,6 +42,8 @@ mod reward_distributor;
 mod reward_distributor_info;
 mod reward_distributor_prefix;
 mod slot;
+#[cfg(test)]
+mod spend_parsing_tests;
 mod state_scheduler;
 mod state_scheduler_info;
 mod uniqueness_prelauncher;

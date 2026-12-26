@@ -1,4 +1,5 @@
 use chia_protocol::Bytes32;
+use chia_sdk_types::puzzles::RewardDistributorAmount;
 use clvm_traits::clvm_tuple;
 use clvm_utils::{ToTreeHash, TreeHash};
 
@@ -127,10 +128,13 @@ impl RewardDistributorReceivedMessagePrefix {
     }
 
     /// Returns the message for withdrawing a commitment of `committed_value` from the epoch starting at `reward_slot_epoch_time`.
-    pub fn withdraw_incentives(reward_slot_epoch_time: u64, committed_value: u64) -> Vec<u8> {
+    pub fn withdraw_incentives(
+        reward_slot_epoch_time: u64,
+        committed_value: impl Into<RewardDistributorAmount>,
+    ) -> Vec<u8> {
         prefix_hash(
             Self::WithdrawIncentives as u8,
-            clvm_tuple!(reward_slot_epoch_time, committed_value).tree_hash(),
+            clvm_tuple!(reward_slot_epoch_time, committed_value.into()).tree_hash(),
         )
     }
 

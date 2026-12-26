@@ -3,20 +3,21 @@ use chia_protocol::Bytes32;
 use chia_sdk_types::{
     Conditions, MAINNET_CONSTANTS, Mod, announcement_id,
     puzzles::{
-        RewardDistributorCommitIncentivesActionArgs,
+        RewardDistributorAmount, RewardDistributorCommitIncentivesActionArgs,
         RewardDistributorCommitIncentivesActionSolution, RewardDistributorCommitmentSlotValue,
         RewardDistributorRewardSlotValue, RewardDistributorSlotNonce,
     },
 };
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
+use num_bigint::BigInt;
 
 use super::checked_add;
 
 use crate::{
     DriverError, RewardDistributor, RewardDistributorCommitIncentivesActionLog,
     RewardDistributorConstants, RewardDistributorCreatedAnnouncementPrefix,
-    RewardDistributorStateTransition, SingletonAction, Slot, Spend, SpendContext,
+    RewardDistributorStateTransition, SingletonAction, Slot, Spend, SpendContext, decode_integer,
 };
 
 /// The reward distributor action that commits incentives to a future epoch.
@@ -129,65 +130,107 @@ impl RewardDistributorCommitIncentivesAction {
         changes: RewardDistributorStateTransition,
         epoch_seconds: u64,
     ) -> Result<RewardDistributorCommitIncentivesActionLog, DriverError> {
-        let params = ctx.extract::<RewardDistributorCommitIncentivesActionSolution>(solution)?;
+        let (spent_reward_slot, created_commitment_slot, created_reward_slots) =
+            Self::slots(ctx, solution, epoch_seconds)?;
 
-        let created_commitment_slot = RewardDistributorCommitmentSlotValue {
-            epoch_start: params.epoch_start,
-            clawback_ph: params.clawback_ph,
-            rewards: params.rewards_to_add,
+        Ok(RewardDistributorCommitIncentivesActionLog {
+            spent_reward_slot: spent_reward_slot.ok_or(DriverError::ArithmeticOverflow)?,
+            created_commitment_slot,
+            created_reward_slots: created_reward_slots
+                .into_iter()
+                .collect::<Option<_>>()
+                .ok_or(DriverError::ArithmeticOverflow)?,
+            changes,
+        })
+    }
+
+    /// Returns the spent reward slot, the created commitment slot, and the created reward slots. The ones
+    /// that can't be represented are [`None`].
+    ///
+    /// The rewards of a slot can be negative if the spend lists a withdrawal before the commitment that
+    /// it's for.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn slots(
+        ctx: &SpendContext,
+        solution: NodePtr,
+        epoch_seconds: u64,
+    ) -> Result<
+        (
+            Option<RewardDistributorRewardSlotValue>,
+            Option<RewardDistributorCommitmentSlotValue>,
+            Vec<Option<RewardDistributorRewardSlotValue>>,
+        ),
+        DriverError,
+    > {
+        let (slot_counter, (slot_epoch_time, (next_epoch_initialized, (slot_rewards, rest)))) =
+            ctx.extract::<(u64, (u64, (bool, (NodePtr, NodePtr))))>(solution)?;
+        let (epoch_start, (clawback_ph, rewards_to_add)) =
+            ctx.extract::<(u64, (NodePtr, NodePtr))>(rest)?;
+
+        let total_rewards = decode_integer::<BigInt>(ctx, slot_rewards)?
+            + decode_integer::<BigInt>(ctx, rewards_to_add)?;
+        let slot_rewards = ctx.extract::<RewardDistributorAmount>(slot_rewards).ok();
+        let rewards_to_add = ctx.extract::<RewardDistributorAmount>(rewards_to_add).ok();
+
+        let reward_slot = |counter, epoch_start, next_epoch_initialized, rewards| {
+            Some(RewardDistributorRewardSlotValue::new(
+                counter,
+                epoch_start,
+                next_epoch_initialized,
+                rewards?,
+            ))
         };
 
-        let epochs =
-            Self::epochs_to_target(params.slot_epoch_time, params.epoch_start, epoch_seconds)?;
-        let counter = checked_add(params.slot_counter, 1)?;
+        let spent_reward_slot = reward_slot(
+            slot_counter,
+            slot_epoch_time,
+            next_epoch_initialized,
+            slot_rewards,
+        );
+
+        // The puzzle accepts any clawback puzzle hash
+        let created_commitment_slot = ctx
+            .extract::<Bytes32>(clawback_ph)
+            .ok()
+            .zip(rewards_to_add)
+            .map(|(clawback_ph, rewards)| {
+                RewardDistributorCommitmentSlotValue::new(epoch_start, clawback_ph, rewards)
+            });
+
+        let epochs = Self::epochs_to_target(slot_epoch_time, epoch_start, epoch_seconds)?;
+        let counter = checked_add(slot_counter, 1)?;
 
         let created_reward_slots = if epochs == 0 {
-            vec![RewardDistributorRewardSlotValue {
+            vec![reward_slot(
                 counter,
-                epoch_start: params.epoch_start,
-                next_epoch_initialized: params.slot_next_epoch_initialized,
-                rewards: checked_add(params.slot_total_rewards, params.rewards_to_add)?,
-            }]
+                epoch_start,
+                next_epoch_initialized,
+                u64::try_from(total_rewards).ok().map(Into::into),
+            )]
         } else {
             let mut created_reward_slots = vec![
-                RewardDistributorRewardSlotValue {
-                    counter,
-                    epoch_start: params.slot_epoch_time,
-                    next_epoch_initialized: true,
-                    rewards: params.slot_total_rewards,
-                },
-                RewardDistributorRewardSlotValue {
-                    counter: 0,
-                    epoch_start: params.epoch_start,
-                    next_epoch_initialized: false,
-                    rewards: params.rewards_to_add,
-                },
+                reward_slot(counter, slot_epoch_time, true, slot_rewards),
+                reward_slot(0, epoch_start, false, rewards_to_add),
             ];
 
             // Every epoch here starts before `epoch_start`, so this can't overflow.
             created_reward_slots.extend((1..epochs).map(|epoch| {
-                RewardDistributorRewardSlotValue {
-                    counter: 0,
-                    epoch_start: params.slot_epoch_time + epoch * epoch_seconds,
-                    next_epoch_initialized: true,
-                    rewards: 0,
-                }
+                reward_slot(
+                    0,
+                    slot_epoch_time + epoch * epoch_seconds,
+                    true,
+                    Some(0.into()),
+                )
             }));
 
             created_reward_slots
         };
 
-        Ok(RewardDistributorCommitIncentivesActionLog {
-            spent_reward_slot: RewardDistributorRewardSlotValue {
-                counter: params.slot_counter,
-                epoch_start: params.slot_epoch_time,
-                next_epoch_initialized: params.slot_next_epoch_initialized,
-                rewards: params.slot_total_rewards,
-            },
+        Ok((
+            spent_reward_slot,
             created_commitment_slot,
             created_reward_slots,
-            changes,
-        })
+        ))
     }
 
     /// Commits `rewards_to_add` to the epoch starting at `epoch_start` in the pending spend of
@@ -223,11 +266,8 @@ impl RewardDistributorCommitIncentivesAction {
             self.epoch_seconds,
         )?;
 
-        let new_commitment_slot_value = RewardDistributorCommitmentSlotValue {
-            epoch_start,
-            clawback_ph,
-            rewards: rewards_to_add,
-        };
+        let new_commitment_slot_value =
+            RewardDistributorCommitmentSlotValue::new(epoch_start, clawback_ph, rewards_to_add);
 
         // calculate announcement
         let commit_reward_announcement =
@@ -240,10 +280,10 @@ impl RewardDistributorCommitIncentivesAction {
             slot_counter: reward_slot.info.value.counter,
             slot_epoch_time: reward_slot.info.value.epoch_start,
             slot_next_epoch_initialized: reward_slot.info.value.next_epoch_initialized,
-            slot_total_rewards: reward_slot.info.value.rewards,
+            slot_total_rewards: reward_slot.info.value.rewards_amount(),
             epoch_start,
             clawback_ph,
-            rewards_to_add,
+            rewards_to_add: rewards_to_add.into(),
         })?;
         let action_puzzle = self.construct_puzzle(ctx)?;
 

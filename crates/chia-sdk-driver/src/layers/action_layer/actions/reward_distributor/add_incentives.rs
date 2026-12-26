@@ -12,7 +12,7 @@ use super::bps_of;
 use crate::{
     DriverError, RewardDistributor, RewardDistributorAddIncentivesActionLog,
     RewardDistributorConstants, RewardDistributorCreatedAnnouncementPrefix,
-    RewardDistributorStateTransition, SingletonAction, Spend, SpendContext,
+    RewardDistributorStateTransition, SingletonAction, Spend, SpendContext, decode_integer,
 };
 
 /// The reward distributor action that adds incentives to the current epoch.
@@ -73,11 +73,11 @@ impl RewardDistributorAddIncentivesAction {
         solution: NodePtr,
         changes: RewardDistributorStateTransition,
     ) -> Result<RewardDistributorAddIncentivesActionLog, DriverError> {
-        let solution = ctx.extract::<RewardDistributorAddIncentivesActionSolution>(solution)?;
+        let (amount, manager_fee) = ctx.extract::<(NodePtr, u64)>(solution)?;
 
         Ok(RewardDistributorAddIncentivesActionLog {
-            amount: solution.amount,
-            manager_fee: solution.manager_fee,
+            amount: decode_integer(ctx, amount)?,
+            manager_fee,
             changes,
         })
     }

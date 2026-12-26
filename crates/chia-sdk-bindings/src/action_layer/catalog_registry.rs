@@ -9,7 +9,7 @@ use chia_sdk_driver::{
     CatalogPrecommitValue as DriverCatalogPrecommitValue, CatalogRefundAction,
     CatalogRefundActionLog, CatalogRegisterAction, CatalogRegisterActionLog,
     CatalogRegistry as SdkCatalogRegistry, CatalogRegistryConstants, CatalogRegistryState,
-    DelegatedStateAction, Offer, PrecommitCoin, SpendContext,
+    CatalogUnparsedActionLog, DelegatedStateAction, Offer, PrecommitCoin, SpendContext,
     launch_catalog_registry as driver_launch_catalog_registry,
 };
 use chia_sdk_types::{
@@ -238,6 +238,7 @@ pub struct CatalogActionLog {
     pub register: Option<CatalogRegisterActionLog>,
     pub refund: Option<CatalogRefundActionLog>,
     pub delegated_state: Option<CatalogDelegatedStateActionLog>,
+    pub unparsed: Option<CatalogUnparsedActionLog>,
 }
 
 impl From<SdkCatalogActionLog> for CatalogActionLog {
@@ -247,6 +248,7 @@ impl From<SdkCatalogActionLog> for CatalogActionLog {
             register: None,
             refund: None,
             delegated_state: None,
+            unparsed: None,
         };
 
         match log {
@@ -261,6 +263,10 @@ impl From<SdkCatalogActionLog> for CatalogActionLog {
             SdkCatalogActionLog::DelegatedState(payload) => {
                 result.kind = "DelegatedState".to_string();
                 result.delegated_state = Some(payload);
+            }
+            SdkCatalogActionLog::Unparsed(payload) => {
+                result.kind = "Unparsed".to_string();
+                result.unparsed = Some(payload);
             }
         }
 
@@ -592,6 +598,7 @@ mod tests {
         assert_eq!(log.register.is_some(), kind == "Register");
         assert_eq!(log.refund.is_some(), kind == "Refund");
         assert_eq!(log.delegated_state.is_some(), kind == "DelegatedState");
+        assert_eq!(log.unparsed.is_some(), kind == "Unparsed");
     }
 
     #[test]
@@ -616,7 +623,7 @@ mod tests {
             spent_slot: Some(slot(1)),
             created_slot: None,
             registered_tail_hash: b32(2),
-            registered_initial_inner_puzzle_hash: b32(3),
+            registered_initial_inner_puzzle_hash: Some(b32(3)),
             precommit_amount: 4,
         }));
         assert_only_catalog_kind(&refund, "Refund");
@@ -634,6 +641,13 @@ mod tests {
             },
         ));
         assert_only_catalog_kind(&delegated, "DelegatedState");
+
+        let unparsed =
+            CatalogActionLog::from(SdkCatalogActionLog::Unparsed(CatalogUnparsedActionLog {
+                action_puzzle_hash: b32(1),
+                error: "error".to_string(),
+            }));
+        assert_only_catalog_kind(&unparsed, "Unparsed");
     }
 
     #[test]

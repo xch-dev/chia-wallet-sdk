@@ -145,7 +145,7 @@
       "pricing_puzzle_hash": "Bytes32",
       "pricing_solution": "XchandlesPricingSolution",
       "handle": "String",
-      "secret": "Bytes32",
+      "secret": "Option<Bytes32>",
       "owner_launcher_id": "Bytes32",
       "resolved_launcher_id": "Bytes32"
     }
@@ -180,7 +180,7 @@
       "owner_full_puzzle_hash": "Bytes32",
       "resolved_full_puzzle_hash": "Option<Bytes32>",
       "owner_inner_puzzle_hash": "Bytes32",
-      "resolved_inner_puzzle_hash": "Bytes32"
+      "resolved_inner_puzzle_hash": "Option<Bytes32>"
     }
   },
   "XchandlesInitiateUpdateActionLog": {
@@ -189,7 +189,7 @@
     "fields": {
       "spent_slot": "XchandlesHandleSlotValue",
       "created_handle_slot": "XchandlesHandleSlotValue",
-      "created_update_slot": "XchandlesUpdateSlotValue",
+      "created_update_slot": "Option<XchandlesUpdateSlotValue>",
       "initiator_coin_id": "Bytes32"
     }
   },
@@ -213,9 +213,9 @@
     "fields": {
       "spent_slot": "Option<XchandlesHandleSlotValue>",
       "created_slot": "Option<XchandlesHandleSlotValue>",
-      "precommit_value": "XchandlesPrecommitValueLog",
-      "precommitted_total_price": "u64",
-      "precommitted_registered_time": "u64"
+      "precommit_value": "Option<XchandlesPrecommitValueLog>",
+      "precommitted_total_price": "Option<u64>",
+      "precommitted_registered_time": "Option<u64>"
     }
   },
   "XchandlesRegisterActionLog": {
@@ -244,6 +244,16 @@
       "new_state": "XchandlesRegistryState"
     }
   },
+  "XchandlesUnparsedActionLog": {
+    "type": "class",
+    "remote": true,
+    "fields": {
+      "action_puzzle_hash": "Bytes32",
+      "error": "String",
+      "spent_handle_slots": "Vec<XchandlesHandleSlotValue>",
+      "created_handle_slots": "Vec<XchandlesHandleSlotValue>"
+    }
+  },
   "XchandlesActionLog": {
     "type": "class",
     "fields": {
@@ -255,7 +265,8 @@
       "execute_update": "Option<XchandlesExecuteUpdateActionLog>",
       "refund": "Option<XchandlesRefundActionLog>",
       "register": "Option<XchandlesRegisterActionLog>",
-      "delegated_state": "Option<XchandlesDelegatedStateActionLog>"
+      "delegated_state": "Option<XchandlesDelegatedStateActionLog>",
+      "unparsed": "Option<XchandlesUnparsedActionLog>"
     }
   },
   "XchandlesHandleSlot": {

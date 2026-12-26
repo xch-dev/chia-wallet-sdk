@@ -5,9 +5,10 @@ use chia_sdk_types::{
     Conditions, Mod, announcement_id,
     puzzles::{
         DefaultCatMakerArgs, PrecommitSpendMode, PuzzleAndSolution, SlotNeigborsInfo,
-        XchandlesFactorPricingPuzzleArgs, XchandlesHandleSlotValue, XchandlesNewDataPuzzleHashes,
-        XchandlesOtherPrecommitData, XchandlesPricingSolution, XchandlesRegisterActionArgs,
-        XchandlesRegisterActionSolution, XchandlesRestOfSlot, XchandlesSlotNonce,
+        XchandlesDataValue, XchandlesFactorPricingPuzzleArgs, XchandlesHandleSlotValue,
+        XchandlesNewDataPuzzleHashes, XchandlesOtherPrecommitData, XchandlesPricingSolution,
+        XchandlesRegisterActionArgs, XchandlesRegisterActionSolution, XchandlesRestOfSlot,
+        XchandlesSlotNonce,
     },
 };
 use clvm_traits::ToClvm;
@@ -21,8 +22,8 @@ use crate::{
 };
 
 use super::{
-    XchandlesExpirePricingPuzzle, XchandlesPrecommitValueLog, XchandlesRegisterActionLog,
-    run_pricing_output,
+    super::checked_add, XchandlesExpirePricingPuzzle, XchandlesPrecommitValueLog,
+    XchandlesRegisterActionLog, new_expiration, parse_pricing_solution, run_pricing_output,
 };
 
 /// The `XCHandles` action that registers a new handle.
@@ -64,7 +65,88 @@ impl SingletonAction<XchandlesRegistry> for XchandlesRegisterAction {
     }
 }
 
+/// The values of a neighbor slot that aren't in [`SlotNeigborsInfo`]: the counter, the hash of its
+/// other neighbor, the expiration, and the owner and resolved launcher ids.
+type RestOfSlot = (u64, (Bytes32, (NodePtr, XchandlesDataValue)));
+
 impl XchandlesRegisterAction {
+    /// Returns the spent and created slots that can be represented, for a registration that can't be
+    /// parsed by [`XchandlesRegisterAction::get_log`].
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn representable_slots(
+        ctx: &mut SpendContext,
+        solution: NodePtr,
+    ) -> Result<(Vec<XchandlesHandleSlotValue>, Vec<XchandlesHandleSlotValue>), DriverError> {
+        let (handle_hash, (neighbors, (_, (pricing, (left, (right, (_, precommit))))))) = ctx
+            .extract::<(
+                Bytes32,
+                (
+                    SlotNeigborsInfo,
+                    (
+                        NodePtr,
+                        (
+                            PuzzleAndSolution<NodePtr, NodePtr>,
+                            (
+                                RestOfSlot,
+                                (RestOfSlot, (NodePtr, XchandlesOtherPrecommitData<NodePtr>)),
+                            ),
+                        ),
+                    ),
+                ),
+            )>(solution)?;
+
+        let mut spent = Vec::new();
+        let mut created = Vec::new();
+
+        let (counter, (left_left, (expiration, data))) = left;
+        if let Ok(expiration) = ctx.extract::<u64>(expiration) {
+            let mut slot = XchandlesHandleSlotValue::new(
+                counter,
+                neighbors.left_value,
+                left_left,
+                neighbors.right_value,
+                expiration,
+                data.owner_launcher_id,
+                data.resolved_launcher_id,
+            );
+            spent.push(slot);
+            slot.counter = checked_add(counter, 1)?;
+            slot.neighbors.right_value = handle_hash;
+            created.push(slot);
+        }
+
+        if let Some(expiration) = new_expiration(ctx, &pricing) {
+            created.push(XchandlesHandleSlotValue::new(
+                0,
+                handle_hash,
+                neighbors.left_value,
+                neighbors.right_value,
+                expiration,
+                precommit.launcher_ids.owner_launcher_id,
+                precommit.launcher_ids.resolved_launcher_id,
+            ));
+        }
+
+        let (counter, (right_right, (expiration, data))) = right;
+        if let Ok(expiration) = ctx.extract::<u64>(expiration) {
+            let mut slot = XchandlesHandleSlotValue::new(
+                counter,
+                neighbors.right_value,
+                neighbors.left_value,
+                right_right,
+                expiration,
+                data.owner_launcher_id,
+                data.resolved_launcher_id,
+            );
+            spent.push(slot);
+            slot.counter = checked_add(counter, 1)?;
+            slot.neighbors.left_value = handle_hash;
+            created.push(slot);
+        }
+
+        Ok((spent, created))
+    }
+
     /// Creates the curried arguments of the action puzzle.
     pub fn new_args(
         launcher_id: Bytes32,
@@ -113,7 +195,7 @@ impl XchandlesRegisterAction {
             NodePtr,
             NodePtr,
             NodePtr,
-            Bytes32,
+            NodePtr,
         >>(solution)?;
 
         let spent_left_slot = XchandlesHandleSlotValue::new(
@@ -136,7 +218,7 @@ impl XchandlesRegisterAction {
         );
 
         let pricing_solution =
-            ctx.extract::<XchandlesPricingSolution>(solution.pricing_puzzle_and_solution.solution)?;
+            parse_pricing_solution(ctx, solution.pricing_puzzle_and_solution.solution)?;
 
         let (total_price, registered_time) = run_pricing_output(
             ctx,
@@ -145,7 +227,7 @@ impl XchandlesRegisterAction {
         )?;
 
         let created_left_slot = XchandlesHandleSlotValue::new(
-            solution.left_rest_of_slot.this_counter + 1,
+            checked_add(solution.left_rest_of_slot.this_counter, 1)?,
             solution.neighbors.left_value,
             solution.left_rest_of_slot.this_this_value,
             solution.handle_hash,
@@ -158,7 +240,7 @@ impl XchandlesRegisterAction {
             solution.handle_hash,
             solution.neighbors.left_value,
             solution.neighbors.right_value,
-            pricing_solution.buy_time + registered_time,
+            checked_add(pricing_solution.buy_time, registered_time)?,
             solution.other_precommit_data.launcher_ids.owner_launcher_id,
             solution
                 .other_precommit_data
@@ -166,7 +248,7 @@ impl XchandlesRegisterAction {
                 .resolved_launcher_id,
         );
         let created_right_slot = XchandlesHandleSlotValue::new(
-            solution.right_rest_of_slot.this_counter + 1,
+            checked_add(solution.right_rest_of_slot.this_counter, 1)?,
             solution.neighbors.right_value,
             solution.handle_hash,
             solution.right_rest_of_slot.this_this_value,
@@ -187,7 +269,8 @@ impl XchandlesRegisterAction {
             pricing_puzzle_hash,
             pricing_solution,
             handle,
-            solution.other_precommit_data.refund_and_secret.secret,
+            ctx.extract(solution.other_precommit_data.refund_and_secret.secret)
+                .ok(),
             solution.other_precommit_data.launcher_ids.owner_launcher_id,
             solution
                 .other_precommit_data

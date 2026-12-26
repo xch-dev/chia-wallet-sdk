@@ -5,7 +5,7 @@ use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::TreeHash;
 use hex_literal::hex;
 
-use crate::Mod;
+use crate::{Mod, puzzles::RewardDistributorAmount};
 
 /// Serialized reward distributor commit incentives action, compiled from Rue.
 ///
@@ -91,14 +91,16 @@ pub struct RewardDistributorCommitIncentivesActionSolution {
     /// Whether the spent reward slot's next epoch is initialized.
     pub slot_next_epoch_initialized: bool,
     /// Rewards of the spent reward slot.
-    pub slot_total_rewards: u64,
+    pub slot_total_rewards: RewardDistributorAmount,
     /// Start of the epoch the rewards are committed to.
     pub epoch_start: u64,
     /// Puzzle hash allowed to withdraw the commitment before the epoch starts.
+    ///
+    /// The puzzle doesn't check its length.
     pub clawback_ph: Bytes32,
     /// Amount committed. Must be positive.
     #[clvm(rest)]
-    pub rewards_to_add: u64,
+    pub rewards_to_add: RewardDistributorAmount,
 }
 
 impl Mod for RewardDistributorCommitIncentivesActionArgs {

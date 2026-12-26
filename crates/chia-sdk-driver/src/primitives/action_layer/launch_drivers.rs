@@ -897,12 +897,7 @@ pub fn launch_reward_distributor(
 
     let target_inner_puzzle_hash = target_info.clone().inner_puzzle_hash();
 
-    let slot_value = RewardDistributorRewardSlotValue {
-        counter: 0,
-        epoch_start: first_epoch_start,
-        next_epoch_initialized: false,
-        rewards: 0,
-    };
+    let slot_value = RewardDistributorRewardSlotValue::new(0, first_epoch_start, false, 0);
     let slot_info = SlotInfo::<RewardDistributorRewardSlotValue>::from_value(
         launcher_id,
         RewardDistributorSlotNonce::REWARD.to_u64(),
@@ -1034,6 +1029,7 @@ mod tests {
         XchandlesExpireAction, XchandlesExpirePricingPuzzle, XchandlesExtendAction,
         XchandlesInitiateUpdateAction, XchandlesOracleAction, XchandlesPrecommitValue,
         XchandlesRefundAction, XchandlesRegisterAction, XchandlesRegistryReceivedMessagePrefix,
+        run_pricing_output,
     };
 
     use super::*;
@@ -1246,11 +1242,12 @@ mod tests {
             .find(|s| s.info.value.asset_id == tail_hash.into());
 
         let mut catalog = catalog;
+        let slot_used = reg_amount == catalog.info.state.registration_price;
         let secure_cond = catalog.new_action::<CatalogRefundAction>().spend(
             ctx,
             &mut catalog,
             tail_hash.into(),
-            slot.map(|s| s.info.value.neighbors),
+            None,
             &precommit_coin,
             slot.cloned(),
         )?;
@@ -1258,7 +1255,8 @@ mod tests {
         // check refund action created/spent slots function
         let mut created_slots = catalog.pending_spend.created_slots.clone();
         let spent_slots = catalog.pending_spend.spent_slots.clone();
-        if let Some(slot) = slot {
+        // The slot is only used if the precommit coin could have been used to register the CAT
+        if let Some(slot) = slot.filter(|_| slot_used) {
             assert_eq!(created_slots.len(), 1);
 
             created_slots[0].counter -= 1; // created slot will have its counter increased by 1
@@ -1738,6 +1736,24 @@ mod tests {
             &[user_bls.sk.clone(), minter2_bls.sk.clone()],
         )?;
 
+        // b and c - the amount is wrong, and the tail hash has already been registered
+        let (catalog, payment_cat) = test_refund_for_catalog(
+            ctx,
+            &mut sim,
+            &mut benchmark,
+            "refund_amount_wrong_already_registered",
+            catalog.info.state.registration_price + 1,
+            payment_cat,
+            Some(tail),
+            catalog,
+            &catalog_constants,
+            &slots,
+            user_bls.puzzle_hash,
+            minter_p2,
+            minter_bls.puzzle_hash,
+            &[user_bls.sk.clone(), minter_bls.sk.clone()],
+        )?;
+
         // c - the tail hash has already been registered
         let (_catalog, _payment_cat) = test_refund_for_catalog(
             ctx,
@@ -1848,7 +1864,12 @@ mod tests {
         )?;
 
         let mut registry = registry;
-        let used_slot_value_hash = slot.clone().map(|s| s.info.value_hash);
+        // The slot is only used if the precommit coin could have been used to register the handle
+        let (price, _) = run_pricing_output(ctx, pricing_puzzle, pricing_solution)?;
+        let used_slot = slot
+            .as_ref()
+            .filter(|_| payment_cat_amount == price)
+            .map(|slot| slot.info.value);
         let secure_cond = registry.new_action::<XchandlesRefundAction>().spend(
             ctx,
             &mut registry,
@@ -1857,15 +1878,10 @@ mod tests {
             pricing_solution,
             slot,
         )?;
-        if let Some(used_slot_value_hash) = used_slot_value_hash {
-            assert_eq!(
-                used_slot_value_hash,
-                registry.pending_spend.spent_handle_slots
-                    [registry.pending_spend.spent_handle_slots.len() - 1]
-                    .tree_hash()
-                    .into()
-            );
-        }
+        assert_eq!(
+            registry.pending_spend.spent_handle_slots,
+            used_slot.into_iter().collect::<Vec<_>>()
+        );
 
         let (new_registry, _) = registry.finish_spend(ctx)?;
 
@@ -2807,6 +2823,25 @@ mod tests {
                 &user_bls.sk,
             )?;
 
+            // b and d - the amount is wrong, and the handle has already been registered
+            (registry, payment_cat) = test_refund_for_xchandles(
+                ctx,
+                &mut sim,
+                &mut benchmark,
+                "refund_amount_wrong_already_registered",
+                &existing_handle,
+                pricing_puzzle,
+                existing_handle_pricing_solution,
+                Some(existing_slot.clone()),
+                payment_cat,
+                existing_handle_expected_price + 1,
+                registry,
+                minter_p2,
+                minter_bls.puzzle_hash,
+                &minter_bls.sk,
+                &user_bls.sk,
+            )?;
+
             // d - the handle has already been registered
             (registry, payment_cat) = test_refund_for_xchandles(
                 ctx,
@@ -3574,7 +3609,7 @@ mod tests {
                     manager_singleton_inner_puzzle_hash,
                 )?;
             let entry1_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
             registry = registry.finish_spend(ctx, vec![])?.0;
@@ -3605,7 +3640,7 @@ mod tests {
                     None,
                 )?;
             let entry1_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
             registry = registry.finish_spend(ctx, vec![])?.0;
@@ -3842,7 +3877,7 @@ mod tests {
                     )?
             };
             let entry1_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
             registry = registry.finish_spend(ctx, vec![])?.0;
@@ -4327,7 +4362,7 @@ mod tests {
                     manager_singleton_inner_puzzle_hash,
                 )?;
             let entry2_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
 
@@ -4354,7 +4389,7 @@ mod tests {
                 .new_action::<RewardDistributorStakeAction>()
                 .spend_for_cat_mode(ctx, &mut registry, offered_cat2, nft2_bls.puzzle_hash, None)?;
             let entry2_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
 
@@ -4368,7 +4403,7 @@ mod tests {
                     Some(entry2_slot),
                 )?;
             let entry2_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[1],
+                registry.pending_spend.created_entry_slots[1].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
             let cat3_deposit = registry.created_slot_value_to_slot(
@@ -4582,7 +4617,7 @@ mod tests {
                         dl_inner_puzzle_hash.into(),
                     )?;
                 let entry2_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[0],
+                    registry.pending_spend.created_entry_slots[0].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
 
@@ -4608,7 +4643,7 @@ mod tests {
                         dl_inner_puzzle_hash.into(),
                     )?;
                 let entry3_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[1],
+                    registry.pending_spend.created_entry_slots[1].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
 
@@ -4634,7 +4669,7 @@ mod tests {
                         None,
                     )?;
                 let entry2_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[0],
+                    registry.pending_spend.created_entry_slots[0].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
                 let (sec_conds3, notarized_payments3, locked_nfts3) = registry
@@ -4648,7 +4683,7 @@ mod tests {
                         None,
                     )?;
                 let entry3_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[1],
+                    registry.pending_spend.created_entry_slots[1].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
 
@@ -4806,7 +4841,7 @@ mod tests {
                         dl_inner_puzzle_hash.into(),
                     )?;
                 entry3_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[0],
+                    registry.pending_spend.created_entry_slots[0].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
                 nft3_deposit = registry.created_slot_value_to_slot(
@@ -4951,11 +4986,11 @@ mod tests {
                         dl_inner_puzzle_hash.into(),
                     )?;
                 entry2_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[0],
+                    registry.pending_spend.created_entry_slots[0].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
                 entry3_slot = registry.created_slot_value_to_slot(
-                    registry.pending_spend.created_entry_slots[1],
+                    registry.pending_spend.created_entry_slots[1].clone(),
                     RewardDistributorSlotNonce::ENTRY,
                 );
                 nft2_deposit = registry.created_slot_value_to_slot(
@@ -5088,7 +5123,7 @@ mod tests {
                     cat3_deposit,
                 )?;
             let new_entry2_slot = registry.created_slot_value_to_slot(
-                registry.pending_spend.created_entry_slots[0],
+                registry.pending_spend.created_entry_slots[0].clone(),
                 RewardDistributorSlotNonce::ENTRY,
             );
             assert_eq!(new_entry2_slot.info.value.shares, 2);

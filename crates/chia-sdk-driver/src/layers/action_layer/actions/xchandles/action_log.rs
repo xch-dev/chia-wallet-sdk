@@ -1,12 +1,13 @@
 use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::singleton::SingletonArgs;
 use chia_sdk_types::puzzles::{
-    CompactCoinProof, XchandlesHandleSlotValue, XchandlesPricingSolution, XchandlesUpdateSlotValue,
+    CompactCoinProof, PuzzleAndSolution, XchandlesHandleSlotValue, XchandlesPricingSolution,
+    XchandlesUpdateSlotValue,
 };
 use clvm_traits::FromClvm;
 use clvmr::NodePtr;
 
-use crate::{DriverError, SpendContext, XchandlesRegistryState};
+use crate::{DriverError, SpendContext, XchandlesRegistryState, decode_integer};
 
 /// The revealed [`XchandlesPrecommitValue`](crate::XchandlesPrecommitValue) of a precommit coin
 /// used by an `XCHandles` register, expire, or refund action.
@@ -20,8 +21,9 @@ pub struct XchandlesPrecommitValueLog {
     pub pricing_solution: XchandlesPricingSolution,
     /// The handle.
     pub handle: String,
-    /// The secret used to hide the handle in the precommit coin's puzzle hash.
-    pub secret: Bytes32,
+    /// The secret used to hide the handle in the precommit coin's puzzle hash, or `None` if it isn't
+    /// 32 bytes long. The puzzles accept any value.
+    pub secret: Option<Bytes32>,
     /// The launcher id of the singleton that owns the handle.
     pub owner_launcher_id: Bytes32,
     /// The launcher id of the singleton the handle resolves to.
@@ -36,7 +38,7 @@ impl XchandlesPrecommitValueLog {
         pricing_puzzle_hash: Bytes32,
         pricing_solution: XchandlesPricingSolution,
         handle: String,
-        secret: Bytes32,
+        secret: Option<Bytes32>,
         owner_launcher_id: Bytes32,
         resolved_launcher_id: Bytes32,
     ) -> Self {
@@ -60,6 +62,22 @@ struct XchandlesPricingOutput {
     registered_time: u64,
 }
 
+/// Parses the solution of an `XCHandles` pricing puzzle.
+pub(super) fn parse_pricing_solution(
+    ctx: &SpendContext,
+    solution: NodePtr,
+) -> Result<XchandlesPricingSolution, DriverError> {
+    let (buy_time, (current_expiration, (handle, num_periods))) =
+        ctx.extract::<(u64, (u64, (NodePtr, NodePtr)))>(solution)?;
+
+    Ok(XchandlesPricingSolution {
+        buy_time,
+        current_expiration,
+        handle: ctx.extract::<String>(handle)?,
+        num_periods: decode_integer(ctx, num_periods)?,
+    })
+}
+
 /// Runs an `XCHandles` pricing puzzle with `solution` and returns `(total_price, registered_time)`.
 ///
 /// `registered_time` is the number of seconds the handle is registered for.
@@ -75,6 +93,18 @@ pub fn run_pricing_output(
     let output = ctx.run(puzzle, solution)?;
     let output = ctx.extract::<XchandlesPricingOutput>(output)?;
     Ok((output.total_price, output.registered_time))
+}
+
+/// Computes the expiration of a new registration, or returns [`None`] if it can't be represented.
+/// The buy time can be negative, since consensus ignores a negative absolute time.
+pub(super) fn new_expiration(
+    ctx: &mut SpendContext,
+    pricing: &PuzzleAndSolution<NodePtr, NodePtr>,
+) -> Option<u64> {
+    let (buy_time, _) = ctx.extract::<(NodePtr, NodePtr)>(pricing.solution).ok()?;
+    let buy_time = decode_integer::<i128>(ctx, buy_time).ok()?;
+    let (_, registered_time) = run_pricing_output(ctx, pricing.puzzle, pricing.solution).ok()?;
+    u64::try_from(buy_time.checked_add(registered_time.into())?).ok()
 }
 
 /// Computes the coin id of a singleton with launcher id `owner_launcher_id` from a
@@ -155,8 +185,9 @@ pub struct XchandlesExpireActionLog {
     pub resolved_full_puzzle_hash: Option<Bytes32>,
     /// The inner puzzle hash of the new owner singleton.
     pub owner_inner_puzzle_hash: Bytes32,
-    /// The inner puzzle hash of the new resolved singleton.
-    pub resolved_inner_puzzle_hash: Bytes32,
+    /// The inner puzzle hash of the new resolved singleton. It's `None` if it isn't 32 bytes long, since
+    /// the puzzle ignores it if the resolved singleton is the owner.
+    pub resolved_inner_puzzle_hash: Option<Bytes32>,
 }
 
 impl XchandlesExpireActionLog {
@@ -179,7 +210,10 @@ pub struct XchandlesInitiateUpdateActionLog {
     /// The recreated handle slot, which only has its counter incremented.
     pub created_handle_slot: XchandlesHandleSlotValue,
     /// The new update slot, which stores the pending owner and resolved launcher ids.
-    pub created_update_slot: XchandlesUpdateSlotValue,
+    ///
+    /// It's `None` if it can't be represented, because the new launcher ids aren't 32 bytes long or the
+    /// minimum height is too large.
+    pub created_update_slot: Option<XchandlesUpdateSlotValue>,
     /// The coin id of the current owner singleton that initiated the update.
     pub initiator_coin_id: Bytes32,
 }
@@ -197,7 +231,7 @@ impl XchandlesInitiateUpdateActionLog {
 
     /// Appends the update slots created by this action to `out`.
     pub fn extend_created_update_slots(&self, out: &mut Vec<XchandlesUpdateSlotValue>) {
-        out.push(self.created_update_slot);
+        out.extend(self.created_update_slot);
     }
 }
 
@@ -243,16 +277,26 @@ impl XchandlesExecuteUpdateActionLog {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XchandlesRefundActionLog {
     /// The handle slot spent by the refund, if any.
+    ///
+    /// It's only set if the precommit coin could otherwise be used for a registration. If not, the
+    /// refund doesn't spend a slot, even if its solution has one. It's also `None` if the refund spends
+    /// a slot that can't be represented, such as one with a negative expiration.
     pub spent_slot: Option<XchandlesHandleSlotValue>,
     /// The recreated handle slot, which is [`spent_slot`](Self::spent_slot) with its counter
     /// incremented.
     pub created_slot: Option<XchandlesHandleSlotValue>,
     /// The revealed value of the refunded precommit coin.
-    pub precommit_value: XchandlesPrecommitValueLog,
-    /// The price computed by the precommitted pricing puzzle and solution.
-    pub precommitted_total_price: u64,
-    /// The registration time computed by the precommitted pricing puzzle and solution.
-    pub precommitted_registered_time: u64,
+    ///
+    /// The puzzle doesn't need it to be a valid registration, so this is `None` if it can't be
+    /// parsed, for example if the handle isn't valid UTF-8 or the pricing solution is for another
+    /// pricing puzzle.
+    pub precommit_value: Option<XchandlesPrecommitValueLog>,
+    /// The price computed by the precommitted pricing puzzle and solution, or `None` if the output of
+    /// the puzzle isn't a price and a registration time.
+    pub precommitted_total_price: Option<u64>,
+    /// The registration time computed by the precommitted pricing puzzle and solution, or `None` if
+    /// the output of the puzzle isn't a price and a registration time.
+    pub precommitted_registered_time: Option<u64>,
 }
 
 impl XchandlesRefundActionLog {
@@ -330,6 +374,26 @@ pub struct XchandlesDelegatedStateActionLog {
 
 impl XchandlesDelegatedStateActionLog {}
 
+/// An `XCHandles` registry action that was valid, but whose values can't be represented by the types
+/// that the SDK uses.
+///
+/// For example, the puzzles don't limit times to the range of a [`u64`], so the buy time or the
+/// expiration of a handle can be outside of it.
+///
+/// The handle slots that can be represented are still reported, and so are the rest of the spend and
+/// the registry's state. The update slots of such a handle are left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XchandlesUnparsedActionLog {
+    /// The puzzle hash of the action.
+    pub action_puzzle_hash: Bytes32,
+    /// Why the action couldn't be parsed.
+    pub error: String,
+    /// The handle slots that were spent, except for those that can't be represented.
+    pub spent_handle_slots: Vec<XchandlesHandleSlotValue>,
+    /// The handle slots that were created, except for those that can't be represented.
+    pub created_handle_slots: Vec<XchandlesHandleSlotValue>,
+}
+
 /// A parsed action from an `XCHandles` registry spend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
@@ -350,6 +414,8 @@ pub enum XchandlesActionLog {
     Register(XchandlesRegisterActionLog),
     /// A [`DelegatedStateAction`](crate::DelegatedStateAction).
     DelegatedState(XchandlesDelegatedStateActionLog),
+    /// A valid action that couldn't be parsed.
+    Unparsed(XchandlesUnparsedActionLog),
 }
 
 impl XchandlesActionLog {
@@ -363,7 +429,8 @@ impl XchandlesActionLog {
             Self::ExecuteUpdate(log) => log.extend_spent_handle_slots(out),
             Self::Refund(log) => log.extend_spent_handle_slots(out),
             Self::Register(log) => log.extend_spent_handle_slots(out),
-            Self::DelegatedState(_log) => {} // no slots spent
+            Self::Unparsed(log) => out.extend(&log.spent_handle_slots),
+            Self::DelegatedState(_) => {}
         }
     }
 
@@ -377,7 +444,8 @@ impl XchandlesActionLog {
             Self::ExecuteUpdate(log) => log.extend_created_handle_slots(out),
             Self::Refund(log) => log.extend_created_handle_slots(out),
             Self::Register(log) => log.extend_created_handle_slots(out),
-            Self::DelegatedState(_log) => {} // no slots created
+            Self::Unparsed(log) => out.extend(&log.created_handle_slots),
+            Self::DelegatedState(_) => {}
         }
     }
 

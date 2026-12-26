@@ -10,7 +10,7 @@ use chia_sdk_types::{
     },
     run_puzzle, tree_hash_ptr,
 };
-use clvm_traits::{FromClvm, ToClvm, clvm_tuple, match_tuple};
+use clvm_traits::{ClvmDecoder, FromClvm, ToClvm, clvm_tuple, match_tuple};
 use clvm_utils::{CurriedProgram, TreeHash};
 use clvmr::{Allocator, NodePtr, SExp};
 
@@ -269,6 +269,7 @@ impl<S, P> ActionLayer<S, P> {
     ///
     /// Returns an error if the solution can't be parsed or an action fails or returns a value
     /// that can't be parsed.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn get_new_state(
         allocator: &mut Allocator,
         initial_state: S,
@@ -279,7 +280,9 @@ impl<S, P> ActionLayer<S, P> {
     {
         let solution = Self::parse_spend_solution(allocator, action_layer_solution)?;
 
-        let mut state_incl_ephemeral: (NodePtr, S) = (NodePtr::NIL, initial_state);
+        // Only the last state is parsed, since the puzzle doesn't check the ones in between
+        let initial_state = initial_state.to_clvm(allocator)?;
+        let mut state_incl_ephemeral = (NodePtr::NIL, initial_state);
         for raw_action in solution.action_spends {
             let actual_solution =
                 clvm_tuple!(state_incl_ephemeral, raw_action.solution).to_clvm(allocator)?;
@@ -287,10 +290,10 @@ impl<S, P> ActionLayer<S, P> {
             let output = run_puzzle(allocator, raw_action.puzzle, actual_solution)?;
 
             (state_incl_ephemeral, _) =
-                <match_tuple!((NodePtr, S), NodePtr)>::from_clvm(allocator, output)?;
+                <match_tuple!((NodePtr, NodePtr), NodePtr)>::from_clvm(allocator, output)?;
         }
 
-        Ok(state_incl_ephemeral.1)
+        Ok(S::from_clvm(allocator, state_incl_ephemeral.1)?)
     }
 
     /// Parses the solution of a spend of an action layer, finding each action's puzzle the way
@@ -302,7 +305,8 @@ impl<S, P> ActionLayer<S, P> {
     /// quoted puzzle. [`Layer::parse_solution`] can't run programs, so it only accepts those paths.
     ///
     /// Like the puzzle, an action without a proof must repeat an earlier selector atom, and the
-    /// proof of that selector is used. The proofs aren't checked.
+    /// proof of that selector is used. The proofs aren't checked. Values that the puzzle ignores,
+    /// such as extra solutions and the unused bits of a proof's path, are left out.
     ///
     /// # Errors
     ///
@@ -314,14 +318,20 @@ impl<S, P> ActionLayer<S, P> {
     ) -> Result<ActionLayerSolution<NodePtr>, DriverError> {
         // The same shape as `RawActionLayerSolution`, but the puzzle never checks the puzzles or
         // the selectors before running them, so neither has a fixed type
-        let (puzzles, (selectors_and_proofs, (solutions, finalizer_solution))) =
-            <(
-                NodePtr,
-                (Vec<(NodePtr, Option<MerkleProof>)>, (Vec<NodePtr>, NodePtr)),
-            )>::from_clvm(allocator, solution)?;
+        let (puzzles, (selectors_and_proofs, (mut remaining_solutions, finalizer_solution))) =
+            <(NodePtr, (Vec<(NodePtr, NodePtr)>, (NodePtr, NodePtr)))>::from_clvm(
+                allocator, solution,
+            )?;
 
-        if solutions.len() < selectors_and_proofs.len() {
-            return Err(DriverError::InvalidActionLayerSolution);
+        // The puzzle stops once it runs out of selectors, so anything could be after the solutions
+        // that they need
+        let mut solutions = Vec::<NodePtr>::with_capacity(selectors_and_proofs.len());
+        for _ in &selectors_and_proofs {
+            let SExp::Pair(action_solution, rest) = allocator.sexp(remaining_solutions) else {
+                return Err(DriverError::InvalidActionLayerSolution);
+            };
+            solutions.push(action_solution);
+            remaining_solutions = rest;
         }
 
         let mut actions = Vec::<NodePtr>::with_capacity(selectors_and_proofs.len());
@@ -329,6 +339,8 @@ impl<S, P> ActionLayer<S, P> {
         let mut selector_proofs = HashMap::<Vec<u8>, MerkleProof>::new();
 
         for (selector, proof) in selectors_and_proofs {
+            let proof = parse_merkle_proof(allocator, proof)?;
+
             // The puzzle compares selectors with `=`, which raises if either one is a pair
             let selector_atom = match allocator.sexp(selector) {
                 SExp::Atom => Some(allocator.atom(selector).as_ref().to_vec()),
@@ -384,6 +396,38 @@ impl<S, P> ActionLayer<S, P> {
             finalizer_solution,
         }
     }
+}
+
+/// Parses the merkle proof of an action, or [`None`] if the solution doesn't have one.
+///
+/// The puzzle only uses as many bits of the path as there are siblings, so the path can be any value
+/// with the right bits at the end. The bits that aren't used are removed from the parsed proof.
+fn parse_merkle_proof(
+    allocator: &Allocator,
+    proof: NodePtr,
+) -> Result<Option<MerkleProof>, DriverError> {
+    let Some((path, siblings)) = Option::<(NodePtr, Vec<Bytes32>)>::from_clvm(allocator, proof)?
+    else {
+        return Ok(None);
+    };
+
+    if siblings.is_empty() {
+        return Ok(Some(MerkleProof::new(0, siblings)));
+    }
+
+    let atom = allocator.decode_atom(&path)?;
+    let mut bits = 0;
+
+    for i in 0..siblings.len() {
+        let byte = atom.as_ref().iter().rev().nth(i / 8).unwrap_or(&0);
+        let bit = u32::from((byte >> (i % 8)) & 1);
+        let level = u32::try_from(i)?;
+        bits |= bit
+            .checked_shl(level)
+            .ok_or(DriverError::InvalidMerkleProof)?;
+    }
+
+    Ok(Some(MerkleProof::new(bits, siblings)))
 }
 
 impl<S, P> Layer for ActionLayer<S, P>
