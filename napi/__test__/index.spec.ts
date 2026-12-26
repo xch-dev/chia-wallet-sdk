@@ -438,6 +438,26 @@ test("non-canonical opcode is not parsed as a condition", (t) => {
   t.is(condition.parseCreateCoin(), null);
 });
 
+test("messages are parsed whatever their list of arguments ends in", (t) => {
+  const clvm = new Clvm();
+
+  const sender = "01".repeat(32);
+
+  // Consensus only reads the arguments that the mode asks for, so (67 23 0x02 sender . 1) is a valid message.
+  for (const ending of ["", " . 1", " 1", " 1 . 1"]) {
+    const args = `23 0x02 0x${sender}${ending}`;
+
+    for (const parsed of [
+      clvm.parse(`(66 ${args})`).parseSendMessage(),
+      clvm.parse(`(67 ${args})`).parseReceiveMessage(),
+    ]) {
+      t.is(parsed?.mode, 23);
+      t.is(toHex(parsed!.message), "02");
+      t.is(toHex(parsed!.data[0].toAtom()!), sender);
+    }
+  }
+});
+
 test("handle nft metadata nil and populated encodings", (t) => {
   const clvm = new Clvm();
 

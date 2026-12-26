@@ -191,6 +191,12 @@ fn replace_ident_in_type(ty: &mut Type, from: Ident, to: Ident) {
     replacer.visit_type_mut(ty);
 }
 
+/// Whether the field is the rest of the arguments as a `Vec`, such as `...data: Vec<T>`.
+fn is_argument_list(field: &ConditionField) -> bool {
+    matches!(field.modifier, Modifier::Spread)
+        && matches!(&field.ty, Type::Path(ty) if ty.path.segments.last().is_some_and(|segment| segment.ident == "Vec"))
+}
+
 pub(crate) fn impl_conditions(input: TokenStream) -> TokenStream {
     let Conditions {
         attrs: enum_attrs,
@@ -279,6 +285,72 @@ pub(crate) fn impl_conditions(input: TokenStream) -> TokenStream {
             }
         });
 
+        // A `Vec` can only be decoded from a list that ends in nil, but consensus only reads the arguments it needs and
+        // ignores how the list ends. So these conditions are decoded with `Arguments` in place of the `Vec`.
+        let from_clvm = if fields.iter().any(is_argument_list) {
+            let decoded_fields = fields.iter().map(|field| {
+                let ConditionField {
+                    name, ty, constant, ..
+                } = field;
+
+                if let Some(constant) = constant {
+                    quote! {
+                        #[clvm(constant = crate::condition::Canonical(#constant))]
+                        #name: crate::condition::Canonical<#ty>,
+                    }
+                } else if is_argument_list(field) {
+                    quote! {
+                        #[clvm(rest)]
+                        #name: crate::condition::Arguments<#ty>,
+                    }
+                } else {
+                    quote!( #name: #ty, )
+                }
+            });
+
+            let values = fields
+                .iter()
+                .filter(|field| field.constant.is_none())
+                .map(|field| {
+                    let name = &field.name;
+                    let list = is_argument_list(field).then(|| quote!( .0 ));
+                    quote!( #name: decoded.#name #list )
+                });
+
+            let generics = generic_list.iter().flatten();
+            let bounds = generic_list.iter().flatten();
+
+            quote! {
+                const _: () = {
+                    #[derive(::clvm_traits::FromClvm)]
+                    #[::clvm_traits::apply_constants]
+                    #[clvm(list)]
+                    struct Decoded #generics_original {
+                        #( #decoded_fields )*
+                    }
+
+                    impl<D: ::clvm_traits::ClvmDecoder, #( #generics ),* > ::clvm_traits::FromClvm<D>
+                        for #condition #generics_original
+                    where
+                        #( #bounds: ::clvm_traits::FromClvm<D> ),*
+                    {
+                        fn from_clvm(
+                            decoder: &D,
+                            node: D::Node,
+                        ) -> Result<Self, ::clvm_traits::FromClvmError> {
+                            let decoded = <Decoded #generics_original as ::clvm_traits::FromClvm<D>>::from_clvm(decoder, node)?;
+                            Ok(Self { #( #values, )* })
+                        }
+                    }
+                };
+            }
+        } else {
+            quote!()
+        };
+        let from_clvm_derive = from_clvm
+            .is_empty()
+            .then(|| quote!( #[derive(::clvm_traits::FromClvm)] ));
+
         let mut parameters_original = Vec::new();
         let mut parameters_remapped = Vec::new();
 
@@ -318,7 +390,8 @@ pub(crate) fn impl_conditions(input: TokenStream) -> TokenStream {
 
         conditions.push(quote! {
             #( #condition_attrs )*
-            #[derive(::clvm_traits::ToClvm, ::clvm_traits::FromClvm)]
+            #[derive(::clvm_traits::ToClvm)]
+            #from_clvm_derive
             #[::clvm_traits::apply_constants]
             #[derive(Debug, Clone, PartialEq, Eq)]
             #additional_derives
@@ -333,6 +406,8 @@ pub(crate) fn impl_conditions(input: TokenStream) -> TokenStream {
                     Self { #( #new_names, )* }
                 }
             }
+
+            #from_clvm
         });
 
         let snake_case = Ident::new(

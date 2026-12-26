@@ -6,12 +6,16 @@ use nfts::TradePrice;
 
 mod agg_sig;
 mod announcements;
+mod arguments;
 mod canonical;
+#[cfg(test)]
+mod consensus_tests;
 mod list;
 mod messages;
 mod nfts;
 
 pub use announcements::*;
+pub(crate) use arguments::Arguments;
 pub(crate) use canonical::Canonical;
 pub use list::*;
 pub use messages::*;
@@ -232,7 +236,8 @@ conditions! {
         /// id, puzzle hash, amount) the receiver commits to, and the lower 3 bits say the same for
         /// the receiver. Use [`MessageFlags`](crate::MessageFlags) to build it. The `data`
         /// identifies the receiver, with one value for each receiver bit that is set (or a single
-        /// coin id if all three are set).
+        /// coin id if all three are set). Consensus ignores any extra values, but they're included
+        /// when parsing.
         SendMessage<T> {
             opcode: i8 if 66,
             /// The sender and receiver mode bits. See [`MessageFlags`](crate::MessageFlags).
@@ -246,7 +251,8 @@ conditions! {
         /// in the same block.
         ///
         /// The `mode` must match the sender's. The `data` identifies the sender, with one value for
-        /// each sender bit that is set (or a single coin id if all three are set).
+        /// each sender bit that is set (or a single coin id if all three are set). Consensus ignores
+        /// any extra values, but they're included when parsing.
         ReceiveMessage<T> {
             opcode: i8 if 67,
             /// The sender and receiver mode bits. See [`MessageFlags`](crate::MessageFlags).
