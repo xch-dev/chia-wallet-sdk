@@ -5,7 +5,7 @@
     "test": "wasm-pack build --target nodejs && ava"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "ava": "^8.6.0"
   },
   "ava": {
