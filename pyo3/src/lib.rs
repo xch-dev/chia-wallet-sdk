@@ -164,10 +164,12 @@ fn alloc(
         Ok(clvm.bool(value)?)
     } else if let Ok(value) = value.extract::<String>() {
         Ok(clvm.string(value)?)
-    } else if let Ok(value) = value.extract::<Vec<u8>>() {
-        Ok(clvm.atom(value.into())?)
     } else if let Ok(value) = value.cast::<PyTuple>() {
         check_depth(depth)?;
+
+        if value.is_empty() {
+            return Ok(clvm.nil()?);
+        }
 
         if value.len() != 2 {
             return PyResult::Err(PyErr::new::<PyTypeError, _>(
@@ -189,6 +191,9 @@ fn alloc(
         }
 
         Ok(clvm.list(list)?)
+    } else if let Ok(value) = value.extract::<Vec<u8>>() {
+        // This also accepts lists and tuples of small integers, so they have to be checked first
+        Ok(clvm.atom(value.into())?)
     } else {
         PyResult::Err(PyErr::new::<PyTypeError, _>("Unsupported CLVM value type"))
     }

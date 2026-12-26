@@ -71,6 +71,29 @@ def test_alloc():
     )
 
 
+def test_alloc_small_int_list():
+    clvm = Clvm()
+
+    # Lists and tuples of integers that fit in a byte aren't byte strings
+    assert to_hex(clvm.alloc([52, 100]).serialize()) == "ff34ff6480"
+    assert to_hex(clvm.alloc([52, 256]).serialize()) == "ff34ff82010080"
+    assert to_hex(clvm.alloc([1, [2, 3]]).serialize()) == "ff01ffff02ff038080"
+    assert to_hex(clvm.alloc([True, False]).serialize()) == "ff01ff8080"
+    assert to_hex(clvm.alloc((1, 2)).serialize()) == "ff0102"
+    assert to_hex(clvm.alloc([]).serialize()) == "80"
+    assert to_hex(clvm.alloc(()).serialize()) == "80"
+    assert to_hex(clvm.alloc((1, (2, ()))).serialize()) == "ff01ff0280"
+
+    # Other tuples are pairs, so they need exactly 2 items
+    for value in [(5,), (1, 2, 3)]:
+        with pytest.raises(TypeError):
+            clvm.alloc(value)
+
+    # Bytes are still atoms
+    assert to_hex(clvm.alloc(bytes([52, 100])).serialize()) == "823464"
+    assert to_hex(clvm.alloc(bytearray([52, 100])).serialize()) == "823464"
+
+
 def member_node(clvm, key, restrictions=[]):
     return InnerPuzzleMemo(
         0, restrictions, MemoKind.member(MemberMemo.k1(clvm, key, True, True))
