@@ -32,6 +32,7 @@ The state file is the memory of the loop. Reviewers start with fresh context, an
 - Serves: <issue/PR link>
 - Base: <origin/main, the parent branch in a gh stack, or the commit a PR follow-up starts from>
 - Branch: <rigidity/...>
+- Special focuses: <security, usability, both or none, and why (section 3)>
 - Decisions: <each decision and why, noting who made it: the issue, the user, or the implementer. Mark choices that are the user's to confirm as "provisional, for the user: X, because Y; the alternative is Z". Include intended changes to existing public APIs or generated binding files and why, and any public API left out of the bindings and why (per `CLAUDE.md`).>
 - Out of scope: <things deliberately left alone, and why>
 - Settled: <points the user or the issue decided; not open for review>
@@ -81,7 +82,14 @@ Each round, launch three reviewers **in parallel** with the Agent tool (`general
 2. **Tests and bindings**: whether the tests would catch a regression in each behaviour the change adds, whether the bindings expose the change consistently, and whether diffs to the generated binding files are intended.
 3. **Simplification and reuse**: duplicated logic, existing helpers that should be used, needless work, structure that doesn't match the surrounding code.
 
-For a small diff (roughly under 100 changed lines), one reviewer covering all three focuses is enough; three reviewers on a ten-line change mostly produce nits.
+**Special focuses.** Some work needs more than those three. Before round 1, decide which of these it needs, record them in the Brief, and launch them alongside the others from the first round:
+
+- **Security**: the change touches permissions or privacy. Here that includes signing, keys and mnemonics, who can authorize a spend (vaults and other custody), and what the user is shown to approve (`clear_signing`).
+- **Usability**: the SDK has no user interface, so leave this out unless the change affects text people read, such as `chia-sdk-cli` output or error messages, and limit it to that.
+
+They repeat in every later round, like the other three. If a need only becomes clear later, add the focus then. Work that needs neither gets just the three above.
+
+For a small diff (roughly under 100 changed lines), one reviewer covering all three focuses, plus any special ones, is enough; three reviewers on a ten-line change mostly produce nits.
 
 Build each prompt from [references/reviewer-brief.md](references/reviewer-brief.md), which holds the template, the chia-wallet-sdk checklist for each focus, the severities, and which choices are for the user. Give reviewers the Brief section, the base ref, and the focus, and nothing else: not your summary of the change, your reasoning about why it's correct, or the review log. They read the diff (`git diff <base>...HEAD`) and form their own view, and that independence is what makes a round worth running. From round 2 they still review the whole diff against the base, since fixes break things elsewhere; name the areas that changed since the last round so they look closely there.
 
@@ -102,7 +110,7 @@ Then run the quick checks for what you touched (`cargo test -p <crate>`, plus `p
 
 ## 5. When to stop
 
-- **Clean**: a round with no confirmed findings at major or above. Stop there; never start a round just for minor findings or nits.
+- **Clean**: a round that covered every focus the work needs, special ones included, with no confirmed findings at major or above. Stop there; never start a round just for minor findings or nits.
 - **No progress**: the rounds are going in circles. Stop after fixing a round's findings if any of these holds:
   - a confirmed finding is the same defect, in the same code, as one that an earlier round fixed, and that round's fix was a real attempt at it (not one the round knowingly left partial). A different bug in the same area doesn't count;
   - the fixes are trading bugs back and forth: for three rounds in a row, every confirmed major-or-above finding is a regression that the previous round's fixes caused (it broke something that worked before the fix), and the fixes keep circling the same tension (fixing A breaks B, fixing B breaks A). New code having bugs of its own is normal and doesn't count: a finding that a fix is incomplete, misses an edge case or lacks a test is progress, so fix it and keep going;
