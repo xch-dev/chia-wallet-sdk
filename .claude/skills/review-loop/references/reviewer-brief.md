@@ -12,10 +12,10 @@ What the change is for:
 
 Read the change with `git diff <base>...HEAD` (and `git log <base>..HEAD` for the commit messages). Read the surrounding code as needed. <For round 2+: "Since the last round, these areas changed: <files/functions>. Look closely there, but review the whole diff.">
 
-Your focus this round: <Correctness | Tests and bindings | Simplification and reuse>. Other reviewers cover the other areas, so stay on yours.
-<Or, with a single reviewer: "You cover all three focuses: correctness, tests and bindings, and simplification and reuse.">
+Your focus this round: <Correctness | Tests and bindings | Simplification and reuse | Security | Usability>. Other reviewers cover the other areas, so stay on yours.
+<Or, with a single reviewer: "You cover all of these focuses: correctness, tests and bindings, simplification and reuse<, security><, usability>.">
 
-<the checklist for that focus, from below, or all three for a single reviewer>
+<the checklist for that focus, from below, or the one for each focus a single reviewer covers>
 
 Rules:
 - Don't edit files in this checkout; other reviewers are reading it at the same time. To run code that checks a claim (a throwaway `Simulator` test is the usual way to check a spend), make your own worktree with `git worktree add --detach <scratchpad>/review-loop/scratch/wt-<focus> HEAD`, add the test there, run it with `CARGO_TARGET_DIR=<checkout>/target cargo test -p <crate> <name>` (sharing the checkout's `target/` saves rebuilding every dependency), and remove the worktree with `git worktree remove --force <path>` before you finish.
@@ -86,3 +86,20 @@ Bindings:
 - Does a `match` use `_ =>` where an exhaustive match would make a new variant a compile error?
 - Does the code follow the patterns of the neighbouring layers, primitives and bindings, so it reads like the rest of the crate?
 - Dead code, unused parameters, unused dependencies (`cargo machete`), and comments that restate the code.
+
+## Checklist: security
+
+- Signing: does each required signature cover the exact spend it's meant to, on the right network, so it can't be replayed or attached to a different one?
+- Custody: can a spend go through with fewer or different members, or an earlier timelock, than the vault or puzzle requires? Does a recovery or rekey path allow more than it should?
+- Clear signing: is everything the user is shown guaranteed by what they sign? Is anything linked to the vault that can't be verified an error, rather than silently missing from the summary?
+- Keys: can a secret key or mnemonic reach a log, an error, a `Debug` output or a binding's string form? Is randomness for keys from a secure source?
+- Do the bindings keep the same checks as the Rust API, with no way around them?
+- A spend without the required authorization, a leaked key, or an approval that hides an effect is a blocker.
+
+## Checklist: usability
+
+- Read each new or changed message as a developer using the SDK, or one of its bindings, who doesn't know its internals. Does it say what was wrong with their input and what was expected?
+- Does the message still make sense once it reaches a binding, where the Rust types and names mean nothing?
+- CLI: are the help text, output and exit code clear?
+- A message that points to the wrong cause is at least major.
+- The shape of the API isn't part of this focus; see "Choices for the user".
