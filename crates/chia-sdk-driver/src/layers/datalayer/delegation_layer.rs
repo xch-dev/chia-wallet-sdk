@@ -48,6 +48,11 @@ impl Layer for DelegationLayer {
 
         let args = DelegationLayerArgs::from_clvm(allocator, puzzle.args)?;
 
+        // The layer uses the mod hash to recreate itself
+        if args.mod_hash != DELEGATION_LAYER_PUZZLE_HASH.into() {
+            return Err(DriverError::InvalidModHash);
+        }
+
         Ok(Some(Self {
             launcher_id: args.launcher_id,
             owner_puzzle_hash: args.owner_puzzle_hash,
@@ -79,5 +84,41 @@ impl Layer for DelegationLayer {
         solution: Self::Solution,
     ) -> Result<NodePtr, DriverError> {
         ctx.alloc(&solution)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_delegation_layer() -> anyhow::Result<()> {
+        let ctx = &mut SpendContext::new();
+        let layer = DelegationLayer::new(
+            Bytes32::new([1; 32]),
+            Bytes32::new([2; 32]),
+            Bytes32::new([3; 32]),
+        );
+
+        let ptr = layer.construct_puzzle(ctx)?;
+        let puzzle = Puzzle::parse(ctx, ptr);
+        assert_eq!(DelegationLayer::parse_puzzle(ctx, puzzle)?, Some(layer));
+
+        // The layer would recreate itself with a different puzzle
+        let ptr = ctx.curry(DelegationLayerArgs {
+            mod_hash: Bytes32::new([4; 32]),
+            ..DelegationLayerArgs::new(
+                layer.launcher_id,
+                layer.owner_puzzle_hash,
+                layer.merkle_root,
+            )
+        })?;
+        let puzzle = Puzzle::parse(ctx, ptr);
+        assert!(matches!(
+            DelegationLayer::parse_puzzle(ctx, puzzle),
+            Err(DriverError::InvalidModHash)
+        ));
+
+        Ok(())
     }
 }
