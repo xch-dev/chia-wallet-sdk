@@ -2,10 +2,14 @@ use std::cmp::Ordering;
 
 use chia_protocol::Bytes32;
 use clvm_traits::{
-    ClvmDecoder, ClvmEncoder, FromClvm, FromClvmError, ToClvm, ToClvmError, clvm_tuple,
+    Atom, ClvmDecoder, ClvmEncoder, FromClvm, FromClvmError, ToClvm, ToClvmError, clvm_tuple,
+    encode_number,
 };
 use clvm_utils::ToTreeHash;
 use hex_literal::hex;
+use num_bigint::BigInt;
+
+use super::counter_serde;
 
 /// Smallest 32-byte slot key, used as the left sentinel of a sorted slot list.
 ///
@@ -514,12 +518,7 @@ impl<N, E: ClvmEncoder<Node = N>> ToClvm<E> for XchandlesUpdateSlotValue {
 /// use clvm_utils::{CurriedProgram, ToTreeHash};
 ///
 /// let distributor_launcher_id = Bytes32::new([1; 32]);
-/// let value = RewardDistributorRewardSlotValue {
-///     counter: 0,
-///     epoch_start: 1_700_000_000,
-///     next_epoch_initialized: false,
-///     rewards: 0,
-/// };
+/// let value = RewardDistributorRewardSlotValue::new(0, 1_700_000_000, false, 0);
 ///
 /// let first_curry_hash = Slot1stCurryArgs::new(
 ///     distributor_launcher_id,
@@ -570,12 +569,92 @@ impl RewardDistributorSlotNonce {
     }
 }
 
+/// An amount of rewards, along with how its CLVM atom was written.
+///
+/// The commit incentives action accepts an amount written with redundant leading zero bytes and
+/// stores it in slots without normalizing it. CLVM arithmetic ignores those bytes, but they change
+/// the slots' puzzle hashes, so they have to be kept to be able to spend the slots.
+///
+/// # Example
+///
+/// ```rust
+/// use chia_sdk_types::puzzles::RewardDistributorAmount;
+/// use clvm_utils::{ToTreeHash, tree_hash_atom};
+///
+/// let amount = RewardDistributorAmount::from(100);
+/// assert_eq!(amount.tree_hash(), 100.tree_hash());
+///
+/// let padded = RewardDistributorAmount::new(100, 1);
+/// assert_eq!(padded.tree_hash(), tree_hash_atom(&[0, 100]));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RewardDistributorAmount {
+    /// The amount.
+    pub amount: u64,
+    /// The number of zero bytes before the shortest encoding of the amount.
+    pub leading_zeros: u32,
+}
+
+impl RewardDistributorAmount {
+    /// Creates an amount written with `leading_zeros` redundant zero bytes.
+    pub fn new(amount: u64, leading_zeros: u32) -> Self {
+        Self {
+            amount,
+            leading_zeros,
+        }
+    }
+}
+
+impl From<u64> for RewardDistributorAmount {
+    fn from(amount: u64) -> Self {
+        Self::new(amount, 0)
+    }
+}
+
+impl<N, D: ClvmDecoder<Node = N>> FromClvm<D> for RewardDistributorAmount {
+    fn from_clvm(decoder: &D, node: N) -> Result<Self, FromClvmError> {
+        let atom = decoder.decode_atom(&node)?;
+        let atom = atom.as_ref();
+
+        let significant = atom.iter().position(|byte| *byte != 0);
+        let digits = &atom[significant.unwrap_or(atom.len())..];
+        let mut bytes = [0; 8];
+        let Some(start) = bytes.len().checked_sub(digits.len()) else {
+            return Err(FromClvmError::Custom(
+                "reward distributor amount doesn't fit in a u64".to_string(),
+            ));
+        };
+        bytes[start..].copy_from_slice(digits);
+
+        // Without a zero byte before it, a set high bit is a sign bit
+        let encoded_len = digits.len() + usize::from(digits.first().is_some_and(|b| b & 0x80 != 0));
+        let leading_zeros = atom
+            .len()
+            .checked_sub(encoded_len)
+            .and_then(|leading_zeros| u32::try_from(leading_zeros).ok())
+            .ok_or_else(|| {
+                FromClvmError::Custom("reward distributor amount is negative".to_string())
+            })?;
+
+        Ok(Self::new(u64::from_be_bytes(bytes), leading_zeros))
+    }
+}
+
+impl<N, E: ClvmEncoder<Node = N>> ToClvm<E> for RewardDistributorAmount {
+    fn to_clvm(&self, encoder: &mut E) -> Result<N, ToClvmError> {
+        if self.leading_zeros == 0 {
+            return self.amount.to_clvm(encoder);
+        }
+
+        let mut atom = vec![0; self.leading_zeros as usize];
+        atom.extend(encode_number(&self.amount.to_be_bytes(), false));
+        encoder.encode_atom(Atom::Borrowed(&atom))
+    }
+}
+
 /// Value of a reward distributor reward slot, which tracks the rewards committed to one
 /// epoch. Encoded as `(counter epoch_start next_epoch_initialized . rewards)`.
-#[derive(
-    ToClvm, FromClvm, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
-)]
-#[clvm(list)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RewardDistributorRewardSlotValue {
     /// Number of times the slot has been spent and re-created.
     pub counter: u64,
@@ -584,16 +663,70 @@ pub struct RewardDistributorRewardSlotValue {
     /// Whether a reward slot for the following epoch has been created.
     pub next_epoch_initialized: bool,
     /// Total rewards committed to the epoch.
-    #[clvm(rest)]
     pub rewards: u64,
+    /// Number of redundant zero bytes before `rewards` in the slot (see
+    /// [`RewardDistributorAmount`]).
+    ///
+    /// This is almost always 0, but the slot can't be spent without it.
+    #[serde(default)]
+    pub rewards_leading_zeros: u32,
+}
+
+impl RewardDistributorRewardSlotValue {
+    /// Creates a reward slot value from its parts.
+    pub fn new(
+        counter: u64,
+        epoch_start: u64,
+        next_epoch_initialized: bool,
+        rewards: impl Into<RewardDistributorAmount>,
+    ) -> Self {
+        let rewards = rewards.into();
+        Self {
+            counter,
+            epoch_start,
+            next_epoch_initialized,
+            rewards: rewards.amount,
+            rewards_leading_zeros: rewards.leading_zeros,
+        }
+    }
+
+    /// Returns the rewards as they're written in the slot.
+    pub fn rewards_amount(&self) -> RewardDistributorAmount {
+        RewardDistributorAmount::new(self.rewards, self.rewards_leading_zeros)
+    }
+}
+
+impl<N, D: ClvmDecoder<Node = N>> FromClvm<D> for RewardDistributorRewardSlotValue {
+    fn from_clvm(decoder: &D, node: N) -> Result<Self, FromClvmError> {
+        let (counter, (epoch_start, (next_epoch_initialized, rewards))): (
+            u64,
+            (u64, (bool, RewardDistributorAmount)),
+        ) = FromClvm::from_clvm(decoder, node)?;
+
+        Ok(Self::new(
+            counter,
+            epoch_start,
+            next_epoch_initialized,
+            rewards,
+        ))
+    }
+}
+
+impl<N, E: ClvmEncoder<Node = N>> ToClvm<E> for RewardDistributorRewardSlotValue {
+    fn to_clvm(&self, encoder: &mut E) -> Result<N, ToClvmError> {
+        clvm_tuple!(
+            self.counter,
+            self.epoch_start,
+            self.next_epoch_initialized,
+            self.rewards_amount(),
+        )
+        .to_clvm(encoder)
+    }
 }
 
 /// Value of a reward distributor commitment slot, created when someone commits incentives
 /// to a future epoch. Encoded as `(epoch_start clawback_ph . rewards)`.
-#[derive(
-    ToClvm, FromClvm, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
-)]
-#[clvm(list)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RewardDistributorCommitmentSlotValue {
     /// Start timestamp of the epoch the incentives are committed to.
     pub epoch_start: u64,
@@ -601,8 +734,50 @@ pub struct RewardDistributorCommitmentSlotValue {
     /// receives the withdrawn amount.
     pub clawback_ph: Bytes32,
     /// Amount committed.
-    #[clvm(rest)]
     pub rewards: u64,
+    /// Number of redundant zero bytes before `rewards` in the slot (see
+    /// [`RewardDistributorAmount`]).
+    ///
+    /// This is almost always 0, but the slot can't be spent without it.
+    #[serde(default)]
+    pub rewards_leading_zeros: u32,
+}
+
+impl RewardDistributorCommitmentSlotValue {
+    /// Creates a commitment slot value from its parts.
+    pub fn new(
+        epoch_start: u64,
+        clawback_ph: Bytes32,
+        rewards: impl Into<RewardDistributorAmount>,
+    ) -> Self {
+        let rewards = rewards.into();
+        Self {
+            epoch_start,
+            clawback_ph,
+            rewards: rewards.amount,
+            rewards_leading_zeros: rewards.leading_zeros,
+        }
+    }
+
+    /// Returns the amount committed as it's written in the slot.
+    pub fn rewards_amount(&self) -> RewardDistributorAmount {
+        RewardDistributorAmount::new(self.rewards, self.rewards_leading_zeros)
+    }
+}
+
+impl<N, D: ClvmDecoder<Node = N>> FromClvm<D> for RewardDistributorCommitmentSlotValue {
+    fn from_clvm(decoder: &D, node: N) -> Result<Self, FromClvmError> {
+        let (epoch_start, (clawback_ph, rewards)): (u64, (Bytes32, RewardDistributorAmount)) =
+            FromClvm::from_clvm(decoder, node)?;
+
+        Ok(Self::new(epoch_start, clawback_ph, rewards))
+    }
+}
+
+impl<N, E: ClvmEncoder<Node = N>> ToClvm<E> for RewardDistributorCommitmentSlotValue {
+    fn to_clvm(&self, encoder: &mut E) -> Result<N, ToClvmError> {
+        clvm_tuple!(self.epoch_start, self.clawback_ph, self.rewards_amount()).to_clvm(encoder)
+    }
 }
 
 /// Value of a reward distributor entry slot, which tracks one share holder.
@@ -611,13 +786,19 @@ pub struct RewardDistributorCommitmentSlotValue {
 /// The entry's pending reward is
 /// `shares * (cumulative_payout - initial_cumulative_payout) / precision`, where
 /// `cumulative_payout` comes from the distributor's state.
-#[derive(
-    ToClvm, FromClvm, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
-)]
+#[derive(ToClvm, FromClvm, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[clvm(list)]
 pub struct RewardDistributorEntrySlotValue {
-    /// Number of times the slot has been spent and re-created.
-    pub counter: u64,
+    /// Number of times the slot has been spent and re-created, which is added to the counter that the
+    /// entry was created with.
+    ///
+    /// Entries usually start at 0. But the stake puzzle accepts any negative counter for a new entry, and
+    /// adds 1 to it, so this can be a negative number of any size.
+    ///
+    /// It's serialized with serde as a number if it fits in a [`u64`] or [`i64`], and otherwise as a
+    /// decimal string. Formats that aren't human-readable always use a string.
+    #[serde(with = "counter_serde")]
+    pub counter: BigInt,
     /// Puzzle hash that receives the entry's rewards. For staking distributors, it is also
     /// the custody puzzle hash that receives the unstaked assets.
     pub payout_puzzle_hash: Bytes32,
@@ -736,5 +917,49 @@ impl RewardDistributorDepositSlotValue {
             cat_amount,
             RewardDistributorDepositSlotAsset::CatAmount(cat_amount),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clvmr::Allocator;
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case(&[], 0, 0)]
+    #[case(&[0], 0, 1)]
+    #[case(&[100], 100, 0)]
+    #[case(&[0, 100], 100, 1)]
+    #[case(&[0, 0x80], 0x80, 0)]
+    #[case(&[0, 0, 0x80], 0x80, 1)]
+    #[case(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], u64::MAX, 0)]
+    #[case(&[&[0; 100][..], &[1]].concat(), 1, 100)]
+    fn test_reward_distributor_amount(
+        #[case] atom: &[u8],
+        #[case] amount: u64,
+        #[case] leading_zeros: u32,
+    ) -> anyhow::Result<()> {
+        let mut allocator = Allocator::new();
+        let ptr = allocator.new_atom(atom)?;
+
+        let parsed = RewardDistributorAmount::from_clvm(&allocator, ptr)?;
+        assert_eq!(parsed, RewardDistributorAmount::new(amount, leading_zeros));
+
+        let ptr = parsed.to_clvm(&mut allocator)?;
+        assert_eq!(allocator.atom(ptr).as_ref(), atom);
+        Ok(())
+    }
+
+    #[rstest]
+    #[case(&[0x80])]
+    #[case(&[0xff; 8])]
+    #[case(&[1; 9])]
+    fn test_reward_distributor_amount_out_of_range(#[case] atom: &[u8]) -> anyhow::Result<()> {
+        let mut allocator = Allocator::new();
+        let ptr = allocator.new_atom(atom)?;
+        assert!(RewardDistributorAmount::from_clvm(&allocator, ptr).is_err());
+        Ok(())
     }
 }

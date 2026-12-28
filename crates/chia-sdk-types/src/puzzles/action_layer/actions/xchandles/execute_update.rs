@@ -85,20 +85,18 @@ pub struct XchandlesExecuteUpdateActionArgs {
 /// encoded as `(new_owner_inner_puzzle_hash . new_resolved_inner_puzzle_hash)`.
 #[derive(FromClvm, ToClvm, Debug, Clone, Copy, PartialEq, Eq)]
 #[clvm(list)]
-pub struct XchandlesNewDataPuzzleHashes {
+pub struct XchandlesNewDataPuzzleHashes<R = Bytes32> {
     /// Inner puzzle hash of the new owner singleton's coin.
     pub new_owner_inner_puzzle_hash: Bytes32,
-    /// Inner puzzle hash of the new resolved singleton's coin.
+    /// Inner puzzle hash of the new resolved singleton's coin. The expire puzzle ignores it if the
+    /// resolved singleton is the owner.
     #[clvm(rest)]
-    pub new_resolved_inner_puzzle_hash: Bytes32,
+    pub new_resolved_inner_puzzle_hash: R,
 }
 
-impl XchandlesNewDataPuzzleHashes {
+impl<R> XchandlesNewDataPuzzleHashes<R> {
     /// Creates the value from its parts.
-    pub fn new(
-        new_owner_inner_puzzle_hash: Bytes32,
-        new_resolved_inner_puzzle_hash: Bytes32,
-    ) -> Self {
+    pub fn new(new_owner_inner_puzzle_hash: Bytes32, new_resolved_inner_puzzle_hash: R) -> Self {
         Self {
             new_owner_inner_puzzle_hash,
             new_resolved_inner_puzzle_hash,

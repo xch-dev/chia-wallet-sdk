@@ -107,7 +107,7 @@ impl RewardDistributorAddEntryAction {
 
         Ok(RewardDistributorAddEntryActionLog {
             created_entry_slot: RewardDistributorEntrySlotValue {
-                counter: 0,
+                counter: 0.into(),
                 payout_puzzle_hash: params.entry_payout_puzzle_hash,
                 initial_cumulative_payout: changes.old_state.round_reward_info.cumulative_payout,
                 shares: params.entry_shares,

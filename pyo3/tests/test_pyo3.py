@@ -6,9 +6,11 @@ from chia_wallet_sdk import (
     Action,
     AggSigConstants,
     Clvm,
+    EntrySlot,
     Id,
     InnerPuzzleMemo,
     K1Pair,
+    LineageProof,
     MemberConfig,
     MemberMemo,
     MemoKind,
@@ -20,6 +22,7 @@ from chia_wallet_sdk import (
     R1Pair,
     RestrictionMemo,
     Reveals,
+    RewardDistributorEntrySlotValue,
     RunCatTail,
     Signature,
     Simulator,
@@ -490,6 +493,23 @@ def test_peer_simulator():
             await peer.request_peers()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("counter", [0, -1, -129, 2**64 - 1, 2**64, -(2**200)])
+def test_entry_slot_counter(counter):
+    clvm = Clvm()
+    payout = b"\x02" * 32
+    value = RewardDistributorEntrySlotValue(counter, payout, 5, 7)
+    assert value.counter == counter
+
+    proof = LineageProof(b"\x03" * 32, b"\x04" * 32, 1)
+    slot = EntrySlot.new(proof, b"\x01" * 32, value)
+    assert slot.value.counter == counter
+    expected = clvm.pair(
+        clvm.alloc(counter),
+        clvm.pair(clvm.alloc(payout), clvm.pair(clvm.alloc(5), clvm.alloc(7))),
+    )
+    assert slot.value_hash() == expected.tree_hash()
 
 
 def test_peer_simulator_mempool():

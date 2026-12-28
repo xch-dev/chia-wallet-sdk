@@ -145,7 +145,7 @@ impl<S> XchandlesOtherPrecommitData<S> {
 /// Solution to the `XCHandles` expire action.
 #[derive(FromClvm, ToClvm, Debug, Clone, PartialEq, Eq)]
 #[clvm(list)]
-pub struct XchandlesExpireActionSolution<CMP, CMS, EP, ES, S> {
+pub struct XchandlesExpireActionSolution<CMP, CMS, EP, ES, S, R = Bytes32> {
     /// Expired handle pricing puzzle and its solution (usually an
     /// [`XchandlesPricingSolution`](crate::puzzles::XchandlesPricingSolution) whose current
     /// expiration is the handle's expiration). The puzzle must match the expired handle
@@ -166,7 +166,7 @@ pub struct XchandlesExpireActionSolution<CMP, CMS, EP, ES, S> {
     /// Inner puzzle hashes of the new owner and resolved singletons, which send the approval
     /// messages.
     #[clvm(rest)]
-    pub new_inner_puzzle_hashes: XchandlesNewDataPuzzleHashes,
+    pub new_inner_puzzle_hashes: XchandlesNewDataPuzzleHashes<R>,
 }
 
 impl Mod for XchandlesExpireActionArgs {

@@ -16,7 +16,7 @@ use crate::{
     XchandlesRegistryReceivedMessagePrefix,
 };
 
-use super::{XchandlesInitiateUpdateActionLog, coin_id_from_owner_proof};
+use super::{super::checked_add, XchandlesInitiateUpdateActionLog, coin_id_from_owner_proof};
 
 /// The `XCHandles` action that starts changing the owner and resolved launcher ids of a handle.
 ///
@@ -108,18 +108,30 @@ impl XchandlesInitiateUpdateAction {
         solution: NodePtr,
         constants: &XchandlesConstants,
     ) -> Result<XchandlesInitiateUpdateActionLog, DriverError> {
-        let solution = ctx.extract::<XchandlesInitiateUpdateActionSolution>(solution)?;
+        let (spent_slot, (new_data, (current_owner, min_height))) = ctx.extract::<(
+            XchandlesHandleSlotValue,
+            (NodePtr, (CompactCoinProof, NodePtr)),
+        )>(solution)?;
 
-        let spent_slot = solution.current_slot_value;
-        let created_handle_slot = spent_slot.with_counter(spent_slot.counter + 1);
-        let initiator_coin_id = coin_id_from_owner_proof(
-            solution.current_owner,
-            solution.current_slot_value.owner_launcher_id,
-        );
-        let created_update_slot = Self::created_update_slot_value_from_solution(
-            &solution,
-            constants.relative_block_height,
-        );
+        let created_handle_slot = spent_slot.with_counter(checked_add(spent_slot.counter, 1)?);
+        let initiator_coin_id =
+            coin_id_from_owner_proof(current_owner, spent_slot.owner_launcher_id);
+
+        // The puzzle doesn't check the new data
+        let new_data = ctx.extract::<XchandlesDataValue>(new_data).ok();
+        let min_height = ctx
+            .extract::<u32>(min_height)
+            .ok()
+            .and_then(|height| height.checked_add(constants.relative_block_height));
+        let created_update_slot = new_data.zip(min_height).map(|(new_data, min_height)| {
+            XchandlesUpdateSlotValue::new(
+                initiator_coin_id,
+                min_height,
+                spent_slot.handle_hash,
+                new_data.owner_launcher_id,
+                new_data.resolved_launcher_id,
+            )
+        });
 
         Ok(XchandlesInitiateUpdateActionLog {
             spent_slot,

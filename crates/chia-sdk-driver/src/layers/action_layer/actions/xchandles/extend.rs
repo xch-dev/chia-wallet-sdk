@@ -18,7 +18,7 @@ use crate::{
     XchandlesRegistryCreatedAnnouncementPrefix,
 };
 
-use super::{XchandlesExtendActionLog, run_pricing_output};
+use super::{super::checked_add, XchandlesExtendActionLog, run_pricing_output};
 
 /// The `XCHandles` action that extends the registration of a handle.
 ///
@@ -83,17 +83,23 @@ impl XchandlesExtendAction {
         ctx: &mut SpendContext,
         solution: NodePtr,
     ) -> Result<XchandlesExtendActionLog, DriverError> {
-        let solution =
-            ctx.extract::<XchandlesExtendActionSolution<NodePtr, NodePtr, NodePtr, ()>>(solution)?;
+        // The CAT maker ignores its solution, so it can be anything
+        let solution = ctx
+            .extract::<XchandlesExtendActionSolution<NodePtr, NodePtr, NodePtr, NodePtr>>(
+                solution,
+            )?;
 
-        let pricing_solution =
-            ctx.extract::<XchandlesPricingSolution>(solution.pricing_puzzle_and_solution.solution)?;
+        // The other values are only used by the pricing puzzle, which doesn't check the buy time
+        let (_, (current_expiration, (handle, _))) = ctx
+            .extract::<(NodePtr, (u64, (NodePtr, NodePtr)))>(
+                solution.pricing_puzzle_and_solution.solution,
+            )?;
         let spent_slot = XchandlesHandleSlotValue::new(
             solution.counter,
-            pricing_solution.handle.tree_hash().into(),
+            ctx.tree_hash(handle).into(),
             solution.neighbors.left_value,
             solution.neighbors.right_value,
-            pricing_solution.current_expiration,
+            current_expiration,
             solution.rest.owner_launcher_id,
             solution.rest.resolved_launcher_id,
         );
@@ -105,11 +111,11 @@ impl XchandlesExtendAction {
         )?;
 
         let created_slot = XchandlesHandleSlotValue::new(
-            solution.counter + 1,
+            checked_add(solution.counter, 1)?,
             spent_slot.handle_hash,
             solution.neighbors.left_value,
             solution.neighbors.right_value,
-            pricing_solution.current_expiration + registered_time,
+            checked_add(current_expiration, registered_time)?,
             solution.rest.owner_launcher_id,
             solution.rest.resolved_launcher_id,
         );
@@ -120,6 +126,44 @@ impl XchandlesExtendAction {
             total_price,
             registered_time,
         })
+    }
+
+    /// Returns the spent and created slots that can be represented, for an action that can't be
+    /// parsed by [`XchandlesExtendAction::get_log`].
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn representable_slots(
+        ctx: &mut SpendContext,
+        solution: NodePtr,
+    ) -> Result<(Vec<XchandlesHandleSlotValue>, Vec<XchandlesHandleSlotValue>), DriverError> {
+        let solution = ctx
+            .extract::<XchandlesExtendActionSolution<NodePtr, NodePtr, NodePtr, NodePtr>>(
+                solution,
+            )?;
+        let pricing = solution.pricing_puzzle_and_solution;
+        // A handle that has expired can't be extended, so the expiration is positive
+        let (_, (current_expiration, (handle, _))) =
+            ctx.extract::<(NodePtr, (u64, (NodePtr, NodePtr)))>(pricing.solution)?;
+
+        let spent_slot = XchandlesHandleSlotValue::new(
+            solution.counter,
+            ctx.tree_hash(handle).into(),
+            solution.neighbors.left_value,
+            solution.neighbors.right_value,
+            current_expiration,
+            solution.rest.owner_launcher_id,
+            solution.rest.resolved_launcher_id,
+        );
+
+        let mut created_slot = spent_slot.with_counter(checked_add(solution.counter, 1)?);
+        let created_slot = run_pricing_output(ctx, pricing.puzzle, pricing.solution)
+            .and_then(|(_, registered_time)| checked_add(current_expiration, registered_time))
+            .ok()
+            .map(|expiration| {
+                created_slot.expiration = expiration;
+                created_slot
+            });
+
+        Ok((vec![spent_slot], Vec::from_iter(created_slot)))
     }
 
     /// Extends `handle` by `num_periods` registration periods in the pending spend of `registry`.

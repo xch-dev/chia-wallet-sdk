@@ -19,6 +19,7 @@ use crate::{
     RewardDistributorRefreshAction, RewardDistributorRemoveEntryAction,
     RewardDistributorStakeAction, RewardDistributorSyncAction, RewardDistributorUnstakeAction,
     RewardDistributorWithdrawIncentivesAction, SingletonAction, SingletonLayer, SpendContext,
+    action_layer_merkle_root,
 };
 
 use super::Reserveful;
@@ -491,21 +492,26 @@ impl RewardDistributorInfo {
 
     /// Parses a distributor puzzle with the given constants.
     ///
-    /// Returns [`None`] if the puzzle isn't an action-layer singleton or its actions don't match the constants.
+    /// Returns [`None`] if the puzzle isn't an action-layer singleton, or its launcher id or actions
+    /// don't match the constants.
     pub fn parse(
         allocator: &mut Allocator,
         puzzle: Puzzle,
         constants: RewardDistributorConstants,
     ) -> Result<Option<Self>, DriverError> {
-        let Some(layers) = RewardDistributorLayers::parse_puzzle(allocator, puzzle)? else {
+        let Some(merkle_root) = action_layer_merkle_root(allocator, puzzle, constants.launcher_id)
+        else {
             return Ok(None);
         };
 
         let action_puzzle_hashes = Self::action_puzzle_hashes(&constants);
-        let merkle_root = MerkleTree::new(&action_puzzle_hashes).root();
-        if layers.inner_puzzle.merkle_root != merkle_root {
+        if merkle_root != MerkleTree::new(&action_puzzle_hashes).root() {
             return Ok(None);
         }
+
+        let Some(layers) = RewardDistributorLayers::parse_puzzle(allocator, puzzle)? else {
+            return Ok(None);
+        };
 
         Ok(Some(Self::from_layers(&layers, constants)))
     }

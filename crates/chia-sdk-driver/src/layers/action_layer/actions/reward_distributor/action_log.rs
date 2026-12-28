@@ -24,7 +24,7 @@ pub struct RewardDistributorStateTransition {
     pub new_state: RewardDistributorState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 /// What a [`RewardDistributorAddEntryAction`](crate::RewardDistributorAddEntryAction) spend did.
 pub struct RewardDistributorAddEntryActionLog {
     /// The new entry slot.
@@ -35,7 +35,7 @@ pub struct RewardDistributorAddEntryActionLog {
     pub changes: RewardDistributorStateTransition,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 /// What a [`RewardDistributorRemoveEntryAction`](crate::RewardDistributorRemoveEntryAction) spend
 /// did.
 pub struct RewardDistributorRemoveEntryActionLog {
@@ -67,7 +67,9 @@ pub struct RewardDistributorCommitIncentivesActionLog {
     pub spent_reward_slot: RewardDistributorRewardSlotValue,
     /// The new commitment slot, which records who committed the rewards so they can be
     /// withdrawn later.
-    pub created_commitment_slot: RewardDistributorCommitmentSlotValue,
+    ///
+    /// It's [`None`] if the clawback puzzle hash isn't 32 bytes, so it can't be represented.
+    pub created_commitment_slot: Option<RewardDistributorCommitmentSlotValue>,
     /// The created reward slots.
     ///
     /// If the rewards are for the epoch of the spent slot, this is that slot with the rewards
@@ -164,8 +166,12 @@ pub struct RewardDistributorStakeActionLog {
     /// created.
     pub spent_entry_slot: Option<RewardDistributorEntrySlotValue>,
     /// The entry slot after the stake, with the new shares added.
-    pub created_entry_slot: RewardDistributorEntrySlotValue,
+    ///
+    /// It's [`None`] if it can't be represented, because the custody puzzle hash isn't 32 bytes.
+    pub created_entry_slot: Option<RewardDistributorEntrySlotValue>,
     /// The new deposit slots, one per staked NFT or one for the staked CAT.
+    ///
+    /// It's empty if the entry's custody puzzle hash isn't 32 bytes.
     #[serde(default)]
     pub created_deposit_slots: Vec<RewardDistributorDepositSlotValue>,
     /// The staked CAT amount, for a [`RewardDistributorType::Cat`](crate::RewardDistributorType::Cat)
@@ -194,6 +200,79 @@ pub struct RewardDistributorUnstakeActionLog {
     pub nft_entries: Option<Vec<RewardDistributorNftStakeEntry>>,
     /// The distributor state before and after the action.
     pub changes: RewardDistributorStateTransition,
+}
+
+/// A reward distributor action that was valid, but whose values can't be represented by the types that
+/// the SDK uses.
+///
+/// For example, the reserves can be negative until a later action of the same spend adds to them.
+///
+/// The slots that can be represented are still reported, and so are the rest of the spend and the
+/// distributor's state.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RewardDistributorUnparsedActionLog {
+    /// The puzzle hash of the action.
+    pub action_puzzle_hash: Bytes32,
+    /// Why the action couldn't be parsed.
+    pub error: String,
+    /// The reward slots that were spent, except for those that can't be represented.
+    pub spent_reward_slots: Vec<RewardDistributorRewardSlotValue>,
+    /// The commitment slots that were spent, except for those that can't be represented.
+    pub spent_commitment_slots: Vec<RewardDistributorCommitmentSlotValue>,
+    /// The entry slots that were spent, except for those that can't be represented.
+    pub spent_entry_slots: Vec<RewardDistributorEntrySlotValue>,
+    /// The deposit slots that were spent, except for those that can't be represented.
+    pub spent_deposit_slots: Vec<RewardDistributorDepositSlotValue>,
+    /// The reward slots that were created, except for those that can't be represented.
+    pub created_reward_slots: Vec<RewardDistributorRewardSlotValue>,
+    /// The commitment slots that were created, except for those that can't be represented.
+    pub created_commitment_slots: Vec<RewardDistributorCommitmentSlotValue>,
+    /// The entry slots that were created, except for those that can't be represented.
+    pub created_entry_slots: Vec<RewardDistributorEntrySlotValue>,
+    /// The deposit slots that were created, except for those that can't be represented.
+    pub created_deposit_slots: Vec<RewardDistributorDepositSlotValue>,
+    /// The distributor state before and after the action, or [`None`] if one of them can't be
+    /// represented.
+    pub changes: Option<RewardDistributorStateTransition>,
+}
+
+impl RewardDistributorUnparsedActionLog {
+    /// Creates a log without any slots.
+    pub(crate) fn new(
+        action_puzzle_hash: Bytes32,
+        error: String,
+        changes: Option<RewardDistributorStateTransition>,
+    ) -> Self {
+        Self {
+            action_puzzle_hash,
+            error,
+            spent_reward_slots: vec![],
+            spent_commitment_slots: vec![],
+            spent_entry_slots: vec![],
+            spent_deposit_slots: vec![],
+            created_reward_slots: vec![],
+            created_commitment_slots: vec![],
+            created_entry_slots: vec![],
+            created_deposit_slots: vec![],
+            changes,
+        }
+    }
+
+    /// Adds the slots of a log of the same action.
+    pub(crate) fn add_slots(&mut self, log: &RewardDistributorActionLog) {
+        log.extend_spent_slots(
+            &mut self.spent_reward_slots,
+            &mut self.spent_commitment_slots,
+            &mut self.spent_entry_slots,
+            &mut self.spent_deposit_slots,
+        );
+        log.extend_created_slots(
+            &mut self.created_reward_slots,
+            &mut self.created_commitment_slots,
+            &mut self.created_entry_slots,
+            &mut self.created_deposit_slots,
+        );
+    }
 }
 
 /// A parsed action from a reward distributor spend.
@@ -225,6 +304,8 @@ pub enum RewardDistributorActionLog {
     Stake(RewardDistributorStakeActionLog),
     /// A [`RewardDistributorUnstakeAction`](crate::RewardDistributorUnstakeAction).
     Unstake(RewardDistributorUnstakeActionLog),
+    /// A valid action that couldn't be parsed.
+    Unparsed(RewardDistributorUnparsedActionLog),
 }
 
 impl RewardDistributorActionLog {
@@ -238,25 +319,29 @@ impl RewardDistributorActionLog {
     ) {
         match self {
             Self::AddEntry(_) | Self::AddIncentives(_) | Self::Sync(_) => {}
-            Self::RemoveEntry(log) => spent_entry_slots.push(log.spent_entry_slot),
+            Self::Unparsed(log) => {
+                spent_reward_slots.extend(&log.spent_reward_slots);
+                spent_commitment_slots.extend(&log.spent_commitment_slots);
+                spent_entry_slots.extend_from_slice(&log.spent_entry_slots);
+                spent_deposit_slots.extend(&log.spent_deposit_slots);
+            }
+            Self::RemoveEntry(log) => spent_entry_slots.push(log.spent_entry_slot.clone()),
             Self::CommitIncentives(log) => spent_reward_slots.push(log.spent_reward_slot),
-            Self::InitiatePayout(log) => spent_entry_slots.push(log.spent_entry_slot),
+            Self::InitiatePayout(log) => spent_entry_slots.push(log.spent_entry_slot.clone()),
             Self::NewEpoch(log) => spent_reward_slots.push(log.spent_reward_slot),
             Self::WithdrawIncentives(log) => {
                 spent_reward_slots.push(log.spent_reward_slot);
                 spent_commitment_slots.push(log.spent_commitment_slot);
             }
             Self::RefreshNftsFromDl(log) => {
-                spent_entry_slots.extend(log.spent_entry_slots.iter().copied());
+                spent_entry_slots.extend_from_slice(&log.spent_entry_slots);
                 spent_deposit_slots.extend(log.spent_deposit_slots.iter().copied());
             }
             Self::Stake(log) => {
-                if let Some(spent_entry_slot) = log.spent_entry_slot {
-                    spent_entry_slots.push(spent_entry_slot);
-                }
+                spent_entry_slots.extend(log.spent_entry_slot.clone());
             }
             Self::Unstake(log) => {
-                spent_entry_slots.push(log.spent_entry_slot);
+                spent_entry_slots.push(log.spent_entry_slot.clone());
                 spent_deposit_slots.extend(log.spent_deposit_slots.iter().copied());
             }
         }
@@ -271,24 +356,96 @@ impl RewardDistributorActionLog {
         created_deposit_slots: &mut Vec<RewardDistributorDepositSlotValue>,
     ) {
         match self {
-            Self::AddEntry(log) => created_entry_slots.push(log.created_entry_slot),
+            Self::AddEntry(log) => created_entry_slots.push(log.created_entry_slot.clone()),
             Self::RemoveEntry(_) | Self::AddIncentives(_) | Self::Sync(_) => {}
+            Self::Unparsed(log) => {
+                created_reward_slots.extend(&log.created_reward_slots);
+                created_commitment_slots.extend(&log.created_commitment_slots);
+                created_entry_slots.extend_from_slice(&log.created_entry_slots);
+                created_deposit_slots.extend(&log.created_deposit_slots);
+            }
             Self::CommitIncentives(log) => {
-                created_commitment_slots.push(log.created_commitment_slot);
+                created_commitment_slots.extend(log.created_commitment_slot);
                 created_reward_slots.extend(log.created_reward_slots.iter().copied());
             }
-            Self::InitiatePayout(log) => created_entry_slots.push(log.created_entry_slot),
+            Self::InitiatePayout(log) => created_entry_slots.push(log.created_entry_slot.clone()),
             Self::NewEpoch(log) => created_reward_slots.push(log.created_reward_slot),
             Self::WithdrawIncentives(log) => created_reward_slots.push(log.created_reward_slot),
             Self::RefreshNftsFromDl(log) => {
-                created_entry_slots.extend(log.created_entry_slots.iter().copied());
+                created_entry_slots.extend_from_slice(&log.created_entry_slots);
                 created_deposit_slots.extend(log.created_deposit_slots.iter().copied());
             }
             Self::Stake(log) => {
-                created_entry_slots.push(log.created_entry_slot);
+                created_entry_slots.extend(log.created_entry_slot.clone());
                 created_deposit_slots.extend(log.created_deposit_slots.iter().copied());
             }
-            Self::Unstake(log) => created_entry_slots.push(log.created_entry_slot),
+            Self::Unstake(log) => created_entry_slots.push(log.created_entry_slot.clone()),
         }
     }
+
+    /// Returns the entry slots that this action spent and created again, with the slots that replaced
+    /// them.
+    pub(crate) fn recreated_entry_slots(
+        &self,
+    ) -> Vec<(
+        &RewardDistributorEntrySlotValue,
+        &RewardDistributorEntrySlotValue,
+    )> {
+        match self {
+            Self::InitiatePayout(log) => {
+                vec![(&log.spent_entry_slot, &log.created_entry_slot)]
+            }
+            Self::Unstake(log) => {
+                vec![(&log.spent_entry_slot, &log.created_entry_slot)]
+            }
+            Self::Stake(log) => log
+                .spent_entry_slot
+                .as_ref()
+                .zip(log.created_entry_slot.as_ref())
+                .into_iter()
+                .collect(),
+            Self::RefreshNftsFromDl(log) => {
+                pair_slots(&log.spent_entry_slots, &log.created_entry_slots)
+            }
+            Self::Unparsed(log) => pair_slots(&log.spent_entry_slots, &log.created_entry_slots),
+            Self::AddEntry(_)
+            | Self::RemoveEntry(_)
+            | Self::AddIncentives(_)
+            | Self::CommitIncentives(_)
+            | Self::NewEpoch(_)
+            | Self::Sync(_)
+            | Self::WithdrawIncentives(_) => vec![],
+        }
+    }
+
+    /// Returns the deposit slots that this action spent and created again, with the slots that
+    /// replaced them.
+    pub(crate) fn recreated_deposit_slots(
+        &self,
+    ) -> Vec<(
+        &RewardDistributorDepositSlotValue,
+        &RewardDistributorDepositSlotValue,
+    )> {
+        match self {
+            Self::RefreshNftsFromDl(log) => {
+                pair_slots(&log.spent_deposit_slots, &log.created_deposit_slots)
+            }
+            Self::Unparsed(log) => pair_slots(&log.spent_deposit_slots, &log.created_deposit_slots),
+            Self::AddEntry(_)
+            | Self::RemoveEntry(_)
+            | Self::AddIncentives(_)
+            | Self::CommitIncentives(_)
+            | Self::InitiatePayout(_)
+            | Self::NewEpoch(_)
+            | Self::Sync(_)
+            | Self::WithdrawIncentives(_)
+            | Self::Stake(_)
+            | Self::Unstake(_) => vec![],
+        }
+    }
+}
+
+/// Pairs the slots that an action spent with the ones that replaced them.
+fn pair_slots<'a, V>(spent: &'a [V], created: &'a [V]) -> Vec<(&'a V, &'a V)> {
+    spent.iter().zip(created).collect()
 }

@@ -163,7 +163,7 @@
     "remote": true,
     "fields": {
       "spent_reward_slot": "RewardDistributorRewardSlotValue",
-      "created_commitment_slot": "RewardDistributorCommitmentSlotValue",
+      "created_commitment_slot": "Option<RewardDistributorCommitmentSlotValue>",
       "created_reward_slots": "Vec<RewardDistributorRewardSlotValue>",
       "changes": "RewardDistributorStateTransition"
     }
@@ -227,7 +227,7 @@
     "remote": true,
     "fields": {
       "spent_entry_slot": "Option<RewardDistributorEntrySlotValue>",
-      "created_entry_slot": "RewardDistributorEntrySlotValue",
+      "created_entry_slot": "Option<RewardDistributorEntrySlotValue>",
       "created_deposit_slots": "Vec<RewardDistributorDepositSlotValue>",
       "cat_amount": "Option<u64>",
       "nft_entries": "Option<Vec<RewardDistributorNftStakeEntry>>",
@@ -246,6 +246,23 @@
       "changes": "RewardDistributorStateTransition"
     }
   },
+  "RewardDistributorUnparsedActionLog": {
+    "type": "class",
+    "remote": true,
+    "fields": {
+      "action_puzzle_hash": "Bytes32",
+      "error": "String",
+      "spent_reward_slots": "Vec<RewardDistributorRewardSlotValue>",
+      "spent_commitment_slots": "Vec<RewardDistributorCommitmentSlotValue>",
+      "spent_entry_slots": "Vec<RewardDistributorEntrySlotValue>",
+      "spent_deposit_slots": "Vec<RewardDistributorDepositSlotValue>",
+      "created_reward_slots": "Vec<RewardDistributorRewardSlotValue>",
+      "created_commitment_slots": "Vec<RewardDistributorCommitmentSlotValue>",
+      "created_entry_slots": "Vec<RewardDistributorEntrySlotValue>",
+      "created_deposit_slots": "Vec<RewardDistributorDepositSlotValue>",
+      "changes": "Option<RewardDistributorStateTransition>"
+    }
+  },
   "RewardDistributorActionLog": {
     "type": "class",
     "fields": {
@@ -260,7 +277,8 @@
       "withdraw_incentives": "Option<RewardDistributorWithdrawIncentivesActionLog>",
       "refresh_nfts_from_dl": "Option<RewardDistributorRefreshNftsFromDlActionLog>",
       "stake": "Option<RewardDistributorStakeActionLog>",
-      "unstake": "Option<RewardDistributorUnstakeActionLog>"
+      "unstake": "Option<RewardDistributorUnstakeActionLog>",
+      "unparsed": "Option<RewardDistributorUnparsedActionLog>"
     }
   },
   "RewardDistributorLauncherSolutionInfo": {
@@ -282,13 +300,24 @@
   },
   "RewardDistributorRewardSlotValue": {
     "type": "class",
-    "new": true,
     "remote": true,
     "fields": {
       "counter": "u64",
       "epoch_start": "u64",
       "next_epoch_initialized": "bool",
-      "rewards": "u64"
+      "rewards": "u64",
+      "rewards_leading_zeros": "u32"
+    },
+    "methods": {
+      "new": {
+        "type": "constructor",
+        "args": {
+          "counter": "u64",
+          "epoch_start": "u64",
+          "next_epoch_initialized": "bool",
+          "rewards": "u64"
+        }
+      }
     }
   },
   "RewardSlot": {
@@ -316,12 +345,22 @@
   },
   "RewardDistributorCommitmentSlotValue": {
     "type": "class",
-    "new": true,
     "remote": true,
     "fields": {
       "epoch_start": "u64",
       "clawback_ph": "Bytes32",
-      "rewards": "u64"
+      "rewards": "u64",
+      "rewards_leading_zeros": "u32"
+    },
+    "methods": {
+      "new": {
+        "type": "constructor",
+        "args": {
+          "epoch_start": "u64",
+          "clawback_ph": "Bytes32",
+          "rewards": "u64"
+        }
+      }
     }
   },
   "CommitmentSlot": {
@@ -352,7 +391,7 @@
     "new": true,
     "remote": true,
     "fields": {
-      "counter": "u64",
+      "counter": "BigInt",
       "payout_puzzle_hash": "Bytes32",
       "initial_cumulative_payout": "u128",
       "shares": "u64"

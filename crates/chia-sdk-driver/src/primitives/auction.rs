@@ -15,13 +15,14 @@ use chia_sdk_types::{
         ReserveFinalizerSolution,
     },
 };
-use clvm_traits::{FromClvm, clvm_list, clvm_quote};
+use clvm_traits::{clvm_list, clvm_quote};
 use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 
 use crate::{
     ActionLayer, ActionLayerSolution, Cat, CatSpend, DriverError, Finalizer, Layer, Nft,
     SettlementLayer, Singleton, SingletonInfo, SingletonLayer, Spend, SpendContext,
+    parse_singleton_solution,
 };
 
 mod auction_info;
@@ -551,7 +552,7 @@ impl Auction {
         ctx: &mut SpendContext,
         solution: NodePtr,
     ) -> Result<Self, DriverError> {
-        let singleton_solution = SingletonSolution::<NodePtr>::from_clvm(ctx, solution)?;
+        let singleton_solution = parse_singleton_solution(ctx, solution)?;
         let action_layer_solution = ActionLayer::<AuctionState, NodePtr>::parse_spend_solution(
             ctx,
             singleton_solution.inner_solution,

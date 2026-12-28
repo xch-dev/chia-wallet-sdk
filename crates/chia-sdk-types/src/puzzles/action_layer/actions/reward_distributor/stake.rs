@@ -4,6 +4,7 @@ use chia_protocol::Bytes32;
 use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::TreeHash;
 use hex_literal::hex;
+use num_bigint::BigInt;
 
 use crate::Mod;
 
@@ -80,7 +81,10 @@ pub struct RewardDistributorStakeActionSolution<LPS> {
     /// Solution passed to the lock puzzle, after the ephemeral state and custody puzzle hash.
     pub lock_puzzle_solution: LPS,
     /// Counter of the entry's existing slot, or -1 if the entry is new.
-    pub existing_slot_counter: i128,
+    ///
+    /// The puzzle creates a new entry for any negative counter, and the entry's counter is one higher. So
+    /// shares can't be added to an existing entry that has a negative counter.
+    pub existing_slot_counter: BigInt,
     /// Custody puzzle hash of the entry, which receives rewards and unstaked assets.
     pub entry_custody_puzzle_hash: Bytes32,
     /// Cumulative payout recorded in the entry's existing slot, or 0 if the entry is new.

@@ -16,15 +16,17 @@ use chia_sdk_driver::{
     RewardDistributorRemoveEntryAction, RewardDistributorRemoveEntryActionLog,
     RewardDistributorStakeAction, RewardDistributorStakeActionLog, RewardDistributorState,
     RewardDistributorSyncAction, RewardDistributorSyncActionLog,
-    RewardDistributorType as SdkRewardDistributorType, RewardDistributorUnstakeAction,
-    RewardDistributorUnstakeActionLog, RewardDistributorWithdrawIncentivesAction,
-    RewardDistributorWithdrawIncentivesActionLog, RoundRewardInfo, RoundTimeInfo, SpendContext,
+    RewardDistributorType as SdkRewardDistributorType, RewardDistributorUnparsedActionLog,
+    RewardDistributorUnstakeAction, RewardDistributorUnstakeActionLog,
+    RewardDistributorWithdrawIncentivesAction, RewardDistributorWithdrawIncentivesActionLog,
+    RoundRewardInfo, RoundTimeInfo, SpendContext,
 };
 use chia_sdk_types::{
     Conditions, MerkleProof,
     puzzles::{
-        IntermediaryCoinProof, NftLauncherProof, RewardDistributorDepositSlotAsset,
-        RewardDistributorDepositSlotValue, RewardDistributorSlotNonce,
+        IntermediaryCoinProof, NftLauncherProof, RewardDistributorCommitmentSlotValue,
+        RewardDistributorDepositSlotAsset, RewardDistributorDepositSlotValue,
+        RewardDistributorRewardSlotValue, RewardDistributorSlotNonce,
     },
 };
 use clvm_traits::clvm_tuple;
@@ -203,6 +205,47 @@ pub struct RewardDistributorRemoveEntryResult {
     pub last_payment_amount: u64,
 }
 
+pub trait RewardDistributorRewardSlotValueExt
+where
+    Self: Sized,
+{
+    fn new(
+        counter: u64,
+        epoch_start: u64,
+        next_epoch_initialized: bool,
+        rewards: u64,
+    ) -> Result<Self>;
+}
+
+impl RewardDistributorRewardSlotValueExt for RewardDistributorRewardSlotValue {
+    fn new(
+        counter: u64,
+        epoch_start: u64,
+        next_epoch_initialized: bool,
+        rewards: u64,
+    ) -> Result<Self> {
+        Ok(Self::new(
+            counter,
+            epoch_start,
+            next_epoch_initialized,
+            rewards,
+        ))
+    }
+}
+
+pub trait RewardDistributorCommitmentSlotValueExt
+where
+    Self: Sized,
+{
+    fn new(epoch_start: u64, clawback_ph: Bytes32, rewards: u64) -> Result<Self>;
+}
+
+impl RewardDistributorCommitmentSlotValueExt for RewardDistributorCommitmentSlotValue {
+    fn new(epoch_start: u64, clawback_ph: Bytes32, rewards: u64) -> Result<Self> {
+        Ok(Self::new(epoch_start, clawback_ph, rewards))
+    }
+}
+
 pub trait RewardDistributorDepositSlotValueExt
 where
     Self: Sized,
@@ -333,6 +376,7 @@ pub struct RewardDistributorActionLog {
     pub refresh_nfts_from_dl: Option<RewardDistributorRefreshNftsFromDlActionLog>,
     pub stake: Option<RewardDistributorStakeActionLog>,
     pub unstake: Option<RewardDistributorUnstakeActionLog>,
+    pub unparsed: Option<RewardDistributorUnparsedActionLog>,
 }
 
 impl From<SdkRewardDistributorActionLog> for RewardDistributorActionLog {
@@ -350,6 +394,7 @@ impl From<SdkRewardDistributorActionLog> for RewardDistributorActionLog {
             refresh_nfts_from_dl: None,
             stake: None,
             unstake: None,
+            unparsed: None,
         };
 
         match log {
@@ -396,6 +441,10 @@ impl From<SdkRewardDistributorActionLog> for RewardDistributorActionLog {
             SdkRewardDistributorActionLog::Unstake(payload) => {
                 result.kind = "Unstake".to_string();
                 result.unstake = Some(payload);
+            }
+            SdkRewardDistributorActionLog::Unparsed(payload) => {
+                result.kind = "Unparsed".to_string();
+                result.unparsed = Some(payload);
             }
         }
 

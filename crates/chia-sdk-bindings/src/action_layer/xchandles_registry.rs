@@ -15,7 +15,7 @@ use chia_sdk_driver::{
     XchandlesOracleActionLog, XchandlesPrecommitValue as DriverXchandlesPrecommitValue,
     XchandlesRefundAction, XchandlesRefundActionLog, XchandlesRegisterAction,
     XchandlesRegisterActionLog, XchandlesRegistry as SdkXchandlesRegistry,
-    XchandlesRegistryReceivedMessagePrefix, XchandlesRegistryState,
+    XchandlesRegistryReceivedMessagePrefix, XchandlesRegistryState, XchandlesUnparsedActionLog,
     launch_xchandles_registry as driver_launch_xchandles_registry,
 };
 use chia_sdk_types::{
@@ -648,6 +648,7 @@ pub struct XchandlesActionLog {
     pub refund: Option<XchandlesRefundActionLog>,
     pub register: Option<XchandlesRegisterActionLog>,
     pub delegated_state: Option<XchandlesDelegatedStateActionLog>,
+    pub unparsed: Option<XchandlesUnparsedActionLog>,
 }
 
 impl From<SdkXchandlesActionLog> for XchandlesActionLog {
@@ -662,6 +663,7 @@ impl From<SdkXchandlesActionLog> for XchandlesActionLog {
             refund: None,
             register: None,
             delegated_state: None,
+            unparsed: None,
         };
 
         match log {
@@ -696,6 +698,10 @@ impl From<SdkXchandlesActionLog> for XchandlesActionLog {
             SdkXchandlesActionLog::DelegatedState(payload) => {
                 result.kind = "DelegatedState".to_string();
                 result.delegated_state = Some(payload);
+            }
+            SdkXchandlesActionLog::Unparsed(payload) => {
+                result.kind = "Unparsed".to_string();
+                result.unparsed = Some(payload);
             }
         }
 
@@ -1768,7 +1774,7 @@ mod registration_helpers_tests {
                 num_periods: 1,
             },
             "alice".into(),
-            b32(3),
+            Some(b32(3)),
             b32(4),
             b32(5),
         )
@@ -1784,6 +1790,7 @@ mod registration_helpers_tests {
         assert_eq!(log.refund.is_some(), kind == "Refund");
         assert_eq!(log.register.is_some(), kind == "Register");
         assert_eq!(log.delegated_state.is_some(), kind == "DelegatedState");
+        assert_eq!(log.unparsed.is_some(), kind == "Unparsed");
     }
 
     #[test]
@@ -1814,7 +1821,7 @@ mod registration_helpers_tests {
                 owner_full_puzzle_hash: b32(5),
                 resolved_full_puzzle_hash: None,
                 owner_inner_puzzle_hash: b32(6),
-                resolved_inner_puzzle_hash: b32(7),
+                resolved_inner_puzzle_hash: Some(b32(7)),
             })),
             "Expire",
         );
@@ -1823,13 +1830,13 @@ mod registration_helpers_tests {
                 XchandlesInitiateUpdateActionLog {
                     spent_slot: handle_slot(1),
                     created_handle_slot: handle_slot(2),
-                    created_update_slot: XchandlesUpdateSlotValue::new(
+                    created_update_slot: Some(XchandlesUpdateSlotValue::new(
                         b32(3),
                         4,
                         b32(5),
                         b32(6),
                         b32(7),
-                    ),
+                    )),
                     initiator_coin_id: b32(8),
                 },
             )),
@@ -1860,9 +1867,9 @@ mod registration_helpers_tests {
             &XchandlesActionLog::from(SdkXchandlesActionLog::Refund(XchandlesRefundActionLog {
                 spent_slot: None,
                 created_slot: None,
-                precommit_value: precommit_log(),
-                precommitted_total_price: 1,
-                precommitted_registered_time: 2,
+                precommit_value: Some(precommit_log()),
+                precommitted_total_price: Some(1),
+                precommitted_registered_time: Some(2),
             })),
             "Refund",
         );
@@ -1901,6 +1908,17 @@ mod registration_helpers_tests {
                 },
             )),
             "DelegatedState",
+        );
+        assert_only_xchandles_kind(
+            &XchandlesActionLog::from(SdkXchandlesActionLog::Unparsed(
+                XchandlesUnparsedActionLog {
+                    action_puzzle_hash: b32(1),
+                    error: "error".to_string(),
+                    spent_handle_slots: vec![],
+                    created_handle_slots: vec![],
+                },
+            )),
+            "Unparsed",
         );
     }
 }

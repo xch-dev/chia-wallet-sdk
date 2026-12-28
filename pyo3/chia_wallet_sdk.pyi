@@ -415,18 +415,23 @@ class CatalogRefundActionLog:
     spent_slot: Optional[CatalogSlotValue]
     created_slot: Optional[CatalogSlotValue]
     registered_tail_hash: bytes
-    registered_initial_inner_puzzle_hash: bytes
+    registered_initial_inner_puzzle_hash: Optional[bytes]
     precommit_amount: int
 class CatalogDelegatedStateActionLog:
     def clone(self) -> CatalogDelegatedStateActionLog: ...
     old_state: CatalogRegistryState
     new_state: CatalogRegistryState
+class CatalogUnparsedActionLog:
+    def clone(self) -> CatalogUnparsedActionLog: ...
+    action_puzzle_hash: bytes
+    error: str
 class CatalogActionLog:
     def clone(self) -> CatalogActionLog: ...
     kind: str
     register: Optional[CatalogRegisterActionLog]
     refund: Optional[CatalogRefundActionLog]
     delegated_state: Optional[CatalogDelegatedStateActionLog]
+    unparsed: Optional[CatalogUnparsedActionLog]
 class CatalogRegistryConstants:
     def clone(self) -> CatalogRegistryConstants: ...
     launcher_id: bytes
@@ -3048,7 +3053,7 @@ class RewardDistributorAddIncentivesActionLog:
 class RewardDistributorCommitIncentivesActionLog:
     def clone(self) -> RewardDistributorCommitIncentivesActionLog: ...
     spent_reward_slot: RewardDistributorRewardSlotValue
-    created_commitment_slot: RewardDistributorCommitmentSlotValue
+    created_commitment_slot: Optional[RewardDistributorCommitmentSlotValue]
     created_reward_slots: List[RewardDistributorRewardSlotValue]
     changes: RewardDistributorStateTransition
 class RewardDistributorInitiatePayoutActionLog:
@@ -3088,7 +3093,7 @@ class RewardDistributorRefreshNftsFromDlActionLog:
 class RewardDistributorStakeActionLog:
     def clone(self) -> RewardDistributorStakeActionLog: ...
     spent_entry_slot: Optional[RewardDistributorEntrySlotValue]
-    created_entry_slot: RewardDistributorEntrySlotValue
+    created_entry_slot: Optional[RewardDistributorEntrySlotValue]
     created_deposit_slots: List[RewardDistributorDepositSlotValue]
     cat_amount: Optional[int]
     nft_entries: Optional[List[RewardDistributorNftStakeEntry]]
@@ -3101,6 +3106,19 @@ class RewardDistributorUnstakeActionLog:
     cat_amount: Optional[int]
     nft_entries: Optional[List[RewardDistributorNftStakeEntry]]
     changes: RewardDistributorStateTransition
+class RewardDistributorUnparsedActionLog:
+    def clone(self) -> RewardDistributorUnparsedActionLog: ...
+    action_puzzle_hash: bytes
+    error: str
+    spent_reward_slots: List[RewardDistributorRewardSlotValue]
+    spent_commitment_slots: List[RewardDistributorCommitmentSlotValue]
+    spent_entry_slots: List[RewardDistributorEntrySlotValue]
+    spent_deposit_slots: List[RewardDistributorDepositSlotValue]
+    created_reward_slots: List[RewardDistributorRewardSlotValue]
+    created_commitment_slots: List[RewardDistributorCommitmentSlotValue]
+    created_entry_slots: List[RewardDistributorEntrySlotValue]
+    created_deposit_slots: List[RewardDistributorDepositSlotValue]
+    changes: Optional[RewardDistributorStateTransition]
 class RewardDistributorActionLog:
     def clone(self) -> RewardDistributorActionLog: ...
     kind: str
@@ -3115,6 +3133,7 @@ class RewardDistributorActionLog:
     refresh_nfts_from_dl: Optional[RewardDistributorRefreshNftsFromDlActionLog]
     stake: Optional[RewardDistributorStakeActionLog]
     unstake: Optional[RewardDistributorUnstakeActionLog]
+    unparsed: Optional[RewardDistributorUnparsedActionLog]
 class RewardDistributorLauncherSolutionInfo:
     def clone(self) -> RewardDistributorLauncherSolutionInfo: ...
     def __init__(self, constants: RewardDistributorConstants, initial_state: RewardDistributorState, coin: Coin) -> None: ...
@@ -3128,11 +3147,12 @@ class RewardDistributorFinishedSpendResult:
     signature: Signature
 class RewardDistributorRewardSlotValue:
     def clone(self) -> RewardDistributorRewardSlotValue: ...
-    def __init__(self, counter: int, epoch_start: int, next_epoch_initialized: bool, rewards: int) -> None: ...
     counter: int
     epoch_start: int
     next_epoch_initialized: bool
     rewards: int
+    rewards_leading_zeros: int
+    def __init__(self, counter: int, epoch_start: int, next_epoch_initialized: bool, rewards: int) -> None: ...
 class RewardSlot:
     def clone(self) -> RewardSlot: ...
     coin: Coin
@@ -3145,10 +3165,11 @@ class RewardSlot:
     def value_hash(self) -> bytes: ...
 class RewardDistributorCommitmentSlotValue:
     def clone(self) -> RewardDistributorCommitmentSlotValue: ...
-    def __init__(self, epoch_start: int, clawback_ph: bytes, rewards: int) -> None: ...
     epoch_start: int
     clawback_ph: bytes
     rewards: int
+    rewards_leading_zeros: int
+    def __init__(self, epoch_start: int, clawback_ph: bytes, rewards: int) -> None: ...
 class CommitmentSlot:
     def clone(self) -> CommitmentSlot: ...
     coin: Coin
@@ -3968,12 +3989,12 @@ class XchandlesPricingSolution:
     num_periods: int
 class XchandlesPrecommitValueLog:
     def clone(self) -> XchandlesPrecommitValueLog: ...
-    def __init__(self, cat_maker_hash: bytes, pricing_puzzle_hash: bytes, pricing_solution: XchandlesPricingSolution, handle: str, secret: bytes, owner_launcher_id: bytes, resolved_launcher_id: bytes) -> None: ...
+    def __init__(self, cat_maker_hash: bytes, pricing_puzzle_hash: bytes, pricing_solution: XchandlesPricingSolution, handle: str, secret: Optional[bytes], owner_launcher_id: bytes, resolved_launcher_id: bytes) -> None: ...
     cat_maker_hash: bytes
     pricing_puzzle_hash: bytes
     pricing_solution: XchandlesPricingSolution
     handle: str
-    secret: bytes
+    secret: Optional[bytes]
     owner_launcher_id: bytes
     resolved_launcher_id: bytes
 class XchandlesOracleActionLog:
@@ -3996,12 +4017,12 @@ class XchandlesExpireActionLog:
     owner_full_puzzle_hash: bytes
     resolved_full_puzzle_hash: Optional[bytes]
     owner_inner_puzzle_hash: bytes
-    resolved_inner_puzzle_hash: bytes
+    resolved_inner_puzzle_hash: Optional[bytes]
 class XchandlesInitiateUpdateActionLog:
     def clone(self) -> XchandlesInitiateUpdateActionLog: ...
     spent_slot: XchandlesHandleSlotValue
     created_handle_slot: XchandlesHandleSlotValue
-    created_update_slot: XchandlesUpdateSlotValue
+    created_update_slot: Optional[XchandlesUpdateSlotValue]
     initiator_coin_id: bytes
 class XchandlesExecuteUpdateActionLog:
     def clone(self) -> XchandlesExecuteUpdateActionLog: ...
@@ -4017,9 +4038,9 @@ class XchandlesRefundActionLog:
     def clone(self) -> XchandlesRefundActionLog: ...
     spent_slot: Optional[XchandlesHandleSlotValue]
     created_slot: Optional[XchandlesHandleSlotValue]
-    precommit_value: XchandlesPrecommitValueLog
-    precommitted_total_price: int
-    precommitted_registered_time: int
+    precommit_value: Optional[XchandlesPrecommitValueLog]
+    precommitted_total_price: Optional[int]
+    precommitted_registered_time: Optional[int]
 class XchandlesRegisterActionLog:
     def clone(self) -> XchandlesRegisterActionLog: ...
     spent_left_slot: XchandlesHandleSlotValue
@@ -4038,6 +4059,12 @@ class XchandlesDelegatedStateActionLog:
     def clone(self) -> XchandlesDelegatedStateActionLog: ...
     old_state: XchandlesRegistryState
     new_state: XchandlesRegistryState
+class XchandlesUnparsedActionLog:
+    def clone(self) -> XchandlesUnparsedActionLog: ...
+    action_puzzle_hash: bytes
+    error: str
+    spent_handle_slots: List[XchandlesHandleSlotValue]
+    created_handle_slots: List[XchandlesHandleSlotValue]
 class XchandlesActionLog:
     def clone(self) -> XchandlesActionLog: ...
     kind: str
@@ -4049,6 +4076,7 @@ class XchandlesActionLog:
     refund: Optional[XchandlesRefundActionLog]
     register: Optional[XchandlesRegisterActionLog]
     delegated_state: Optional[XchandlesDelegatedStateActionLog]
+    unparsed: Optional[XchandlesUnparsedActionLog]
 class XchandlesHandleSlot:
     def clone(self) -> XchandlesHandleSlot: ...
     coin: Coin

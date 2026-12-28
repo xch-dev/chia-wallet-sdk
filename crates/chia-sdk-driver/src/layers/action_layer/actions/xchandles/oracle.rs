@@ -11,7 +11,7 @@ use crate::{
     XchandlesRegistryCreatedAnnouncementPrefix,
 };
 
-use super::XchandlesOracleActionLog;
+use super::{super::checked_add, XchandlesOracleActionLog};
 
 /// The `XCHandles` action that proves the current value of a handle slot.
 ///
@@ -59,13 +59,13 @@ impl XchandlesOracleAction {
     ///
     /// # Errors
     ///
-    /// Returns an error if the solution can't be parsed.
+    /// Returns an error if the solution can't be parsed, or the new counter overflows.
     pub fn get_log(
         ctx: &SpendContext,
         solution: NodePtr,
     ) -> Result<XchandlesOracleActionLog, DriverError> {
         let spent_slot = ctx.extract::<XchandlesHandleSlotValue>(solution)?;
-        let created_slot = spent_slot.with_counter(spent_slot.counter + 1);
+        let created_slot = spent_slot.with_counter(checked_add(spent_slot.counter, 1)?);
 
         Ok(XchandlesOracleActionLog {
             spent_slot,

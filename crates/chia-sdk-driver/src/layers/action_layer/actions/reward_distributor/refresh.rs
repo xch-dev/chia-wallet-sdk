@@ -22,8 +22,18 @@ use crate::{
     RewardDistributorConstants, RewardDistributorCreatedAnnouncementPrefix,
     RewardDistributorNftStakeEntry, RewardDistributorRefreshNftsFromDlActionLog,
     RewardDistributorStateTransition, RewardDistributorType, SingletonAction, Slot, Spend,
-    SpendContext,
+    SpendContext, decode_integer,
 };
+
+/// The start of a [`RefreshNftInfo`]: the shares delta, new shares, parent id and launcher id. The rest
+/// isn't decoded, since the puzzle accepts inclusion proofs with extra bits in the path.
+type RefreshedNft = (NodePtr, (u64, (NodePtr, (Bytes32, NodePtr))));
+
+/// A [`SlotAndNfts`]: the entry slot, payout info, total shares delta and NFTs.
+type RefreshedSlot = (
+    RewardDistributorEntrySlotValue,
+    (NodePtr, (NodePtr, Vec<RefreshedNft>)),
+);
 
 /// The reward distributor action that updates the shares of staked NFTs from the curated
 /// `DataLayer` store, in a refreshable [`RewardDistributorType::CuratedNft`] distributor.
@@ -152,67 +162,57 @@ impl RewardDistributorRefreshAction {
     ///
     /// # Errors
     ///
-    /// Returns an error if the solution can't be parsed, a share count is out of range, or a slot
-    /// counter overflows.
+    /// Returns an error if the solution can't be parsed or a share count is out of range.
     pub fn get_log(
         ctx: &mut SpendContext,
         solution: NodePtr,
         changes: RewardDistributorStateTransition,
         store_launcher_id: Bytes32,
     ) -> Result<RewardDistributorRefreshNftsFromDlActionLog, DriverError> {
-        let params = ctx.extract::<RewardDistributorRefreshNftsFromDlActionSolution>(solution)?;
+        let (dl_root_hash, (dl_info, (_totals, slots_and_nfts))) = ctx.extract::<(
+            Bytes32,
+            (RewardDistributorDlInfo, (NodePtr, Vec<RefreshedSlot>)),
+        )>(solution)?;
 
-        let spent_entry_slots = params
-            .slots_and_nfts
-            .iter()
-            .map(|e| e.existing_slot_value)
-            .collect();
-        let created_entry_slots = params
-            .slots_and_nfts
-            .iter()
-            .map(|e| {
-                Ok(RewardDistributorEntrySlotValue {
-                    counter: checked_add(e.existing_slot_value.counter, 1)?,
-                    payout_puzzle_hash: e.existing_slot_value.payout_puzzle_hash,
-                    initial_cumulative_payout: changes
-                        .old_state
-                        .round_reward_info
-                        .cumulative_payout,
-                    shares: u64::try_from(
-                        i128::from(e.existing_slot_value.shares)
-                            + i128::from(e.nfts_total_shares_delta),
-                    )?,
-                })
-            })
-            .collect::<Result<Vec<_>, DriverError>>()?;
-        let nft_entries = params
-            .slots_and_nfts
-            .iter()
-            .flat_map(|slot| &slot.nfts)
-            .map(|nft| RewardDistributorNftStakeEntry {
-                launcher_id: nft.nft_launcher_id,
-                shares: nft.new_nft_shares,
-            })
-            .collect();
-
+        let mut spent_entry_slots = Vec::new();
+        let mut created_entry_slots = Vec::new();
         let mut spent_deposit_slots = Vec::new();
         let mut created_deposit_slots = Vec::new();
-        for group in &params.slots_and_nfts {
-            let custody = group.existing_slot_value.payout_puzzle_hash;
-            for nft in &group.nfts {
-                let old_shares = u64::try_from(
-                    i128::from(nft.new_nft_shares) - i128::from(nft.nft_shares_delta),
-                )?;
+        let mut nft_entries = Vec::new();
+
+        for (slot, (_payout_info, (total_shares_delta, nfts))) in slots_and_nfts {
+            let custody = slot.payout_puzzle_hash;
+            let shares_delta = decode_integer::<i128>(ctx, total_shares_delta)?;
+            let shares = i128::from(slot.shares)
+                .checked_add(shares_delta)
+                .ok_or(DriverError::ArithmeticOverflow)?;
+
+            created_entry_slots.push(RewardDistributorEntrySlotValue {
+                counter: &slot.counter + 1,
+                payout_puzzle_hash: custody,
+                initial_cumulative_payout: changes.old_state.round_reward_info.cumulative_payout,
+                shares: u64::try_from(shares)?,
+            });
+            spent_entry_slots.push(slot);
+
+            for (shares_delta, (new_shares, (_parent_id, (launcher_id, _)))) in nfts {
+                let old_shares = i128::from(new_shares)
+                    .checked_sub(decode_integer::<i128>(ctx, shares_delta)?)
+                    .ok_or(DriverError::ArithmeticOverflow)?;
                 spent_deposit_slots.push(RewardDistributorDepositSlotValue::nft(
                     custody,
-                    old_shares,
-                    nft.nft_launcher_id,
+                    u64::try_from(old_shares)?,
+                    launcher_id,
                 ));
                 created_deposit_slots.push(RewardDistributorDepositSlotValue::nft(
                     custody,
-                    nft.new_nft_shares,
-                    nft.nft_launcher_id,
+                    new_shares,
+                    launcher_id,
                 ));
+                nft_entries.push(RewardDistributorNftStakeEntry {
+                    launcher_id,
+                    shares: new_shares,
+                });
             }
         }
 
@@ -222,11 +222,11 @@ impl RewardDistributorRefreshAction {
             spent_deposit_slots,
             created_deposit_slots,
             nft_entries,
-            dl_root_hash: params.dl_root_hash,
-            dl_inner_puzzle_hash: params.dl_info.dl_inner_puzzle_hash,
+            dl_root_hash,
+            dl_inner_puzzle_hash: dl_info.dl_inner_puzzle_hash,
             dl_full_puzzle_hash: SingletonArgs::curry_tree_hash(
                 store_launcher_id,
-                params.dl_info.dl_inner_puzzle_hash.into(),
+                dl_info.dl_inner_puzzle_hash.into(),
             )
             .into(),
             changes,
@@ -391,7 +391,7 @@ impl RewardDistributorRefreshAction {
                 self.precision,
             )?;
             slots_and_nfts.push(SlotAndNfts {
-                existing_slot_value: slot.info.value,
+                existing_slot_value: slot.info.value.clone(),
                 entry_payout_info,
                 nfts_total_shares_delta: nft_infos.iter().try_fold(0i64, |total, e| {
                     total
@@ -472,7 +472,7 @@ mod tests {
     fn slot(shares: u64, shares_delta: i64, nfts: Vec<RefreshNftInfo>) -> SlotAndNfts {
         SlotAndNfts {
             existing_slot_value: RewardDistributorEntrySlotValue {
-                counter: 0,
+                counter: 0.into(),
                 payout_puzzle_hash: Bytes32::default(),
                 initial_cumulative_payout: 0,
                 shares,

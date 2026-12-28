@@ -750,6 +750,8 @@ export declare class CatalogActionLog {
   set refund(value: CatalogRefundActionLog | undefined | null)
   get delegatedState(): CatalogDelegatedStateActionLog | null
   set delegatedState(value: CatalogDelegatedStateActionLog | undefined | null)
+  get unparsed(): CatalogUnparsedActionLog | null
+  set unparsed(value: CatalogUnparsedActionLog | undefined | null)
 }
 
 export declare class CatalogDelegatedStateActionLog {
@@ -794,8 +796,8 @@ export declare class CatalogRefundActionLog {
   set createdSlot(value: CatalogSlotValue | undefined | null)
   get registeredTailHash(): Buffer
   set registeredTailHash(value: Uint8Array)
-  get registeredInitialInnerPuzzleHash(): Buffer
-  set registeredInitialInnerPuzzleHash(value: Uint8Array)
+  get registeredInitialInnerPuzzleHash(): Buffer | null
+  set registeredInitialInnerPuzzleHash(value: Uint8Array | undefined | null)
   get precommitAmount(): bigint
   set precommitAmount(value: bigint)
 }
@@ -934,6 +936,14 @@ export declare class CatalogSlotValue {
   set assetId(value: Uint8Array)
   get neighbors(): SlotNeigborsInfo
   set neighbors(value: SlotNeigborsInfo)
+}
+
+export declare class CatalogUnparsedActionLog {
+  clone(): CatalogUnparsedActionLog
+  get actionPuzzleHash(): Buffer
+  set actionPuzzleHash(value: Uint8Array)
+  get error(): string
+  set error(value: string)
 }
 
 export declare class CatAssetInfo {
@@ -4181,6 +4191,8 @@ export declare class RewardDistributorActionLog {
   set stake(value: RewardDistributorStakeActionLog | undefined | null)
   get unstake(): RewardDistributorUnstakeActionLog | null
   set unstake(value: RewardDistributorUnstakeActionLog | undefined | null)
+  get unparsed(): RewardDistributorUnparsedActionLog | null
+  set unparsed(value: RewardDistributorUnparsedActionLog | undefined | null)
 }
 
 export declare class RewardDistributorAddEntryActionLog {
@@ -4207,8 +4219,8 @@ export declare class RewardDistributorCommitIncentivesActionLog {
   clone(): RewardDistributorCommitIncentivesActionLog
   get spentRewardSlot(): RewardDistributorRewardSlotValue
   set spentRewardSlot(value: RewardDistributorRewardSlotValue)
-  get createdCommitmentSlot(): RewardDistributorCommitmentSlotValue
-  set createdCommitmentSlot(value: RewardDistributorCommitmentSlotValue)
+  get createdCommitmentSlot(): RewardDistributorCommitmentSlotValue | null
+  set createdCommitmentSlot(value: RewardDistributorCommitmentSlotValue | undefined | null)
   get createdRewardSlots(): Array<RewardDistributorRewardSlotValue>
   set createdRewardSlots(value: Array<RewardDistributorRewardSlotValue>)
   get changes(): RewardDistributorStateTransition
@@ -4224,6 +4236,8 @@ export declare class RewardDistributorCommitmentSlotValue {
   set clawbackPh(value: Uint8Array)
   get rewards(): bigint
   set rewards(value: bigint)
+  get rewardsLeadingZeros(): number
+  set rewardsLeadingZeros(value: number)
 }
 
 export declare class RewardDistributorConstants {
@@ -4446,14 +4460,16 @@ export declare class RewardDistributorRewardSlotValue {
   set nextEpochInitialized(value: boolean)
   get rewards(): bigint
   set rewards(value: bigint)
+  get rewardsLeadingZeros(): number
+  set rewardsLeadingZeros(value: number)
 }
 
 export declare class RewardDistributorStakeActionLog {
   clone(): RewardDistributorStakeActionLog
   get spentEntrySlot(): RewardDistributorEntrySlotValue | null
   set spentEntrySlot(value: RewardDistributorEntrySlotValue | undefined | null)
-  get createdEntrySlot(): RewardDistributorEntrySlotValue
-  set createdEntrySlot(value: RewardDistributorEntrySlotValue)
+  get createdEntrySlot(): RewardDistributorEntrySlotValue | null
+  set createdEntrySlot(value: RewardDistributorEntrySlotValue | undefined | null)
   get createdDepositSlots(): Array<RewardDistributorDepositSlotValue>
   set createdDepositSlots(value: Array<RewardDistributorDepositSlotValue>)
   get catAmount(): bigint | null
@@ -4530,6 +4546,32 @@ export declare class RewardDistributorType {
   static nftCollection(collectionDidLauncherId: Uint8Array): RewardDistributorType
   static curatedNft(storeLauncherId: Uint8Array, refreshable: boolean): RewardDistributorType
   static cat(assetId: Uint8Array, hiddenPuzzleHash?: Uint8Array | undefined | null): RewardDistributorType
+}
+
+export declare class RewardDistributorUnparsedActionLog {
+  clone(): RewardDistributorUnparsedActionLog
+  get actionPuzzleHash(): Buffer
+  set actionPuzzleHash(value: Uint8Array)
+  get error(): string
+  set error(value: string)
+  get spentRewardSlots(): Array<RewardDistributorRewardSlotValue>
+  set spentRewardSlots(value: Array<RewardDistributorRewardSlotValue>)
+  get spentCommitmentSlots(): Array<RewardDistributorCommitmentSlotValue>
+  set spentCommitmentSlots(value: Array<RewardDistributorCommitmentSlotValue>)
+  get spentEntrySlots(): Array<RewardDistributorEntrySlotValue>
+  set spentEntrySlots(value: Array<RewardDistributorEntrySlotValue>)
+  get spentDepositSlots(): Array<RewardDistributorDepositSlotValue>
+  set spentDepositSlots(value: Array<RewardDistributorDepositSlotValue>)
+  get createdRewardSlots(): Array<RewardDistributorRewardSlotValue>
+  set createdRewardSlots(value: Array<RewardDistributorRewardSlotValue>)
+  get createdCommitmentSlots(): Array<RewardDistributorCommitmentSlotValue>
+  set createdCommitmentSlots(value: Array<RewardDistributorCommitmentSlotValue>)
+  get createdEntrySlots(): Array<RewardDistributorEntrySlotValue>
+  set createdEntrySlots(value: Array<RewardDistributorEntrySlotValue>)
+  get createdDepositSlots(): Array<RewardDistributorDepositSlotValue>
+  set createdDepositSlots(value: Array<RewardDistributorDepositSlotValue>)
+  get changes(): RewardDistributorStateTransition | null
+  set changes(value: RewardDistributorStateTransition | undefined | null)
 }
 
 export declare class RewardDistributorUnstakeActionLog {
@@ -5305,6 +5347,8 @@ export declare class XchandlesActionLog {
   set register(value: XchandlesRegisterActionLog | undefined | null)
   get delegatedState(): XchandlesDelegatedStateActionLog | null
   set delegatedState(value: XchandlesDelegatedStateActionLog | undefined | null)
+  get unparsed(): XchandlesUnparsedActionLog | null
+  set unparsed(value: XchandlesUnparsedActionLog | undefined | null)
 }
 
 export declare class XchandlesConstants {
@@ -5379,8 +5423,8 @@ export declare class XchandlesExpireActionLog {
   set resolvedFullPuzzleHash(value: Uint8Array | undefined | null)
   get ownerInnerPuzzleHash(): Buffer
   set ownerInnerPuzzleHash(value: Uint8Array)
-  get resolvedInnerPuzzleHash(): Buffer
-  set resolvedInnerPuzzleHash(value: Uint8Array)
+  get resolvedInnerPuzzleHash(): Buffer | null
+  set resolvedInnerPuzzleHash(value: Uint8Array | undefined | null)
 }
 
 export declare class XchandlesExtendActionLog {
@@ -5444,8 +5488,8 @@ export declare class XchandlesInitiateUpdateActionLog {
   set spentSlot(value: XchandlesHandleSlotValue)
   get createdHandleSlot(): XchandlesHandleSlotValue
   set createdHandleSlot(value: XchandlesHandleSlotValue)
-  get createdUpdateSlot(): XchandlesUpdateSlotValue
-  set createdUpdateSlot(value: XchandlesUpdateSlotValue)
+  get createdUpdateSlot(): XchandlesUpdateSlotValue | null
+  set createdUpdateSlot(value: XchandlesUpdateSlotValue | undefined | null)
   get initiatorCoinId(): Buffer
   set initiatorCoinId(value: Uint8Array)
 }
@@ -5503,7 +5547,7 @@ export declare class XchandlesPrecommitValue {
 
 export declare class XchandlesPrecommitValueLog {
   clone(): XchandlesPrecommitValueLog
-  constructor(catMakerHash: Uint8Array, pricingPuzzleHash: Uint8Array, pricingSolution: XchandlesPricingSolution, handle: string, secret: Uint8Array, ownerLauncherId: Uint8Array, resolvedLauncherId: Uint8Array)
+  constructor(catMakerHash: Uint8Array, pricingPuzzleHash: Uint8Array, pricingSolution: XchandlesPricingSolution, handle: string, secret: Uint8Array | undefined | null, ownerLauncherId: Uint8Array, resolvedLauncherId: Uint8Array)
   get catMakerHash(): Buffer
   set catMakerHash(value: Uint8Array)
   get pricingPuzzleHash(): Buffer
@@ -5512,8 +5556,8 @@ export declare class XchandlesPrecommitValueLog {
   set pricingSolution(value: XchandlesPricingSolution)
   get handle(): string
   set handle(value: string)
-  get secret(): Buffer
-  set secret(value: Uint8Array)
+  get secret(): Buffer | null
+  set secret(value: Uint8Array | undefined | null)
   get ownerLauncherId(): Buffer
   set ownerLauncherId(value: Uint8Array)
   get resolvedLauncherId(): Buffer
@@ -5539,12 +5583,12 @@ export declare class XchandlesRefundActionLog {
   set spentSlot(value: XchandlesHandleSlotValue | undefined | null)
   get createdSlot(): XchandlesHandleSlotValue | null
   set createdSlot(value: XchandlesHandleSlotValue | undefined | null)
-  get precommitValue(): XchandlesPrecommitValueLog
-  set precommitValue(value: XchandlesPrecommitValueLog)
-  get precommittedTotalPrice(): bigint
-  set precommittedTotalPrice(value: bigint)
-  get precommittedRegisteredTime(): bigint
-  set precommittedRegisteredTime(value: bigint)
+  get precommitValue(): XchandlesPrecommitValueLog | null
+  set precommitValue(value: XchandlesPrecommitValueLog | undefined | null)
+  get precommittedTotalPrice(): bigint | null
+  set precommittedTotalPrice(value: bigint | undefined | null)
+  get precommittedRegisteredTime(): bigint | null
+  set precommittedRegisteredTime(value: bigint | undefined | null)
 }
 
 export declare class XchandlesRegisterActionLog {
@@ -5672,6 +5716,18 @@ export declare class XchandlesTripleConditionsResult {
   set ownerConditions(value: Array<Program>)
   get resolvedConditions(): Array<Program> | null
   set resolvedConditions(value: Array<Program> | undefined | null)
+}
+
+export declare class XchandlesUnparsedActionLog {
+  clone(): XchandlesUnparsedActionLog
+  get actionPuzzleHash(): Buffer
+  set actionPuzzleHash(value: Uint8Array)
+  get error(): string
+  set error(value: string)
+  get spentHandleSlots(): Array<XchandlesHandleSlotValue>
+  set spentHandleSlots(value: Array<XchandlesHandleSlotValue>)
+  get createdHandleSlots(): Array<XchandlesHandleSlotValue>
+  set createdHandleSlots(value: Array<XchandlesHandleSlotValue>)
 }
 
 export declare class XchandlesUpdateSlot {

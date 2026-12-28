@@ -87,7 +87,7 @@
       "spent_slot": "Option<CatalogSlotValue>",
       "created_slot": "Option<CatalogSlotValue>",
       "registered_tail_hash": "Bytes32",
-      "registered_initial_inner_puzzle_hash": "Bytes32",
+      "registered_initial_inner_puzzle_hash": "Option<Bytes32>",
       "precommit_amount": "u64"
     }
   },
@@ -99,13 +99,22 @@
       "new_state": "CatalogRegistryState"
     }
   },
+  "CatalogUnparsedActionLog": {
+    "type": "class",
+    "remote": true,
+    "fields": {
+      "action_puzzle_hash": "Bytes32",
+      "error": "String"
+    }
+  },
   "CatalogActionLog": {
     "type": "class",
     "fields": {
       "kind": "String",
       "register": "Option<CatalogRegisterActionLog>",
       "refund": "Option<CatalogRefundActionLog>",
-      "delegated_state": "Option<CatalogDelegatedStateActionLog>"
+      "delegated_state": "Option<CatalogDelegatedStateActionLog>",
+      "unparsed": "Option<CatalogUnparsedActionLog>"
     }
   },
   "CatalogRegistryConstants": {

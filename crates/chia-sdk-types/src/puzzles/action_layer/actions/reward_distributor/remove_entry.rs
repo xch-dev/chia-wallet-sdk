@@ -71,7 +71,7 @@ pub struct RewardDistributorRemoveEntryActionArgs {
 }
 
 /// Solution to the remove entry action.
-#[derive(FromClvm, ToClvm, Copy, Debug, Clone, PartialEq, Eq)]
+#[derive(FromClvm, ToClvm, Debug, Clone, PartialEq, Eq)]
 #[clvm(list)]
 pub struct RewardDistributorRemoveEntryActionSolution {
     /// Current value of the entry's slot.

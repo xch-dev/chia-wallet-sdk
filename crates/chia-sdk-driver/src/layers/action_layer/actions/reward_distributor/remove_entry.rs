@@ -145,7 +145,7 @@ impl RewardDistributorRemoveEntryAction {
         let action_solution = ctx.alloc(&RewardDistributorRemoveEntryActionSolution {
             manager_singleton_inner_puzzle_hash,
             entry_payout_info,
-            entry_slot: entry_slot.info.value,
+            entry_slot: entry_slot.info.value.clone(),
         })?;
         let action_puzzle = self.construct_puzzle(ctx)?;
 
@@ -168,11 +168,12 @@ impl RewardDistributorRemoveEntryAction {
         solution: NodePtr,
         changes: RewardDistributorStateTransition,
     ) -> Result<RewardDistributorRemoveEntryActionLog, DriverError> {
-        let params = ctx.extract::<RewardDistributorRemoveEntryActionSolution>(solution)?;
+        let (spent_entry_slot, (_entry_payout_info, manager_singleton_inner_puzzle_hash)) =
+            ctx.extract::<(RewardDistributorEntrySlotValue, (NodePtr, Bytes32))>(solution)?;
 
         Ok(RewardDistributorRemoveEntryActionLog {
-            spent_entry_slot: params.entry_slot,
-            manager_singleton_inner_puzzle_hash: params.manager_singleton_inner_puzzle_hash,
+            spent_entry_slot,
+            manager_singleton_inner_puzzle_hash,
             changes,
         })
     }

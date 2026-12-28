@@ -22,7 +22,10 @@ use crate::{
     XchandlesRegistryState,
 };
 
-use super::{XchandlesExpireActionLog, XchandlesPrecommitValueLog, run_pricing_output};
+use super::{
+    super::checked_add, XchandlesExpireActionLog, XchandlesPrecommitValueLog, new_expiration,
+    parse_pricing_solution, run_pricing_output,
+};
 
 /// The `XCHandles` action that registers an expired handle to a new owner.
 ///
@@ -64,6 +67,58 @@ impl SingletonAction<XchandlesRegistry> for XchandlesExpireAction {
 }
 
 impl XchandlesExpireAction {
+    /// Returns the spent and created slots that can be represented, for an action that can't be
+    /// parsed by [`XchandlesExpireAction::get_log`].
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn representable_slots(
+        ctx: &mut SpendContext,
+        solution: NodePtr,
+    ) -> Result<(Vec<XchandlesHandleSlotValue>, Vec<XchandlesHandleSlotValue>), DriverError> {
+        let solution = ctx.extract::<XchandlesExpireActionSolution<
+            NodePtr,
+            NodePtr,
+            NodePtr,
+            NodePtr,
+            NodePtr,
+            NodePtr,
+        >>(solution)?;
+        let pricing = solution.expired_handle_pricing_puzzle_and_solution;
+        let (_, (old_expiration, (handle, _))) =
+            ctx.extract::<(NodePtr, (NodePtr, (NodePtr, NodePtr)))>(pricing.solution)?;
+        let handle_hash = ctx.tree_hash(handle).into();
+
+        let spent = ctx
+            .extract::<u64>(old_expiration)
+            .ok()
+            .map(|old_expiration| {
+                XchandlesHandleSlotValue::new(
+                    solution.counter,
+                    handle_hash,
+                    solution.neighbors.left_value,
+                    solution.neighbors.right_value,
+                    old_expiration,
+                    solution.old_rest.owner_launcher_id,
+                    solution.old_rest.resolved_launcher_id,
+                )
+            });
+
+        let created_counter = checked_add(solution.counter, 1)?;
+        let launcher_ids = solution.other_precommit_data.launcher_ids;
+        let created = new_expiration(ctx, &pricing).map(|expiration| {
+            XchandlesHandleSlotValue::new(
+                created_counter,
+                handle_hash,
+                solution.neighbors.left_value,
+                solution.neighbors.right_value,
+                expiration,
+                launcher_ids.owner_launcher_id,
+                launcher_ids.resolved_launcher_id,
+            )
+        });
+
+        Ok((Vec::from_iter(spent), Vec::from_iter(created)))
+    }
+
     /// Creates the curried arguments of the action puzzle.
     pub fn new_args(
         launcher_id: Bytes32,
@@ -114,10 +169,12 @@ impl XchandlesExpireAction {
             NodePtr,
             NodePtr,
             NodePtr,
-            Bytes32,
+            NodePtr,
+            NodePtr,
         >>(solution)?;
 
-        let pricing_solution = ctx.extract::<XchandlesPricingSolution>(
+        let pricing_solution = parse_pricing_solution(
+            ctx,
             solution.expired_handle_pricing_puzzle_and_solution.solution,
         )?;
 
@@ -138,11 +195,11 @@ impl XchandlesExpireAction {
         )?;
 
         let created_slot = XchandlesHandleSlotValue::new(
-            solution.counter + 1,
+            checked_add(solution.counter, 1)?,
             spent_slot.handle_hash,
             solution.neighbors.left_value,
             solution.neighbors.right_value,
-            pricing_solution.buy_time + registered_time,
+            checked_add(pricing_solution.buy_time, registered_time)?,
             solution.other_precommit_data.launcher_ids.owner_launcher_id,
             solution
                 .other_precommit_data
@@ -156,7 +213,8 @@ impl XchandlesExpireAction {
             state.expired_handle_pricing_puzzle_hash,
             pricing_solution,
             handle,
-            solution.other_precommit_data.refund_and_secret.secret,
+            ctx.extract(solution.other_precommit_data.refund_and_secret.secret)
+                .ok(),
             solution.other_precommit_data.launcher_ids.owner_launcher_id,
             solution
                 .other_precommit_data
@@ -173,28 +231,21 @@ impl XchandlesExpireAction {
         )
         .into();
 
-        let resolved_full_puzzle_hash =
-            if solution.other_precommit_data.launcher_ids.owner_launcher_id
-                == solution
-                    .other_precommit_data
-                    .launcher_ids
-                    .resolved_launcher_id
-            {
-                None
+        // The puzzle ignores the inner puzzle hash of the resolved singleton if it's the owner
+        let launcher_ids = solution.other_precommit_data.launcher_ids;
+        let resolved_inner_puzzle_hash = solution
+            .new_inner_puzzle_hashes
+            .new_resolved_inner_puzzle_hash;
+        let (resolved_inner_puzzle_hash, resolved_full_puzzle_hash) =
+            if launcher_ids.owner_launcher_id == launcher_ids.resolved_launcher_id {
+                (ctx.extract(resolved_inner_puzzle_hash).ok(), None)
             } else {
-                Some(
-                    SingletonArgs::curry_tree_hash(
-                        solution
-                            .other_precommit_data
-                            .launcher_ids
-                            .resolved_launcher_id,
-                        solution
-                            .new_inner_puzzle_hashes
-                            .new_resolved_inner_puzzle_hash
-                            .into(),
-                    )
-                    .into(),
-                )
+                let inner_puzzle_hash = ctx.extract::<Bytes32>(resolved_inner_puzzle_hash)?;
+                let full_puzzle_hash = SingletonArgs::curry_tree_hash(
+                    launcher_ids.resolved_launcher_id,
+                    inner_puzzle_hash.into(),
+                );
+                (Some(inner_puzzle_hash), Some(full_puzzle_hash.into()))
             };
 
         Ok(XchandlesExpireActionLog {
@@ -206,9 +257,7 @@ impl XchandlesExpireAction {
             owner_full_puzzle_hash,
             resolved_full_puzzle_hash,
             owner_inner_puzzle_hash: solution.new_inner_puzzle_hashes.new_owner_inner_puzzle_hash,
-            resolved_inner_puzzle_hash: solution
-                .new_inner_puzzle_hashes
-                .new_resolved_inner_puzzle_hash,
+            resolved_inner_puzzle_hash,
         })
     }
 
