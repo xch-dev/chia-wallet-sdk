@@ -33,7 +33,8 @@ pub struct ParsedMemos {
 /// always removed when a clawback or fixed conditions memo follows it.
 ///
 /// Every memo is copied, so memos that share nodes can take much more memory than they do in the allocator. The memos of
-/// a puzzle's output need to be limited before calling this, which clear signing does with its cost budget.
+/// a puzzle's output need to be limited before calling this. Clear signing does that with its cost budget, and otherwise
+/// you can check that [`node_to_bytes`](clvmr::serde::node_to_bytes) doesn't fail, which limits them to 2 MB.
 pub fn parse_memos(
     reveals: &Reveals,
     allocator: &Allocator,

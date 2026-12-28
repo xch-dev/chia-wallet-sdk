@@ -111,6 +111,9 @@ impl RequiredSignature {
     /// block (`max_block_cost_clvm` in the consensus constants). This is what
     /// [`from_coin_spends`](Self::from_coin_spends) does, but calling this directly shows which coin spend needs each
     /// signature. Fails with [`SignerError::CostExceeded`] if there isn't enough cost left.
+    ///
+    /// If running the puzzle fails or there isn't enough cost left, `remaining_cost` is set to 0, since it isn't known how
+    /// much was used. The transaction isn't valid in that case, so there's no need to look at its other coin spends.
     pub fn from_coin_spend_with_cost(
         allocator: &mut Allocator,
         coin_spend: &CoinSpend,
@@ -174,9 +177,12 @@ impl RequiredSignature {
 
         let Reduction(cost, output) =
             run_program(allocator, &dialect, puzzle, solution, *remaining_cost).map_err(
-                |error| match error {
-                    EvalErr::CostExceeded => SignerError::CostExceeded,
-                    error => SignerError::Eval(error),
+                |error| {
+                    *remaining_cost = 0;
+                    match error {
+                        EvalErr::CostExceeded => SignerError::CostExceeded,
+                        error => SignerError::Eval(error),
+                    }
                 },
             )?;
         charge(remaining_cost, cost)?;
@@ -250,12 +256,15 @@ fn agg_sig_conditions(allocator: &Allocator, output: NodePtr) -> Result<Vec<Node
     Ok(conditions)
 }
 
-/// Subtracts the cost from what's left, or returns [`SignerError::CostExceeded`] if it's more than that.
+/// Subtracts the cost from what's left, or uses it up and returns [`SignerError::CostExceeded`] if it's more than that.
 fn charge(remaining_cost: &mut u64, cost: u64) -> Result<(), SignerError> {
-    *remaining_cost = remaining_cost
-        .checked_sub(cost)
-        .ok_or(SignerError::CostExceeded)?;
-    Ok(())
+    if let Some(remaining) = remaining_cost.checked_sub(cost) {
+        *remaining_cost = remaining;
+        Ok(())
+    } else {
+        *remaining_cost = 0;
+        Err(SignerError::CostExceeded)
+    }
 }
 
 #[cfg(test)]
@@ -443,6 +452,43 @@ mod tests {
         let result =
             RequiredSignature::from_coin_spend_with_cost(&mut a, &coin_spend, &constants(), &mut 0);
         assert!(matches!(result, Err(SignerError::CostExceeded)));
+    }
+
+    #[test]
+    fn test_failure_uses_up_remaining_cost() {
+        let mut a = Allocator::new();
+
+        // (x)
+        let raises = clvm_list!(8).to_clvm(&mut a).unwrap();
+        // (softfork (q . 100) (q . 1) (q . (sha256 (q . 1))) ()), which costs more than 100
+        let softfork = clvm_list!(
+            36,
+            clvm_quote!(100),
+            clvm_quote!(1),
+            clvm_quote!(clvm_list!(11, clvm_quote!(1))),
+            ()
+        )
+        .to_clvm(&mut a)
+        .unwrap();
+        let condition = clvm_list!(AGG_SIG_ME, public_key(), "hi")
+            .to_clvm(&mut a)
+            .unwrap();
+        let signature = quoted_conditions(&mut a, vec![condition]);
+
+        for (puzzle, is_cost_error) in [(raises, false), (softfork, true), (signature, true)] {
+            let coin_spend = coin_spend(&a, puzzle);
+            let mut remaining_cost = AGG_SIG_COST;
+            let error = RequiredSignature::from_coin_spend_with_cost(
+                &mut a,
+                &coin_spend,
+                &constants(),
+                &mut remaining_cost,
+            )
+            .unwrap_err();
+            assert_eq!(matches!(error, SignerError::CostExceeded), is_cost_error);
+            assert_eq!(matches!(error, SignerError::Eval(_)), !is_cost_error);
+            assert_eq!(remaining_cost, 0);
+        }
     }
 
     #[test]

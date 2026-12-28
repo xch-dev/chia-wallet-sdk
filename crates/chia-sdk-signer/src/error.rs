@@ -14,8 +14,11 @@ pub enum SignerError {
     /// Running the puzzles and checking their `AGG_SIG_*` conditions cost more than the limit, which
     /// is shared by all of the coin spends. It's what fits in a block, unless another limit was
     /// passed to [`from_coin_spend_with_cost`](crate::RequiredSignature::from_coin_spend_with_cost).
+    ///
+    /// CLVM returns the same error for a `softfork` whose cost is 0 or lower than what it runs, so
+    /// that's also reported as this.
     #[error(
-        "the total cost of the coin spends is over the limit, which is what fits in a block unless another one was given"
+        "the total cost of the coin spends is over the limit (what fits in a block, unless another one was given), or the cost of a `softfork` in a puzzle is too low"
     )]
     CostExceeded,
 

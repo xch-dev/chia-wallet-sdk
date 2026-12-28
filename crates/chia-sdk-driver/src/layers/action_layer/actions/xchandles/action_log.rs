@@ -132,16 +132,18 @@ pub(super) fn new_expiration(
         return Ok(None);
     };
 
-    let registered_time = ok_within_budget(run_pricing_output_with_budget(
+    let Some((_, registered_time)) = ok_within_budget(run_pricing_output_with_budget(
         ctx,
         budget,
         pricing.puzzle,
         pricing.solution,
     ))?
-    .map(|(_, registered_time)| i128::from(registered_time));
+    else {
+        return Ok(None);
+    };
 
-    Ok(registered_time
-        .and_then(|registered_time| buy_time.checked_add(registered_time))
+    Ok(buy_time
+        .checked_add(registered_time.into())
         .and_then(|expiration| u64::try_from(expiration).ok()))
 }
 

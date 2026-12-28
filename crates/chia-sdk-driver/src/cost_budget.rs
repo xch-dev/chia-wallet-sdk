@@ -117,7 +117,8 @@ impl CostBudget {
     /// If the puzzle fails, its cost isn't known, so the rest of the budget is used up. Otherwise, a puzzle that burns
     /// almost all of the budget before raising an error could be revealed again and again. A failing puzzle makes the
     /// transaction invalid anyways. If it fails because it ran out of budget, [`DriverError::CostBudgetExceeded`] is
-    /// returned rather than the CLVM error, and otherwise the CLVM error is returned.
+    /// returned rather than the CLVM error, and otherwise the CLVM error is returned. CLVM doesn't tell running out of
+    /// budget apart from a `softfork` whose own cost is too low.
     pub(crate) fn run(
         &mut self,
         allocator: &mut Allocator,
@@ -396,6 +397,10 @@ pub(crate) fn is_over_budget(error: &DriverError) -> bool {
 /// build, such as the parent of a coin or a spend in an offer. The puzzle runs the same way, with the cost limit of a
 /// mainnet block, but parsing the conditions is charged to the same limit. The limit leaves plenty of room for any
 /// spend that fits in a block.
+///
+/// The memos of a `CREATE_COIN` and the rest of a `REMARK` are left as pointers and aren't charged for. They can share
+/// nodes, so check their size before copying them, for example with [`node_to_bytes`](clvmr::serde::node_to_bytes),
+/// which fails if they're larger than 2 MB when serialized.
 ///
 /// Returns [`DriverError::CostBudgetExceeded`] if the limit is reached.
 ///

@@ -533,12 +533,205 @@ fn repeated_action(
     solution: NodePtr,
     actions: usize,
 ) -> Result<NodePtr, DriverError> {
-    ctx.alloc(&RawActionLayerSolution {
-        puzzles: vec![action],
-        selectors_and_proofs: vec![(2, Some(MerkleProof::new(0, Vec::new()))); actions],
-        solutions: vec![solution; actions],
-        finalizer_solution: NodePtr::NIL,
-    })
+    let selector = ctx.alloc(&2)?;
+    repeated_action_with_selector(ctx, selector, Spend::new(action, solution), actions)
+}
+
+/// An action layer solution like the one from [`repeated_action`], with a selector that can be any program that returns the
+/// action.
+fn repeated_action_with_selector(
+    ctx: &mut SpendContext,
+    selector: NodePtr,
+    action: Spend,
+    actions: usize,
+) -> Result<NodePtr, DriverError> {
+    let proof = MerkleProof::new(0, Vec::new());
+    // Selectors are usually paths, so the type of `RawActionLayerSolution` doesn't allow programs.
+    ctx.alloc(&clvm_tuple!(
+        [action.puzzle],
+        clvm_tuple!(
+            vec![clvm_tuple!(selector, proof); actions],
+            clvm_tuple!(
+                vec![action.solution; actions],
+                ReserveFinalizerSolution {
+                    reserve_parent_id: Bytes32::default(),
+                }
+            )
+        )
+    ))
+}
+
+/// A spend of an action layer singleton with the full puzzle and inner solution.
+fn action_layer_spend(
+    ctx: &mut SpendContext,
+    puzzle: NodePtr,
+    inner_solution: NodePtr,
+) -> Result<CoinSpend, DriverError> {
+    let solution = ctx.alloc(&singleton_solution(inner_solution))?;
+    Ok(CoinSpend::new(
+        Coin::new(singleton_parent_id(), ctx.tree_hash(puzzle).into(), 1),
+        ctx.serialize(&puzzle)?,
+        ctx.serialize(&solution)?,
+    ))
+}
+
+/// Selecting two actions and running them share a budget, whether the entire spend is parsed or only its inner solution.
+#[rstest]
+#[case(4, true)]
+#[case(6, false)]
+fn test_catalog_selectors_share_budget(
+    #[case] tenths_of_block: u64,
+    #[case] fits: bool,
+) -> anyhow::Result<()> {
+    let mut ctx = SpendContext::new();
+    let (state, constants) = catalog_registry();
+    let cost = block_cost() / 10 * tenths_of_block;
+    let cat_maker = costly_puzzle(&mut ctx, Bytes32::default(), cost)?;
+    let refund = catalog_refund(&mut ctx, &constants, cat_maker)?;
+    let selector = costly_puzzle(&mut ctx, refund.puzzle, cost)?;
+    let solution = repeated_action_with_selector(&mut ctx, selector, refund, 2)?;
+    let puzzle = CatalogRegistryInfo::new(state, constants)
+        .into_layers()
+        .construct_puzzle(&mut ctx)?;
+    let spend = action_layer_spend(&mut ctx, puzzle, solution)?;
+    let signature = Signature::default();
+
+    let inner = CatalogRegistry::pending_info_from_spend(
+        &mut ctx,
+        solution,
+        state,
+        constants,
+        signature.clone(),
+    );
+    let outer = CatalogRegistry::from_spend(&mut ctx, &spend, constants, signature);
+
+    if fits {
+        assert_eq!(inner?.logs.len(), 2);
+        assert_eq!(outer?.expect("a registry").pending_spend.logs.len(), 2);
+    } else {
+        assert!(matches!(inner, Err(DriverError::CostBudgetExceeded)));
+        assert!(matches!(outer, Err(DriverError::CostBudgetExceeded)));
+    }
+
+    Ok(())
+}
+
+/// Like [`test_catalog_selectors_share_budget`], but there's room for running the pricing puzzle again for each log.
+#[rstest]
+#[case(6, true)]
+#[case(7, false)]
+fn test_xchandles_selectors_share_budget(
+    #[case] tenths_of_block: u64,
+    #[case] fits: bool,
+) -> anyhow::Result<()> {
+    let mut ctx = SpendContext::new();
+    let cost = block_cost() / 10 * tenths_of_block;
+    let pricing_puzzle = costly_puzzle(&mut ctx, (1, 1), cost)?;
+    let (refund, state, constants) =
+        xchandles_action(&mut ctx, PricedAction::Refund, pricing_puzzle, "handle")?;
+    let selector = costly_puzzle(&mut ctx, refund.puzzle, cost)?;
+    let solution = repeated_action_with_selector(&mut ctx, selector, refund, 2)?;
+    let puzzle = XchandlesRegistryInfo::new(state, constants)
+        .into_layers()
+        .construct_puzzle(&mut ctx)?;
+    let spend = action_layer_spend(&mut ctx, puzzle, solution)?;
+    let signature = Signature::default();
+
+    let inner = XchandlesRegistry::pending_info_from_spend(
+        &mut ctx,
+        solution,
+        state,
+        constants,
+        signature.clone(),
+    );
+    let outer = XchandlesRegistry::from_spend(&mut ctx, &spend, constants, signature);
+
+    if fits {
+        assert_eq!(inner?.logs.len(), 2);
+        assert_eq!(outer?.expect("a registry").pending_spend.logs.len(), 2);
+    } else {
+        assert!(matches!(inner, Err(DriverError::CostBudgetExceeded)));
+        assert!(matches!(outer, Err(DriverError::CostBudgetExceeded)));
+    }
+
+    Ok(())
+}
+
+/// Like [`test_catalog_selectors_share_budget`], but running a payout costs very little.
+#[rstest]
+#[case(9, true)]
+#[case(11, false)]
+fn test_distributor_selectors_are_limited(
+    #[case] tenths_of_block: u64,
+    #[case] fits: bool,
+) -> anyhow::Result<()> {
+    let mut ctx = SpendContext::new();
+    let constants = reward_distributor_constants();
+    let state = payable_state();
+    let counter = ctx.alloc(&1)?;
+    let payout = payout_action(&mut ctx, &constants, counter)?;
+    let selector = costly_puzzle(&mut ctx, payout.puzzle, block_cost() / 10 * tenths_of_block)?;
+    let solution = repeated_action_with_selector(&mut ctx, selector, payout, 2)?;
+    let puzzle = RewardDistributorInfo::new(state, constants)
+        .into_layers(&mut ctx)?
+        .construct_puzzle(&mut ctx)?;
+    let spend = action_layer_spend(&mut ctx, puzzle, solution)?;
+    let signature = Signature::default();
+
+    let inner = RewardDistributor::pending_info_from_spend(
+        &mut ctx,
+        solution,
+        state,
+        constants,
+        signature.clone(),
+    );
+    let outer = RewardDistributor::from_spend(&mut ctx, &spend, None, constants, signature);
+
+    if fits {
+        assert_eq!(inner?.logs.len(), 2);
+        assert_eq!(outer?.expect("a distributor").pending_spend.logs.len(), 2);
+    } else {
+        assert!(matches!(inner, Err(DriverError::CostBudgetExceeded)));
+        assert!(matches!(outer, Err(DriverError::CostBudgetExceeded)));
+    }
+
+    Ok(())
+}
+
+/// A single action can cost as much as a block, and an `XCHandles` action can run its pricing puzzle again for its log.
+#[rstest]
+#[case(9, true)]
+#[case(11, false)]
+fn test_single_actions_are_limited(
+    #[case] tenths_of_block: u64,
+    #[case] fits: bool,
+) -> anyhow::Result<()> {
+    let mut ctx = SpendContext::new();
+    let cost = block_cost() / 10 * tenths_of_block;
+
+    let (state, constants) = catalog_registry();
+    let cat_maker = costly_puzzle(&mut ctx, Bytes32::default(), cost)?;
+    let refund = catalog_refund(&mut ctx, &constants, cat_maker)?;
+    let state = (NodePtr::NIL, state);
+    let catalog =
+        CatalogRegistry::pending_info_delta_from_spend(&mut ctx, refund, state, constants);
+
+    let pricing_puzzle = costly_puzzle(&mut ctx, (1, 1), cost)?;
+    let (refund, state, constants) =
+        xchandles_action(&mut ctx, PricedAction::Refund, pricing_puzzle, "handle")?;
+    let state = (NodePtr::NIL, state);
+    let xchandles =
+        XchandlesRegistry::pending_info_delta_from_spend(&mut ctx, refund, state, constants);
+
+    if fits {
+        assert!(catalog.is_ok());
+        assert!(xchandles.is_ok());
+    } else {
+        assert!(matches!(catalog, Err(DriverError::CostBudgetExceeded)));
+        assert!(matches!(xchandles, Err(DriverError::CostBudgetExceeded)));
+    }
+
+    Ok(())
 }
 
 /// The state of a `CATalog` registry and its constants.
@@ -781,7 +974,7 @@ fn test_xchandles_actions_share_budget(
 }
 
 /// The new expiration doesn't fit in an integer, so the log can't be parsed. Then the pricing puzzle is run a third time
-/// to find the slots. It's an error if the budget runs out in either one.
+/// to find the slots. It's an error if the budget runs out in either one, and all of the actions share it.
 #[rstest]
 fn test_xchandles_unparsed_actions_are_limited(
     #[values(
@@ -792,19 +985,21 @@ fn test_xchandles_unparsed_actions_are_limited(
     (action, spent_slots, created_slots): (PricedAction, usize, usize),
     #[values(
         // Everything fits
-        (9, true),
+        (9, 1, true),
+        // The budget runs out in the second action, but the slots of each one would fit in a block
+        (9, 2, false),
         // The budget runs out while finding the slots
-        (14, false),
+        (14, 1, false),
         // The budget runs out while parsing the log
-        (22, false)
+        (22, 1, false)
     )]
-    (tenths_of_block, fits): (u64, bool),
+    (tenths_of_block, actions, fits): (u64, usize, bool),
 ) -> anyhow::Result<()> {
     let mut ctx = SpendContext::new();
     let cost = block_cost() / 10 * tenths_of_block;
     let pricing_puzzle = costly_puzzle(&mut ctx, (1, u64::MAX), cost)?;
     let (action, state, constants) = xchandles_action(&mut ctx, action, pricing_puzzle, "handle")?;
-    let solution = repeated_action(&mut ctx, action.puzzle, action.solution, 1)?;
+    let solution = repeated_action(&mut ctx, action.puzzle, action.solution, actions)?;
 
     let result = XchandlesRegistry::pending_info_from_spend(
         &mut ctx,
@@ -829,19 +1024,22 @@ fn test_xchandles_unparsed_actions_are_limited(
     Ok(())
 }
 
-/// The counter of an entry slot can have any size, and is copied for each action.
-#[test]
-fn test_distributor_actions_share_budget() -> anyhow::Result<()> {
-    const COUNTER_LENGTH: u64 = 1_000_000;
-
-    let mut ctx = SpendContext::new();
-    let constants = reward_distributor_constants();
+/// A distributor state with enough rewards for a few payouts from [`payout_action`].
+fn payable_state() -> RewardDistributorState {
     let mut state = RewardDistributorState::initial(1);
     state.total_reserves = 10_000;
     state.active_shares = 10;
     state.round_reward_info.cumulative_payout = 100;
+    state
+}
 
-    let payout = ctx.curry(RewardDistributorInitiatePayoutWithoutApprovalActionArgs {
+/// A payout for an entry slot with the counter.
+fn payout_action(
+    ctx: &mut SpendContext,
+    constants: &RewardDistributorConstants,
+    counter: NodePtr,
+) -> Result<Spend, DriverError> {
+    let puzzle = ctx.curry(RewardDistributorInitiatePayoutWithoutApprovalActionArgs {
         entry_slot_1st_curry_hash: Slot::<()>::first_curry_hash(
             constants.launcher_id,
             RewardDistributorSlotNonce::ENTRY.to_u64(),
@@ -850,14 +1048,26 @@ fn test_distributor_actions_share_budget() -> anyhow::Result<()> {
         payout_threshold: constants.payout_threshold,
         precision: constants.precision,
     })?;
-    let counter = ctx.new_atom(&[0x85; 1_000_000])?;
     let solution = ctx.alloc(&(counter, (70, (Bytes32::new([1; 32]), (0, (7, 90))))))?;
+    Ok(Spend::new(puzzle, solution))
+}
+
+/// The counter of an entry slot can have any size, and is copied for each action.
+#[test]
+fn test_distributor_actions_share_budget() -> anyhow::Result<()> {
+    const COUNTER_LENGTH: u64 = 1_000_000;
+
+    let mut ctx = SpendContext::new();
+    let constants = reward_distributor_constants();
+    let state = payable_state();
+    let counter = ctx.new_atom(&[0x85; 1_000_000])?;
+    let payout = payout_action(&mut ctx, &constants, counter)?;
 
     let mut parse = |actions: usize, budget: &mut CostBudget| {
         RewardDistributor::pending_info_from_actions(
             &mut ctx,
             budget,
-            &vec![Spend::new(payout, solution); actions],
+            &vec![payout; actions],
             state,
             &constants,
             Signature::default(),
@@ -1095,12 +1305,12 @@ fn test_auction_actions_share_budget() -> anyhow::Result<()> {
     });
     let auction = Auction::new(Coin::new(LAUNCHER_ID, hash, 1), proof, info);
 
-    let action = costly_puzzle(&mut ctx, (((), state), ()), block_cost() / 10 * 6)?;
-    let action = Spend::new(action, NodePtr::NIL);
+    let puzzle = costly_puzzle(&mut ctx, (((), state), ()), block_cost() / 10 * 6)?;
+    let spend = Spend::new(puzzle, NodePtr::NIL);
 
-    assert_eq!(auction.child_state(&mut ctx, &[action])?.state, state);
+    assert_eq!(auction.child_state(&mut ctx, &[spend])?.state, state);
     assert!(matches!(
-        auction.child_state(&mut ctx, &[action; 2]),
+        auction.child_state(&mut ctx, &[spend; 2]),
         Err(DriverError::CostBudgetExceeded)
     ));
 

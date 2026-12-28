@@ -45,3 +45,29 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_nodes_are_identified_once() -> anyhow::Result<()> {
+        let ctx = &mut SpendContext::new();
+        let [first, second, unknown] = [ctx.alloc(&[1])?, ctx.alloc(&[2])?, ctx.alloc(&[3])?];
+        let first_hash = ctx.tree_hash(first);
+        let second_hash = ctx.tree_hash(second);
+        let mut identifier = ActionIdentifier::new(vec![(first_hash, 'a'), (second_hash, 'b')]);
+
+        for _ in 0..3 {
+            assert_eq!(identifier.identify(ctx, first)?, (first_hash, 'a'));
+            assert_eq!(identifier.identify(ctx, second)?, (second_hash, 'b'));
+            assert!(matches!(
+                identifier.identify(ctx, unknown),
+                Err(DriverError::InvalidMerkleProof)
+            ));
+        }
+        assert_eq!(identifier.identified.len(), 2);
+
+        Ok(())
+    }
+}

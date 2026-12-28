@@ -679,8 +679,11 @@ pub enum DriverError {
     /// Otherwise (such as when parsing a child coin or an offer), it's the cost limit of a mainnet block for each time
     /// that the spends are run. Spends that fit in a block stay well under it, unless they generate millions of
     /// conditions or repeat a large value thousands of times.
+    ///
+    /// CLVM returns the same error for a `softfork` whose cost is 0 or lower than what it runs, so that's also reported as
+    /// this, and raising the budget doesn't help.
     #[error(
-        "running and parsing the spends exceeded the cost budget, which is based on what fits in a block (or is `max_cost` for clear signing)"
+        "running and parsing the spends exceeded the cost budget (which is based on what fits in a block, or is the maximum cost in the clear signing limits), or the cost of a `softfork` in a puzzle is too low"
     )]
     CostBudgetExceeded,
 
