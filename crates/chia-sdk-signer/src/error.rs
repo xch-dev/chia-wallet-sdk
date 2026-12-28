@@ -7,9 +7,17 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum SignerError {
     /// Running the puzzle with its solution failed, for example because it raised an
-    /// exception or exceeded the maximum cost.
+    /// exception.
     #[error("Eval error: {0}")]
     Eval(#[from] EvalErr),
+
+    /// Running the puzzles and checking their `AGG_SIG_*` conditions cost more than the limit, which
+    /// is shared by all of the coin spends. It's what fits in a block, unless another limit was
+    /// passed to [`from_coin_spend_with_cost`](crate::RequiredSignature::from_coin_spend_with_cost).
+    #[error(
+        "the total cost of the coin spends is over the limit, which is what fits in a block unless another one was given"
+    )]
+    CostExceeded,
 
     /// The puzzle reveal or solution couldn't be loaded into the [`Allocator`](clvmr::Allocator).
     #[error("To CLVM error: {0}")]

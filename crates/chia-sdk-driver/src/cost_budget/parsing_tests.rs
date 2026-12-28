@@ -33,8 +33,9 @@ use chia_sdk_types::{
         RewardDistributorSlotNonce, RewardDistributorSyncActionArgs,
         RewardDistributorSyncActionSolution, SLOT32_MAX_VALUE, SLOT32_MIN_VALUE, SettlementPayment,
         SlotNeigborsInfo, StateSchedulerLayerArgs, XchandlesDataValue,
-        XchandlesExtendActionSolution, XchandlesOtherPrecommitData, XchandlesPricingSolution,
-        XchandlesRefundActionSolution,
+        XchandlesExpireActionSolution, XchandlesExtendActionSolution, XchandlesNewDataPuzzleHashes,
+        XchandlesOtherPrecommitData, XchandlesPricingSolution, XchandlesRefundActionSolution,
+        XchandlesRegisterActionSolution, XchandlesRestOfSlot,
     },
 };
 use clvm_traits::{ToClvm, clvm_list, clvm_quote, clvm_tuple};
@@ -55,8 +56,9 @@ use crate::{
     RewardDistributorType, RoyaltyInfo, SettlementLayer, SingletonAction, SingletonInfo,
     SingletonLayer, Slot, Spend, SpendContext, SpendWithConditions, StandardLayer,
     StateSchedulerLayer, StreamedAsset, UriKind, XchandlesActionLog, XchandlesConstants,
-    XchandlesExtendAction, XchandlesRefundAction, XchandlesRegistry, XchandlesRegistryInfo,
-    XchandlesRegistryState, parse_delegated_spend, parse_inner_spend, spend_bundle_cost,
+    XchandlesExpireAction, XchandlesExtendAction, XchandlesRefundAction, XchandlesRegisterAction,
+    XchandlesRegistry, XchandlesRegistryInfo, XchandlesRegistryState, parse_delegated_spend,
+    parse_inner_spend, spend_bundle_cost,
 };
 
 use super::*;
@@ -539,25 +541,31 @@ fn repeated_action(
     })
 }
 
-/// A refund runs the CAT maker in its solution.
-#[test]
-fn test_catalog_actions_share_budget() -> anyhow::Result<()> {
-    let mut ctx = SpendContext::new();
-    let constants = CatalogRegistryConstants::new(
-        LAUNCHER_ID,
-        Bytes32::default(),
-        0,
-        Bytes32::default(),
-        1,
-        Bytes32::default(),
-    );
-    let state = CatalogRegistryState {
-        cat_maker_puzzle_hash: Bytes32::default(),
-        registration_price: 1,
-    };
+/// The state of a `CATalog` registry and its constants.
+fn catalog_registry() -> (CatalogRegistryState, CatalogRegistryConstants) {
+    (
+        CatalogRegistryState {
+            cat_maker_puzzle_hash: Bytes32::default(),
+            registration_price: 1,
+        },
+        CatalogRegistryConstants::new(
+            LAUNCHER_ID,
+            Bytes32::default(),
+            0,
+            Bytes32::default(),
+            1,
+            Bytes32::default(),
+        ),
+    )
+}
 
-    let cat_maker = costly_puzzle(&mut ctx, Bytes32::default(), block_cost() / 5 * 2)?;
-    let action_solution = ctx.alloc(&CatalogRefundActionSolution {
+/// A `CATalog` refund, which runs the CAT maker in its solution.
+fn catalog_refund(
+    ctx: &mut SpendContext,
+    constants: &CatalogRegistryConstants,
+    cat_maker: NodePtr,
+) -> Result<Spend, DriverError> {
+    let solution = ctx.alloc(&CatalogRefundActionSolution {
         precommited_cat_maker_and_solution: PuzzleAndSolution::new(cat_maker, ()),
         other_precommit_data: CatalogOtherPrecommitData::new(
             Bytes32::default(),
@@ -568,10 +576,19 @@ fn test_catalog_actions_share_budget() -> anyhow::Result<()> {
         neighbors: None,
         slot_counter: 0,
     })?;
-    let refund = CatalogRefundAction::from_constants(&constants).construct_puzzle(&mut ctx)?;
+    let puzzle = CatalogRefundAction::from_constants(constants).construct_puzzle(ctx)?;
+    Ok(Spend::new(puzzle, solution))
+}
+
+#[test]
+fn test_catalog_actions_share_budget() -> anyhow::Result<()> {
+    let mut ctx = SpendContext::new();
+    let (state, constants) = catalog_registry();
+    let cat_maker = costly_puzzle(&mut ctx, Bytes32::default(), block_cost() / 5 * 2)?;
+    let refund = catalog_refund(&mut ctx, &constants, cat_maker)?;
 
     let mut parse = |actions| {
-        let solution = repeated_action(&mut ctx, refund, action_solution, actions)?;
+        let solution = repeated_action(&mut ctx, refund.puzzle, refund.solution, actions)?;
         CatalogRegistry::pending_info_from_spend(
             &mut ctx,
             solution,
@@ -586,70 +603,160 @@ fn test_catalog_actions_share_budget() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The state of an `XCHandles` registry with the pricing puzzle and CAT maker, and its constants.
-fn xchandles_registry(
-    pricing_puzzle_hash: Bytes32,
-    cat_maker_puzzle_hash: Bytes32,
-) -> (XchandlesRegistryState, XchandlesConstants) {
-    (
-        XchandlesRegistryState {
-            cat_maker_puzzle_hash,
-            pricing_puzzle_hash,
-            expired_handle_pricing_puzzle_hash: Bytes32::default(),
-        },
-        XchandlesConstants::new(LAUNCHER_ID, Bytes32::default(), 1, Bytes32::default()),
-    )
+/// The `XCHandles` actions that run a pricing puzzle.
+#[derive(Debug, Clone, Copy)]
+enum PricedAction {
+    Refund,
+    Extend,
+    Expire,
+    Register,
 }
 
-/// A refund runs the pricing puzzle in its solution, and so does parsing its log, which also copies the handle. It's an
-/// error if the budget runs out in the log, even though a price that can't be parsed is left out of it.
+/// An `XCHandles` action that runs the pricing puzzle, and the state and constants of a registry that it's valid for.
+fn xchandles_action(
+    ctx: &mut SpendContext,
+    action: PricedAction,
+    pricing_puzzle: NodePtr,
+    handle: &str,
+) -> Result<(Spend, XchandlesRegistryState, XchandlesConstants), DriverError> {
+    let id = Bytes32::default();
+    let constants = XchandlesConstants::new(LAUNCHER_ID, id, 1, id);
+
+    let pricing_puzzle_hash: Bytes32 = ctx.tree_hash(pricing_puzzle).into();
+    let pricing_solution = XchandlesPricingSolution {
+        buy_time: 1,
+        // A handle that isn't registered yet doesn't have an expiration.
+        current_expiration: match action {
+            PricedAction::Register => 0,
+            _ => 2,
+        },
+        handle: handle.to_string(),
+        num_periods: 1,
+    };
+    let pricing = PuzzleAndSolution::new(pricing_puzzle, pricing_solution.clone());
+
+    let cat_maker = ctx.alloc(&clvm_quote!(id))?;
+    let cat_maker_puzzle_hash = ctx.tree_hash(cat_maker).into();
+    let cat_maker_and_solution = PuzzleAndSolution::new(cat_maker, ());
+
+    let neighbors = SlotNeigborsInfo {
+        left_value: SLOT32_MIN_VALUE.into(),
+        right_value: SLOT32_MAX_VALUE.into(),
+    };
+    let data = XchandlesDataValue {
+        owner_launcher_id: id,
+        resolved_launcher_id: id,
+    };
+    let other_precommit_data = XchandlesOtherPrecommitData::new(id, id, id, id);
+    let inner_puzzle_hashes = XchandlesNewDataPuzzleHashes::new(id, id);
+    let slot = XchandlesRestOfSlot::new(0, id, 3, data);
+
+    let (puzzle, solution) = match action {
+        PricedAction::Refund => (
+            ctx.curry(XchandlesRefundAction::new_args(
+                constants.launcher_id,
+                constants.relative_block_height,
+                constants.precommit_payout_puzzle_hash,
+            ))?,
+            ctx.alloc(&XchandlesRefundActionSolution {
+                precommited_pricing_puzzle_and_solution: PuzzleHashPuzzleAndSolution::new(
+                    pricing_puzzle_hash,
+                    pricing_puzzle,
+                    pricing_solution,
+                ),
+                precommited_cat_maker_and_solution: PuzzleHashPuzzleAndSolution::new(
+                    cat_maker_puzzle_hash,
+                    cat_maker,
+                    (),
+                ),
+                handle: handle.to_string(),
+                precommit_amount: 1,
+                slot_value: None,
+                other_precommit_data,
+            })?,
+        ),
+        PricedAction::Extend => (
+            ctx.curry(XchandlesExtendAction::new_args(
+                constants.launcher_id,
+                constants.precommit_payout_puzzle_hash,
+            ))?,
+            ctx.alloc(&XchandlesExtendActionSolution {
+                pricing_puzzle_and_solution: pricing,
+                counter: 0,
+                neighbors,
+                rest: data,
+                cat_maker_and_solution,
+            })?,
+        ),
+        PricedAction::Expire => (
+            ctx.curry(XchandlesExpireAction::new_args(
+                constants.launcher_id,
+                constants.relative_block_height,
+                constants.precommit_payout_puzzle_hash,
+            ))?,
+            ctx.alloc(&XchandlesExpireActionSolution {
+                expired_handle_pricing_puzzle_and_solution: pricing,
+                cat_maker_and_solution,
+                other_precommit_data,
+                counter: 0,
+                neighbors,
+                old_rest: data,
+                new_inner_puzzle_hashes: inner_puzzle_hashes,
+            })?,
+        ),
+        PricedAction::Register => (
+            ctx.curry(XchandlesRegisterAction::new_args(
+                constants.launcher_id,
+                constants.relative_block_height,
+                constants.precommit_payout_puzzle_hash,
+            ))?,
+            ctx.alloc(&XchandlesRegisterActionSolution {
+                handle_hash: handle.tree_hash().into(),
+                neighbors,
+                cat_maker_puzzle_and_solution: cat_maker_and_solution,
+                pricing_puzzle_and_solution: pricing,
+                left_rest_of_slot: slot,
+                right_rest_of_slot: slot,
+                data_puzzle_hashes: inner_puzzle_hashes,
+                other_precommit_data,
+            })?,
+        ),
+    };
+
+    // If the registry has the pricing puzzle that's refunded, the refund has to spend a slot.
+    let is_refund = matches!(action, PricedAction::Refund);
+    let pricing_puzzle_hash = if is_refund { id } else { pricing_puzzle_hash };
+    let state = XchandlesRegistryState {
+        cat_maker_puzzle_hash,
+        pricing_puzzle_hash,
+        expired_handle_pricing_puzzle_hash: pricing_puzzle_hash,
+    };
+
+    Ok((Spend::new(puzzle, solution), state, constants))
+}
+
+/// These actions run the pricing puzzle in their solution, and so does parsing their log, which also copies the handle.
+/// It's an error if the budget runs out in the log, even though a refund leaves out a price that can't be parsed.
 #[rstest]
-#[case::pricing(6, 4, 4)]
-#[case::log(6, 22, 0)]
-#[case::handle(30_000_000, 4, 3)]
+#[case::refund(PricedAction::Refund, 6, 4, 4)]
+#[case::extend(PricedAction::Extend, 6, 4, 4)]
+#[case::expire(PricedAction::Expire, 6, 4, 4)]
+#[case::register(PricedAction::Register, 6, 4, 4)]
+#[case::log(PricedAction::Refund, 6, 22, 0)]
+#[case::handle(PricedAction::Refund, 30_000_000, 4, 3)]
 fn test_xchandles_actions_share_budget(
+    #[case] action: PricedAction,
     #[case] handle_length: usize,
     #[case] tenths_of_block: u64,
     #[case] max_actions: usize,
 ) -> anyhow::Result<()> {
     let mut ctx = SpendContext::new();
-    let (state, constants) = xchandles_registry(Bytes32::default(), Bytes32::default());
-
     let pricing_puzzle = costly_puzzle(&mut ctx, (1, 1), block_cost() / 10 * tenths_of_block)?;
-    let pricing_puzzle_hash = ctx.tree_hash(pricing_puzzle).into();
-    let cat_maker = ctx.alloc(&clvm_quote!(Bytes32::default()))?;
-    let cat_maker_hash = ctx.tree_hash(cat_maker).into();
     let handle = "a".repeat(handle_length);
-    let action_solution = ctx.alloc(&XchandlesRefundActionSolution {
-        precommited_pricing_puzzle_and_solution: PuzzleHashPuzzleAndSolution::new(
-            pricing_puzzle_hash,
-            pricing_puzzle,
-            XchandlesPricingSolution {
-                buy_time: 1,
-                current_expiration: 0,
-                handle: handle.clone(),
-                num_periods: 1,
-            },
-        ),
-        precommited_cat_maker_and_solution: PuzzleHashPuzzleAndSolution::new(
-            cat_maker_hash,
-            cat_maker,
-            (),
-        ),
-        handle,
-        precommit_amount: 1,
-        slot_value: None,
-        other_precommit_data: XchandlesOtherPrecommitData::new(
-            Bytes32::default(),
-            Bytes32::default(),
-            Bytes32::default(),
-            Bytes32::default(),
-        ),
-    })?;
-    let refund = XchandlesRefundAction::from_constants(&constants).construct_puzzle(&mut ctx)?;
+    let (action, state, constants) = xchandles_action(&mut ctx, action, pricing_puzzle, &handle)?;
 
     let mut parse = |actions| {
-        let solution = repeated_action(&mut ctx, refund, action_solution, actions)?;
+        let solution = repeated_action(&mut ctx, action.puzzle, action.solution, actions)?;
         XchandlesRegistry::pending_info_from_spend(
             &mut ctx,
             solution,
@@ -658,7 +765,13 @@ fn test_xchandles_actions_share_budget(
             Signature::default(),
         )
     };
-    assert_eq!(parse(max_actions)?.logs.len(), max_actions);
+    let logs = parse(max_actions)?.logs;
+    assert_eq!(logs.len(), max_actions);
+    assert!(
+        !logs
+            .iter()
+            .any(|log| matches!(log, XchandlesActionLog::Unparsed(_)))
+    );
     assert!(matches!(
         parse(max_actions + 1),
         Err(DriverError::CostBudgetExceeded)
@@ -667,52 +780,31 @@ fn test_xchandles_actions_share_budget(
     Ok(())
 }
 
-/// The expiration of this extension doesn't fit in an integer, so its log can't be parsed. Then the pricing puzzle is run
-/// a third time to find its slots. It's an error if the budget runs out in either one.
+/// The new expiration doesn't fit in an integer, so the log can't be parsed. Then the pricing puzzle is run a third time
+/// to find the slots. It's an error if the budget runs out in either one.
 #[rstest]
-#[case::fits(9, true)]
-#[case::slots(14, false)]
-#[case::log(22, false)]
 fn test_xchandles_unparsed_actions_are_limited(
-    #[case] tenths_of_block: u64,
-    #[case] fits: bool,
+    #[values(
+        (PricedAction::Extend, 1, 0),
+        (PricedAction::Expire, 1, 0),
+        (PricedAction::Register, 2, 2)
+    )]
+    (action, spent_slots, created_slots): (PricedAction, usize, usize),
+    #[values(
+        // Everything fits
+        (9, true),
+        // The budget runs out while finding the slots
+        (14, false),
+        // The budget runs out while parsing the log
+        (22, false)
+    )]
+    (tenths_of_block, fits): (u64, bool),
 ) -> anyhow::Result<()> {
     let mut ctx = SpendContext::new();
-
     let cost = block_cost() / 10 * tenths_of_block;
     let pricing_puzzle = costly_puzzle(&mut ctx, (1, u64::MAX), cost)?;
-    let cat_maker = ctx.alloc(&clvm_quote!(Bytes32::default()))?;
-    let (state, constants) = xchandles_registry(
-        ctx.tree_hash(pricing_puzzle).into(),
-        ctx.tree_hash(cat_maker).into(),
-    );
-
-    let solution = ctx.alloc(&XchandlesExtendActionSolution {
-        pricing_puzzle_and_solution: PuzzleAndSolution::new(
-            pricing_puzzle,
-            XchandlesPricingSolution {
-                buy_time: 1,
-                current_expiration: 2,
-                handle: "handle".to_string(),
-                num_periods: 1,
-            },
-        ),
-        counter: 0,
-        neighbors: SlotNeigborsInfo {
-            left_value: SLOT32_MIN_VALUE.into(),
-            right_value: SLOT32_MAX_VALUE.into(),
-        },
-        rest: XchandlesDataValue {
-            owner_launcher_id: Bytes32::default(),
-            resolved_launcher_id: Bytes32::default(),
-        },
-        cat_maker_and_solution: PuzzleAndSolution::new(cat_maker, ()),
-    })?;
-    let extend = ctx.curry(XchandlesExtendAction::new_args(
-        constants.launcher_id,
-        constants.precommit_payout_puzzle_hash,
-    ))?;
-    let solution = repeated_action(&mut ctx, extend, solution, 1)?;
+    let (action, state, constants) = xchandles_action(&mut ctx, action, pricing_puzzle, "handle")?;
+    let solution = repeated_action(&mut ctx, action.puzzle, action.solution, 1)?;
 
     let result = XchandlesRegistry::pending_info_from_spend(
         &mut ctx,
@@ -728,8 +820,8 @@ fn test_xchandles_unparsed_actions_are_limited(
             pending_spend.logs[..],
             [XchandlesActionLog::Unparsed(_)]
         ));
-        assert_eq!(pending_spend.spent_handle_slots.len(), 1);
-        assert_eq!(pending_spend.created_handle_slots.len(), 0);
+        assert_eq!(pending_spend.spent_handle_slots.len(), spent_slots);
+        assert_eq!(pending_spend.created_handle_slots.len(), created_slots);
     } else {
         assert!(matches!(result, Err(DriverError::CostBudgetExceeded)));
     }
@@ -802,40 +894,15 @@ fn test_catalog_mempool_item_shares_budget(
     #[case] fits: bool,
 ) -> anyhow::Result<()> {
     let mut ctx = SpendContext::new();
-    let constants = CatalogRegistryConstants::new(
-        LAUNCHER_ID,
-        Bytes32::default(),
-        0,
-        Bytes32::default(),
-        1,
-        Bytes32::default(),
-    );
-    let info = CatalogRegistryInfo::new(
-        CatalogRegistryState {
-            cat_maker_puzzle_hash: Bytes32::default(),
-            registration_price: 1,
-        },
-        constants,
-    );
-
+    let (state, constants) = catalog_registry();
+    let info = CatalogRegistryInfo::new(state, constants);
     let cat_maker = costly_puzzle(&mut ctx, Bytes32::default(), block_cost() / 10 * 9)?;
-    let solution = ctx.alloc(&CatalogRefundActionSolution {
-        precommited_cat_maker_and_solution: PuzzleAndSolution::new(cat_maker, ()),
-        other_precommit_data: CatalogOtherPrecommitData::new(
-            Bytes32::default(),
-            Bytes32::default(),
-            Bytes32::default(),
-        ),
-        precommit_amount: 1,
-        neighbors: None,
-        slot_counter: 0,
-    })?;
-    let refund = CatalogRefundAction::from_constants(&constants).construct_puzzle(&mut ctx)?;
+    let refund = catalog_refund(&mut ctx, &constants, cat_maker)?;
 
     let coin = Coin::new(singleton_parent_id(), info.puzzle_hash().into(), 1);
     let mut registry = CatalogRegistry::new(coin, Proof::Lineage(lineage_proof()), info);
     for _ in 0..spends {
-        registry.insert_action_spend(&mut ctx, Spend::new(refund, solution))?;
+        registry.insert_action_spend(&mut ctx, refund)?;
         registry = registry.finish_spend(&mut ctx)?.0;
     }
 
@@ -861,43 +928,15 @@ fn test_xchandles_mempool_item_shares_budget(
     #[case] fits: bool,
 ) -> anyhow::Result<()> {
     let mut ctx = SpendContext::new();
-    let (state, constants) = xchandles_registry(Bytes32::default(), Bytes32::default());
-    let info = XchandlesRegistryInfo::new(state, constants);
-
     let pricing_puzzle = costly_puzzle(&mut ctx, (1, 1), block_cost() / 10 * 9)?;
-    let cat_maker = ctx.alloc(&clvm_quote!(Bytes32::default()))?;
-    let solution = ctx.alloc(&XchandlesRefundActionSolution {
-        precommited_pricing_puzzle_and_solution: PuzzleHashPuzzleAndSolution::new(
-            ctx.tree_hash(pricing_puzzle).into(),
-            pricing_puzzle,
-            XchandlesPricingSolution {
-                buy_time: 1,
-                current_expiration: 0,
-                handle: "handle".to_string(),
-                num_periods: 1,
-            },
-        ),
-        precommited_cat_maker_and_solution: PuzzleHashPuzzleAndSolution::new(
-            ctx.tree_hash(cat_maker).into(),
-            cat_maker,
-            (),
-        ),
-        handle: "handle".to_string(),
-        precommit_amount: 1,
-        slot_value: None,
-        other_precommit_data: XchandlesOtherPrecommitData::new(
-            Bytes32::default(),
-            Bytes32::default(),
-            Bytes32::default(),
-            Bytes32::default(),
-        ),
-    })?;
-    let refund = XchandlesRefundAction::from_constants(&constants).construct_puzzle(&mut ctx)?;
+    let (refund, state, constants) =
+        xchandles_action(&mut ctx, PricedAction::Refund, pricing_puzzle, "handle")?;
+    let info = XchandlesRegistryInfo::new(state, constants);
 
     let coin = Coin::new(singleton_parent_id(), info.puzzle_hash().into(), 1);
     let mut registry = XchandlesRegistry::new(coin, Proof::Lineage(lineage_proof()), info);
     for _ in 0..spends {
-        registry.insert_action_spend(&mut ctx, Spend::new(refund, solution))?;
+        registry.insert_action_spend(&mut ctx, refund)?;
         registry = registry.finish_spend(&mut ctx)?.0;
     }
 
@@ -984,6 +1023,86 @@ fn test_distributor_mempool_item_shares_budget(
     } else {
         assert!(matches!(result, Err(DriverError::CostBudgetExceeded)));
     }
+
+    Ok(())
+}
+
+/// The reserve's conditions come from running all of the actions, which have to fit in a block together.
+#[test]
+fn test_reserve_finalizer_actions_share_budget() -> anyhow::Result<()> {
+    let mut ctx = SpendContext::new();
+    let state = RewardDistributorState::initial(1);
+    let reserve = Reserve::new(
+        Bytes32::default(),
+        lineage_proof(),
+        Bytes32::default(),
+        Bytes32::default(),
+        0,
+        0,
+    );
+    let action = costly_puzzle(&mut ctx, (((), state), ()), block_cost() / 10 * 6)?;
+
+    let mut run = |actions| {
+        let solution = repeated_action(&mut ctx, action, NodePtr::NIL, actions)?;
+        let solution = ctx.alloc(&singleton_solution(solution))?;
+        reserve.delegated_puzzle_for_finalizer_controller(&mut ctx, state, solution)
+    };
+    assert!(run(1).is_ok());
+    assert!(matches!(run(2), Err(DriverError::CostBudgetExceeded)));
+
+    Ok(())
+}
+
+/// The state of an auction's child comes from running all of the actions, which have to fit in a block together.
+#[cfg(feature = "auction")]
+#[test]
+fn test_auction_actions_share_budget() -> anyhow::Result<()> {
+    use chia_puzzle_types::EveProof;
+    use chia_sdk_types::puzzles::{
+        AuctionBpsPayment, AuctionPayments, AuctionState, AuctionTimings,
+    };
+
+    use crate::{Auction, AuctionBidVerifier, AuctionInfo, AuctionReserve, AuctionSettings};
+
+    let mut ctx = SpendContext::new();
+    let one = NonZeroU64::MIN;
+    let hash = Bytes32::default();
+    let settings = AuctionSettings::new(
+        AuctionBidVerifier::Flat {
+            minimum_bid: one,
+            bid_increment: one,
+        },
+        AuctionTimings::new(1000, 0),
+        AuctionPayments::new(
+            AuctionBpsPayment::new(0, hash),
+            AuctionBpsPayment::new(0, hash),
+            hash,
+        ),
+        None,
+    );
+    let state = AuctionState::initial(hash);
+    let info = AuctionInfo::new(
+        LAUNCHER_ID,
+        settings,
+        hash,
+        RoyaltyInfo::new(hash, hash, 0),
+        state,
+        AuctionReserve::Xch(Coin::new(hash, hash, 0)),
+    );
+    let proof = Proof::Eve(EveProof {
+        parent_parent_coin_info: hash,
+        parent_amount: 1,
+    });
+    let auction = Auction::new(Coin::new(LAUNCHER_ID, hash, 1), proof, info);
+
+    let action = costly_puzzle(&mut ctx, (((), state), ()), block_cost() / 10 * 6)?;
+    let action = Spend::new(action, NodePtr::NIL);
+
+    assert_eq!(auction.child_state(&mut ctx, &[action])?.state, state);
+    assert!(matches!(
+        auction.child_state(&mut ctx, &[action; 2]),
+        Err(DriverError::CostBudgetExceeded)
+    ));
 
     Ok(())
 }

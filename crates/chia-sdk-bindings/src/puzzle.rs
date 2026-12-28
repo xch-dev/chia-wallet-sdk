@@ -28,7 +28,7 @@ pub use streamed_asset::*;
 
 use std::sync::{Arc, Mutex};
 
-use bindy::Result;
+use bindy::{Error, Result};
 use chia_bls::PublicKey;
 use chia_protocol::{Bytes, Bytes32, Coin};
 use chia_puzzle_types::{Memos, cat::CatArgs, standard::StandardArgs};
@@ -36,9 +36,8 @@ use chia_sdk_driver::{
     Bulletin, Cat, CatInfo, Clawback, CurriedPuzzle, Layer, OptionContract as SdkOptionContract,
     OptionInfo, P2ParentCoin, RawPuzzle, SpendContext, SplitterLayer, StreamingPuzzleInfo,
 };
-use clvmr::serde::node_to_bytes;
 
-use crate::{AsProgram, Program};
+use crate::{AsProgram, Program, program::is_serializable};
 
 #[derive(Clone)]
 pub struct Puzzle {
@@ -403,7 +402,12 @@ impl Puzzle {
 
         let memos = if let Memos::Some(memos) = memos {
             // The memos are copied, so they're limited to what can be serialized.
-            node_to_bytes(&ctx, memos)?;
+            if !is_serializable(&ctx, memos) {
+                return Err(Error::Custom(
+                    "The memos of the coin are too large to parse (more than 2 MB when serialized)"
+                        .to_string(),
+                ));
+            }
             ctx.extract::<Vec<Bytes>>(memos)?
         } else {
             Vec::new()

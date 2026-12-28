@@ -7,11 +7,13 @@ use chia_puzzle_types::{
     LineageProof, Proof,
     singleton::{SingletonSolution, SingletonStruct},
 };
-use chia_sdk_types::Condition;
-use chia_sdk_types::puzzles::{
-    ReserveFinalizerSolution, RewardDistributorCommitmentSlotValue,
-    RewardDistributorDepositSlotValue, RewardDistributorEntrySlotValue,
-    RewardDistributorRewardSlotValue, RewardDistributorSlotNonce, SlotInfo,
+use chia_sdk_types::{
+    Condition,
+    puzzles::{
+        ReserveFinalizerSolution, RewardDistributorCommitmentSlotValue,
+        RewardDistributorDepositSlotValue, RewardDistributorEntrySlotValue,
+        RewardDistributorRewardSlotValue, RewardDistributorSlotNonce, SlotInfo,
+    },
 };
 use clvm_traits::{clvm_tuple, match_tuple};
 use clvm_utils::ToTreeHash;
@@ -27,7 +29,7 @@ use crate::{
     RewardDistributorStateTransition, RewardDistributorSyncAction, RewardDistributorType,
     RewardDistributorUnparsedActionLog, RewardDistributorUnstakeAction,
     RewardDistributorWithdrawIncentivesAction, SingletonAction, SingletonLayer, Slot, Spend,
-    SpendContext, is_over_budget, ok_within_budget, parse_singleton_solution, run_conditions,
+    SpendContext, is_over_budget, parse_singleton_solution, run_conditions,
 };
 
 use super::{
@@ -510,27 +512,39 @@ impl RewardDistributor {
         action: ActionKind,
         constants: &RewardDistributorConstants,
     ) -> Result<(), DriverError> {
-        if matches!(action, ActionKind::CommitIncentives) {
-            let (spent_reward_slot, commitment_slot, created_reward_slots) =
-                RewardDistributorCommitIncentivesAction::slots(
-                    ctx,
-                    solution,
-                    constants.epoch_seconds,
-                )?;
-            log.spent_reward_slots.extend(spent_reward_slot);
-            log.created_commitment_slots.extend(commitment_slot);
-            log.created_reward_slots
-                .extend(created_reward_slots.into_iter().flatten());
-        } else if matches!(action, ActionKind::WithdrawIncentives) {
-            let (spent_reward_slot, commitment_slot, created_reward_slot) =
-                RewardDistributorWithdrawIncentivesAction::slots(
-                    ctx,
-                    solution,
-                    constants.withdrawal_share_bps,
-                )?;
-            log.spent_reward_slots.extend(spent_reward_slot);
-            log.spent_commitment_slots.extend(commitment_slot);
-            log.created_reward_slots.extend(created_reward_slot);
+        match action {
+            ActionKind::CommitIncentives => {
+                let (spent_reward_slot, commitment_slot, created_reward_slots) =
+                    RewardDistributorCommitIncentivesAction::slots(
+                        ctx,
+                        solution,
+                        constants.epoch_seconds,
+                    )?;
+                log.spent_reward_slots.extend(spent_reward_slot);
+                log.created_commitment_slots.extend(commitment_slot);
+                log.created_reward_slots
+                    .extend(created_reward_slots.into_iter().flatten());
+            }
+            ActionKind::WithdrawIncentives => {
+                let (spent_reward_slot, commitment_slot, created_reward_slot) =
+                    RewardDistributorWithdrawIncentivesAction::slots(
+                        ctx,
+                        solution,
+                        constants.withdrawal_share_bps,
+                    )?;
+                log.spent_reward_slots.extend(spent_reward_slot);
+                log.spent_commitment_slots.extend(commitment_slot);
+                log.created_reward_slots.extend(created_reward_slot);
+            }
+            ActionKind::NewEpoch
+            | ActionKind::AddEntry
+            | ActionKind::Stake
+            | ActionKind::RemoveEntry
+            | ActionKind::Unstake
+            | ActionKind::InitiatePayout
+            | ActionKind::Refresh { .. }
+            | ActionKind::AddIncentives
+            | ActionKind::Sync => {}
         }
 
         Ok(())
@@ -543,8 +557,8 @@ impl RewardDistributor {
     ///
     /// # Errors
     ///
-    /// Returns [`DriverError::CostBudgetExceeded`] if the actions cost more to parse than any that fit in a block, rather
-    /// than leaving out the ones after that. Also returns an error if an action fails, or isn't one of the distributor's actions.
+    /// Returns [`DriverError::CostBudgetExceeded`] if running and parsing the actions goes over the cost limit. Actions are
+    /// never left out because of it. Also returns an error if an action fails, or isn't one of the distributor's actions.
     pub fn pending_info_from_spend(
         ctx: &mut SpendContext,
         inner_solution: NodePtr,
@@ -623,13 +637,14 @@ impl RewardDistributor {
                         error.to_string(),
                         is_exact.then_some(changes),
                     );
-                    ok_within_budget(Self::add_representable_slots(
+                    Self::add_representable_slots(
                         ctx,
                         &mut unparsed,
                         raw_action.solution,
                         action,
                         constants,
-                    ))?;
+                    )
+                    .unwrap_or_default();
                     RewardDistributorActionLog::Unparsed(unparsed)
                 }
             };

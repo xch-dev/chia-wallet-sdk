@@ -72,9 +72,9 @@ impl CostBudget {
     ///
     /// So a transaction that fits in a block can be parsed. Consensus charges at least as much to run the puzzles, and
     /// the charges for parsing are small next to what it costs to put the same conditions and metadata in a block:
-    /// 12,000 for each byte that isn't computed by a puzzle or repeated, at least 1,350,000 for each coin that's created, and 1,200,000 for
-    /// each signature. Only a spend that generates millions of conditions, or repeats a large value thousands of times, could
-    /// cost more here, and that isn't something that a wallet would need to parse.
+    /// 12,000 for each byte that isn't computed by a puzzle or repeated, at least 1,350,000 for each coin that's
+    /// created, and 1,200,000 for each signature. Only a spend that generates millions of conditions, or repeats a
+    /// large value thousands of times, could cost more here, and that isn't something that a wallet would need to parse.
     pub(crate) fn for_runs(runs: u64) -> Self {
         Self {
             remaining: MAINNET_CONSTANTS.max_block_cost_clvm.saturating_mul(runs),
@@ -176,8 +176,9 @@ impl CostBudget {
     /// Charges for parsing a list of conditions, before they're parsed: [`CONDITION_COST`] for each,
     /// [`AGG_SIG_COST`] for each `AGG_SIG_*` condition (since checking its public key takes far longer than walking it),
     /// what consensus charges for each `CREATE_COIN` condition (since the coins are matched with each other later),
-    /// and the parts of a condition that parsing copies, which many conditions can share: messages, the lists of message data and datastore memos, and NFT trade prices. The other
-    /// values in a [`Condition`] have a fixed size or are pointers.
+    /// and the parts of a condition that parsing copies, which many conditions can share: messages, the lists of message
+    /// data and datastore memos, and NFT trade prices. The other values in a [`Condition`] have a fixed size or are
+    /// pointers.
     ///
     /// What's copied, and creating coins, isn't charged if the budget already [charged for the entire output](Self::new).
     ///
@@ -341,23 +342,16 @@ impl CostBudget {
         node: NodePtr,
         factor: u64,
     ) -> Result<(), DriverError> {
-        let mut cost: u64 = 0;
         let mut stack = vec![node];
 
         while let Some(node) = stack.pop() {
-            cost = cost.saturating_add(node_cost(allocator, node).saturating_mul(factor));
+            self.charge(node_cost(allocator, node).saturating_mul(factor))?;
 
             if let SExp::Pair(first, rest) = allocator.sexp(node) {
                 stack.push(rest);
                 stack.push(first);
             }
-
-            if cost > self.remaining {
-                return Err(self.exceeded());
-            }
         }
-
-        self.remaining -= cost;
 
         Ok(())
     }

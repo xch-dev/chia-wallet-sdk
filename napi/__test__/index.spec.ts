@@ -564,5 +564,5 @@ test("parse the memos of a p2 parent coin", (t) => {
 
   t.is(parse(100)?.p2ParentCoin.coin.amount, 1n);
   t.is(parse(100)?.memos.length, 100);
-  t.throws(() => parse(1000));
+  t.throws(() => parse(1000), { message: /memos of the coin are too large/ });
 });

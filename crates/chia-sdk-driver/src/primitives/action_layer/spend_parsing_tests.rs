@@ -11,10 +11,10 @@ use chia_puzzle_types::{
 use chia_puzzles::SINGLETON_LAUNCHER_HASH;
 use chia_sdk_test::Simulator;
 use chia_sdk_types::{
-    Condition, Conditions, MerkleTree,
+    Condition, Conditions, MerkleProof, MerkleTree,
     puzzles::{
         CatalogSlotValue, CompactCoinProof, CompactLineageProof, DefaultCatMakerArgs,
-        IntermediaryCoinProof, NftLauncherProof, PuzzleAndSolution,
+        IntermediaryCoinProof, NftLauncherProof, PuzzleAndSolution, RawActionLayerSolution,
         RewardDistributorAddIncentivesActionArgs, RewardDistributorAmount,
         RewardDistributorCatLockingPuzzleSolution, RewardDistributorCommitmentSlotValue,
         RewardDistributorDepositSlotAsset, RewardDistributorDepositSlotValue,
@@ -24,7 +24,7 @@ use chia_sdk_types::{
         XchandlesFactorPricingPuzzleArgs, XchandlesHandleSlotValue, XchandlesUpdateSlotValue,
     },
 };
-use clvm_traits::{ToClvm, clvm_list, clvm_tuple};
+use clvm_traits::{ToClvm, clvm_list, clvm_quote, clvm_tuple};
 use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 
@@ -2146,6 +2146,70 @@ fn parse_unchecked_actions(
     assert_eq!(child.info.state, state);
     assert_eq!(parsed.pending_spend.latest_state.1, state);
     Ok(parsed)
+}
+
+/// An action has to be one that the singleton has, even if its puzzle runs and returns a valid state.
+#[test]
+fn test_unknown_actions_are_rejected() -> anyhow::Result<()> {
+    let ctx = &mut SpendContext::new();
+    let signature = Signature::default();
+
+    let action_solution = |ctx: &mut SpendContext, puzzle: NodePtr| {
+        ctx.alloc(&RawActionLayerSolution {
+            puzzles: vec![puzzle],
+            selectors_and_proofs: vec![(2, Some(MerkleProof::new(0, vec![])))],
+            solutions: vec![NodePtr::NIL],
+            finalizer_solution: NodePtr::NIL,
+        })
+    };
+
+    let info = xchandles_registry().info;
+    let puzzle = ctx.alloc(&clvm_quote!((((), info.state), ())))?;
+    let solution = action_solution(ctx, puzzle)?;
+    let result = XchandlesRegistry::pending_info_from_spend(
+        ctx,
+        solution,
+        info.state,
+        info.constants,
+        signature.clone(),
+    );
+    assert!(matches!(result, Err(DriverError::InvalidMerkleProof)));
+
+    let info = catalog_registry().info;
+    let puzzle = ctx.alloc(&clvm_quote!((((), info.state), ())))?;
+    let solution = action_solution(ctx, puzzle)?;
+    let result = CatalogRegistry::pending_info_from_spend(
+        ctx,
+        solution,
+        info.state,
+        info.constants,
+        signature.clone(),
+    );
+    assert!(matches!(result, Err(DriverError::InvalidMerkleProof)));
+
+    // Only distributors for curated NFTs can be refreshed
+    let info = active_distributor(MANAGED).info;
+    let puzzle = ctx.alloc(&clvm_quote!((((), info.state), ())))?;
+    let constants = active_distributor(CURATED).info.constants;
+    let refresh = ctx.curry(RewardDistributorRefreshAction::new_args(
+        constants.launcher_id,
+        constants.max_seconds_offset,
+        constants.reward_distributor_type,
+        constants.precision,
+    )?)?;
+    for puzzle in [puzzle, refresh] {
+        let solution = action_solution(ctx, puzzle)?;
+        let result = RewardDistributor::pending_info_from_spend(
+            ctx,
+            solution,
+            info.state,
+            info.constants,
+            signature.clone(),
+        );
+        assert!(matches!(result, Err(DriverError::InvalidMerkleProof)));
+    }
+
+    Ok(())
 }
 
 /// Returns the state changes in the logs of actions that can't be represented.

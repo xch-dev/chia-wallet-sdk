@@ -288,6 +288,6 @@ test("limit the total cost of calculating required signatures", (t) => {
 
   t.is(clvm.requiredSignatures([coinSpend], constants).bls.length, 0);
   t.throws(() => clvm.requiredSignatures([coinSpend, coinSpend], constants), {
-    message: /cost/i,
+    message: /total cost of the coin spends is over the limit/,
   });
 });

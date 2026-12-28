@@ -304,14 +304,14 @@ test("limits what can be revealed and how much parsing can cost", (t) => {
 
   t.throws(
     () => parse(Reveals.fromCoinSpendsWithLimits(clvm, coinSpends, limits(0n))),
-    { message: /cost budget for parsing untrusted spends was exceeded/ },
+    { message: /exceeded the cost budget/ },
   );
 
   // A budget that isn't zero still runs out before the spends are parsed.
   t.throws(
     () =>
       parse(Reveals.fromCoinSpendsWithLimits(clvm, coinSpends, limits(1000n))),
-    { message: /cost budget for parsing untrusted spends was exceeded/ },
+    { message: /exceeded the cost budget/ },
   );
 });
 

@@ -334,8 +334,8 @@ impl XchandlesRegistry {
     ///
     /// # Errors
     ///
-    /// Returns [`DriverError::CostBudgetExceeded`] if the actions cost more to parse than any that fit in a block, rather
-    /// than leaving out the ones after that. Also returns an error if an action fails, or isn't one of the registry's actions.
+    /// Returns [`DriverError::CostBudgetExceeded`] if running and parsing the actions goes over the cost limit. Actions are
+    /// never left out because of it. Also returns an error if an action fails, or isn't one of the registry's actions.
     pub fn pending_info_from_spend(
         ctx: &mut SpendContext,
         inner_solution: NodePtr,

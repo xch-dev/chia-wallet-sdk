@@ -83,7 +83,7 @@ impl XchandlesRefundAction {
         }
     }
 
-    pub(crate) fn construct_puzzle(&self, ctx: &mut SpendContext) -> Result<NodePtr, DriverError> {
+    fn construct_puzzle(&self, ctx: &mut SpendContext) -> Result<NodePtr, DriverError> {
         ctx.curry(Self::new_args(
             self.launcher_id,
             self.relative_block_height,

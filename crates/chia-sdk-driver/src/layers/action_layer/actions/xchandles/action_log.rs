@@ -501,3 +501,47 @@ impl XchandlesActionLog {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The numbers that can have any size are charged for before they're parsed, as well as the handle.
+    #[test]
+    fn test_pricing_values_are_charged() -> anyhow::Result<()> {
+        let ctx = &mut SpendContext::new();
+        let large = ctx.new_atom(&[&[0; 1000], &[1][..]].concat())?;
+
+        let max_cost = CostBudget::for_runs(1).remaining();
+        let mut budget = CostBudget::for_runs(1);
+        budget.charge_atom(ctx, large)?;
+        let large_cost = max_cost - budget.remaining();
+
+        let handle = "a".repeat(1001);
+        let solution = ctx.alloc(&(1, (2, (handle.as_str(), large))))?;
+        let mut budget = CostBudget::for_runs(1);
+        let pricing_solution = parse_pricing_solution(ctx, &mut budget, solution)?;
+        assert_eq!(pricing_solution.handle, handle);
+        assert_eq!(pricing_solution.num_periods, 1);
+        assert_eq!(max_cost - budget.remaining(), 2 * large_cost);
+
+        // (q 5 . 6)
+        let puzzle = ctx.alloc(&(1, (5, 6)))?;
+        let mut expiration_and_cost = |buy_time: NodePtr| -> Result<_, DriverError> {
+            let solution = ctx.alloc(&(buy_time, NodePtr::NIL))?;
+            let mut budget = CostBudget::for_runs(1);
+            let pricing = PuzzleAndSolution::new(puzzle, solution);
+            let expiration = new_expiration(ctx, &mut budget, &pricing)?;
+            Ok((expiration, max_cost - budget.remaining()))
+        };
+        let (expiration, cost) = expiration_and_cost(large)?;
+        assert_eq!(expiration, Some(7));
+        assert!(cost > large_cost);
+
+        let (expiration, small_cost) = expiration_and_cost(NodePtr::NIL)?;
+        assert_eq!(expiration, Some(6));
+        assert!(small_cost < large_cost);
+
+        Ok(())
+    }
+}
