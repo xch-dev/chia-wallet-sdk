@@ -640,3 +640,105 @@ fn wide_totals_and_fee_overflow() -> anyhow::Result<()> {
     ));
     Ok(())
 }
+
+// Sage #890. The same NFT settles both the ask and bid in one bundle.
+#[test]
+fn pass_through_nft_keeps_both_royalties_and_taker_net_separate() -> anyhow::Result<()> {
+    use crate::RoyaltyInfo;
+    use chia_sdk_types::conditions::{TradePrice, TransferNft};
+
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let seller = sim.bls(1);
+    let bidder = sim.bls(1030);
+    let taker = sim.bls(10);
+    let creator = sim.bls(0);
+    let owner = StandardLayer::new(seller.pk);
+    let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+    let mut mint = NftMint::new(metadata, seller.puzzle_hash, 300, None);
+    mint.royalty_puzzle_hash = creator.puzzle_hash;
+    let (conditions, nft) = Launcher::new(seller.coin.coin_id(), 1).mint_nft(ctx, &mint)?;
+    owner.spend(ctx, seller.coin, conditions)?;
+    sim.spend_coins(ctx.take(), slice::from_ref(&seller.sk))?;
+
+    let settlement = SETTLEMENT_PAYMENT_HASH.into();
+    let royalties = RoyaltyInfo::new(nft.info.launcher_id, creator.puzzle_hash, 300);
+    let prepaid = royalties.payment(ctx, 30)?;
+    let owed = royalties.payment(ctx, 15)?;
+    let ask = NotarizedPayment::new(
+        nft.coin.coin_id(),
+        vec![Payment::new(seller.puzzle_hash, 500, Memos::None)],
+    );
+    let ask_id = announcement_id(settlement, tree_hash_notarized_payment(ctx, &ask));
+    let (_, offered) = nft.assign_owner(
+        ctx,
+        &owner,
+        settlement,
+        TransferNft::new(None, vec![TradePrice::new(500, settlement)], None),
+        Conditions::new().assert_puzzle_announcement(ask_id),
+    )?;
+    let bid = NotarizedPayment::new(
+        bidder.coin.coin_id(),
+        vec![Payment::new(bidder.puzzle_hash, 1, ctx.hint(bidder.puzzle_hash)?)],
+    );
+    let bid_id = announcement_id(offered.coin.puzzle_hash, tree_hash_notarized_payment(ctx, &bid));
+    let prepaid_id = announcement_id(settlement, tree_hash_notarized_payment(ctx, &prepaid));
+    StandardLayer::new(bidder.pk).spend(
+        ctx,
+        bidder.coin,
+        Conditions::new()
+            .create_coin(settlement, 1000, Memos::None)
+            .create_coin(settlement, 30, Memos::None)
+            .assert_puzzle_announcement(bid_id)
+            .assert_puzzle_announcement(prepaid_id),
+    )?;
+    let spend = SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(vec![bid]))?;
+    let delivered = offered.spend(ctx, spend)?;
+    for (amount, payments) in [(1000, vec![ask, owed]), (30, vec![prepaid])] {
+        let spend = SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(payments))?;
+        ctx.spend(Coin::new(bidder.coin.coin_id(), settlement, amount), spend)?;
+    }
+    StandardLayer::new(taker.pk).spend(
+        ctx,
+        taker.coin,
+        Conditions::new()
+            .assert_concurrent_spend(nft.coin.coin_id())
+            .assert_concurrent_spend(bidder.coin.coin_id())
+            .create_coin(taker.puzzle_hash, 495, Memos::None),
+    )?;
+    let spends = ctx.take();
+    let buyer = parse(ctx, &spends, &bidder, Reveals::default())?;
+    assert_eq!(buyer.received_payments.len(), 1);
+    assert!(matches!(buyer.received_payments[0].asset,
+        ClearSigningAsset::Nft { launcher_id, .. } if launcher_id == nft.info.launcher_id));
+    assert_eq!(buyer.external_payments.len(), 1);
+    assert_eq!(buyer.external_payments[0].payment.amount, 30);
+    assert_eq!(buyer.external_payments[0].royalty_basis_points, Some(300));
+    assert_eq!(buyer.committed_spends[0].children[0].asset.coin().amount, 1000);
+    let sale = parse(ctx, &spends, &seller, Reveals::default())?;
+    assert_eq!(sale.received_payments[0].payment.amount, 500);
+    assert_eq!(sale.external_payments.len(), 1);
+    assert_eq!(sale.external_payments[0].payment.amount, 15);
+    assert_eq!(sale.external_payments[0].royalty_basis_points, Some(300));
+
+    // The gross legs above belong to the makers' authorizations. Concurrent
+    // assertions do not let the taker claim those payments or the NFT.
+    let tx = parse(ctx, &spends, &taker, Reveals::default())?;
+    assert_eq!(tx.bundle_fee, Some(0));
+    assert_eq!(tx.reserved_fee, 0);
+    assert!(tx.asserted_payments.is_empty());
+    assert_eq!(tx.committed_spends.len(), 1);
+    assert_eq!(tx.asset_flows.len(), 1);
+    let flow = &tx.asset_flows[0];
+    assert_eq!(flow.asset, ClearSigningAsset::Xch);
+    assert_eq!(flow.output_amount - flow.input_amount, 485);
+    assert!(tx.preview_spends.iter().any(|s| s.asset.coin() == offered.coin));
+    sim.spend_coins(spends, &[seller.sk, bidder.sk, taker.sk])?;
+    assert_eq!(delivered.info.p2_puzzle_hash, bidder.puzzle_hash);
+    assert!(sim.coin_state(delivered.coin.coin_id()).is_some());
+    let balance = |hash| sim.unspent_coins(hash, false).iter().map(|c| c.amount).sum::<u64>();
+    assert_eq!(balance(creator.puzzle_hash), 45);
+    assert_eq!(balance(seller.puzzle_hash), 500);
+    assert_eq!(balance(taker.puzzle_hash), 495);
+    Ok(())
+}
