@@ -22,6 +22,13 @@ pub enum SignerError {
     )]
     CostExceeded,
 
+    /// There's no cost left to run the coin spend with, because the ones before it used exactly all
+    /// of the limit, or because one of them failed or went over it.
+    #[error(
+        "there's no cost left to run the coin spend, because the ones before it used up the limit or one of them failed"
+    )]
+    NoCostLeft,
+
     /// The puzzle reveal or solution couldn't be loaded into the [`Allocator`](clvmr::Allocator).
     #[error("To CLVM error: {0}")]
     ToClvm(#[from] ToClvmError),

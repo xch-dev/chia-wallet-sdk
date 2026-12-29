@@ -2148,7 +2148,8 @@ fn parse_unchecked_actions(
     Ok(parsed)
 }
 
-/// An action has to be one that the singleton has, even if its puzzle runs and returns a valid state.
+/// An action has to be one that the singleton has, even if its puzzle runs and returns a valid state. That's checked before
+/// running it, so an action that raises an exception has the same error.
 #[test]
 fn test_unknown_actions_are_rejected() -> anyhow::Result<()> {
     let ctx = &mut SpendContext::new();
@@ -2163,29 +2164,36 @@ fn test_unknown_actions_are_rejected() -> anyhow::Result<()> {
         })
     };
 
+    // (x)
+    let raises = ctx.alloc(&clvm_list!(8))?;
+
     let info = xchandles_registry().info;
     let puzzle = ctx.alloc(&clvm_quote!((((), info.state), ())))?;
-    let solution = action_solution(ctx, puzzle)?;
-    let result = XchandlesRegistry::pending_info_from_spend(
-        ctx,
-        solution,
-        info.state,
-        info.constants,
-        signature.clone(),
-    );
-    assert!(matches!(result, Err(DriverError::InvalidMerkleProof)));
+    for puzzle in [puzzle, raises] {
+        let solution = action_solution(ctx, puzzle)?;
+        let result = XchandlesRegistry::pending_info_from_spend(
+            ctx,
+            solution,
+            info.state,
+            info.constants,
+            signature.clone(),
+        );
+        assert!(matches!(result, Err(DriverError::InvalidMerkleProof)));
+    }
 
     let info = catalog_registry().info;
     let puzzle = ctx.alloc(&clvm_quote!((((), info.state), ())))?;
-    let solution = action_solution(ctx, puzzle)?;
-    let result = CatalogRegistry::pending_info_from_spend(
-        ctx,
-        solution,
-        info.state,
-        info.constants,
-        signature.clone(),
-    );
-    assert!(matches!(result, Err(DriverError::InvalidMerkleProof)));
+    for puzzle in [puzzle, raises] {
+        let solution = action_solution(ctx, puzzle)?;
+        let result = CatalogRegistry::pending_info_from_spend(
+            ctx,
+            solution,
+            info.state,
+            info.constants,
+            signature.clone(),
+        );
+        assert!(matches!(result, Err(DriverError::InvalidMerkleProof)));
+    }
 
     // Only distributors for curated NFTs can be refreshed
     let info = active_distributor(MANAGED).info;
@@ -2197,7 +2205,7 @@ fn test_unknown_actions_are_rejected() -> anyhow::Result<()> {
         constants.reward_distributor_type,
         constants.precision,
     )?)?;
-    for puzzle in [puzzle, refresh] {
+    for puzzle in [puzzle, refresh, raises] {
         let solution = action_solution(ctx, puzzle)?;
         let result = RewardDistributor::pending_info_from_spend(
             ctx,

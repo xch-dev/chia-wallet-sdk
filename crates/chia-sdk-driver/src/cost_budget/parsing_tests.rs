@@ -359,56 +359,36 @@ fn test_streamed_asset_memos_are_limited() -> anyhow::Result<()> {
 fn test_actions_share_budget() -> anyhow::Result<()> {
     type Layer = ActionLayer<u64, NodePtr>;
 
-    let mut allocator = Allocator::new();
-    let proof = MerkleProof {
-        path: 0,
-        proof: Vec::new(),
-    };
+    let mut ctx = SpendContext::new();
 
     // An action that returns the ephemeral state, state and conditions.
     let action = clvm_tuple!(clvm_tuple!((), 42), ());
-    let action = costly_puzzle(&mut allocator, action, block_cost() / 5 * 2)?;
+    let action = costly_puzzle(&mut ctx, action, block_cost() / 5 * 2)?;
 
     // A selector that returns the action.
-    let selector = costly_puzzle(&mut allocator, action, block_cost() / 5 * 2)?;
+    let selector = costly_puzzle(&mut ctx, action, block_cost() / 5 * 2)?;
 
-    let mut solution = |actions: usize| {
-        clvm_tuple!(
-            (),
-            clvm_tuple!(
-                vec![clvm_tuple!(selector, proof.clone()); actions],
-                clvm_tuple!(vec![NodePtr::NIL; actions], ())
-            )
-        )
-        .to_clvm(&mut allocator)
-    };
-    let fits = solution(2)?;
-    let too_many = solution(3)?;
+    let spend = Spend::new(action, NodePtr::NIL);
+    let fits = repeated_action_with_selector(&mut ctx, selector, spend, 2)?;
+    let too_many = repeated_action_with_selector(&mut ctx, selector, spend, 3)?;
 
     // Selecting two actions and then running them both fit in a block.
-    assert_eq!(Layer::get_new_state(&mut allocator, 1, fits)?, 42);
+    assert_eq!(Layer::get_new_state(&mut ctx, 1, fits)?, 42);
     assert!(matches!(
-        Layer::parse_spend_solution(&mut allocator, too_many),
+        Layer::parse_spend_solution(&mut ctx, too_many),
         Err(DriverError::CostBudgetExceeded)
     ));
 
     // Actions that are cheap to select also share the budget.
-    let solution = clvm_tuple!(
-        action,
-        clvm_tuple!(
-            vec![clvm_tuple!(1, proof); 3],
-            clvm_tuple!(vec![NodePtr::NIL; 3], ())
-        )
-    )
-    .to_clvm(&mut allocator)?;
+    let solution = repeated_action(&mut ctx, action, NodePtr::NIL, 3)?;
     assert_eq!(
-        Layer::parse_spend_solution(&mut allocator, solution)?
+        Layer::parse_spend_solution(&mut ctx, solution)?
             .action_spends
             .len(),
         3
     );
     assert!(matches!(
-        Layer::get_new_state(&mut allocator, 1, solution),
+        Layer::get_new_state(&mut ctx, 1, solution),
         Err(DriverError::CostBudgetExceeded)
     ));
 
@@ -1170,7 +1150,7 @@ fn test_xchandles_mempool_item_shares_budget(
 #[case(4, 5, true)]
 #[case(3, 9, false)]
 fn test_distributor_mempool_item_shares_budget(
-    #[case] spends: usize,
+    #[case] spends: u64,
     #[case] tenths_of_block: u64,
     #[case] fits: bool,
 ) -> anyhow::Result<()> {
@@ -1197,11 +1177,7 @@ fn test_distributor_mempool_item_shares_budget(
     let selector = costly_puzzle(&mut ctx, sync, block_cost() / 10 * tenths_of_block)?;
 
     let mut coin_spends = Vec::new();
-    for update_time in 2.. {
-        if coin_spends.len() == 2 * spends {
-            break;
-        }
-
+    for update_time in 2..spends + 2 {
         let coin = distributor.coin;
         let solution = ctx.alloc(&RewardDistributorSyncActionSolution { update_time })?;
         distributor.insert_action_spend(&mut ctx, Spend::new(sync, solution))?;
@@ -2398,7 +2374,14 @@ fn test_offers_with_many_coins() -> anyhow::Result<()> {
     assert_eq!(combined.xch.len(), 40_000);
     assert_eq!(combined.cats[&id(0)].len(), 40_000);
     assert!(matches!(
-        combined.extend(coins(39_999)),
+        combined.clone().extend(coins(39_999)),
+        Err(DriverError::ConflictingOfferInputs)
+    ));
+
+    let mut only_cats = coins(39_999);
+    only_cats.xch.clear();
+    assert!(matches!(
+        combined.extend(only_cats),
         Err(DriverError::ConflictingOfferInputs)
     ));
 

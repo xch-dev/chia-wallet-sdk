@@ -370,6 +370,7 @@ fn node_cost(allocator: &Allocator, node: NodePtr) -> u64 {
 ///
 /// Running out of the budget is still an error. Otherwise, whether a value is left out would depend on what was
 /// parsed before it, and parsing would carry on without a budget.
+#[cfg(feature = "action-layer")]
 pub(crate) fn ok_within_budget<T>(
     result: Result<T, DriverError>,
 ) -> Result<Option<T>, DriverError> {
@@ -382,6 +383,7 @@ pub(crate) fn ok_within_budget<T>(
 
 /// Whether parsing stopped because of a cost limit, rather than because of what was parsed. This includes the limit
 /// that a puzzle has when it's run without a budget.
+#[cfg(feature = "action-layer")]
 pub(crate) fn is_over_budget(error: &DriverError) -> bool {
     matches!(
         error,
@@ -396,7 +398,7 @@ pub(crate) fn is_over_budget(error: &DriverError) -> bool {
 /// Use this rather than [`run_puzzle`](chia_sdk_types::run_puzzle) to get the conditions of a spend that you didn't
 /// build, such as the parent of a coin or a spend in an offer. The puzzle runs the same way, with the cost limit of a
 /// mainnet block, but parsing the conditions is charged to the same limit. The limit leaves plenty of room for any
-/// spend that fits in a block.
+/// spend that fits in a block, unless it generates millions of conditions or repeats a large value thousands of times.
 ///
 /// The memos of a `CREATE_COIN` and the rest of a `REMARK` are left as pointers and aren't charged for. They can share
 /// nodes, so check their size before copying them, for example with [`node_to_bytes`](clvmr::serde::node_to_bytes),
