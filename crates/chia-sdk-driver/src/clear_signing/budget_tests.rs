@@ -795,7 +795,11 @@ fn test_revisiting_unasserted_coins_is_charged() -> Result<()> {
     let many = cost_to_parse(|limits| {
         parse_with_conditions(&mut ctx, &alice, conditions(200), &coin_spends, limits)
     })?;
+    #[cfg(not(feature = "clear-signing-core"))]
     assert!(many - none >= 200 * CHILD_COST + u64::from(LINKS / 2) * 200 * STEP_COST);
+    // The graph charges each additional creation edge once, independent of the chain length.
+    #[cfg(feature = "clear-signing-core")]
+    assert!(many - none >= 200 * (CHILD_COST + STEP_COST));
 
     Ok(())
 }
@@ -1066,7 +1070,13 @@ fn test_push_through_scans_are_charged() -> Result<()> {
     // Each round scans every revealed coin spend, so the cost of the unrelated reveals grows with the chain.
     let short = cost(&mut ctx, 1, &unrelated)? - cost(&mut ctx, 1, &[])?;
     let long = cost(&mut ctx, 10, &unrelated)? - cost(&mut ctx, 10, &[])?;
+    #[cfg(not(feature = "clear-signing-core"))]
     assert!(long - short >= 9 * u64::from(UNRELATED) * STEP_COST);
+    #[cfg(feature = "clear-signing-core")]
+    {
+        assert!(short >= u64::from(UNRELATED) * STEP_COST);
+        assert_eq!(long, short);
+    }
 
     Ok(())
 }
@@ -1504,6 +1514,22 @@ fn concurrent_spend_does_not_commit_to_a_solution() -> Result<()> {
         assert_eq!(tx.spends.len(), 1);
         assert_eq!(tx.spends[0].children.len(), 1);
         assert_eq!(tx.spends[0].children[0].asset.coin(), child);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "clear-signing-core")]
+#[test]
+fn conflicting_reveals_fail_in_either_order() -> Result<()> {
+    let mut ctx = SpendContext::new();
+    let first = valid_coin_spend(&mut ctx, 1)?;
+    let mut second = first.clone();
+    second.solution = ctx.serialize(&42)?;
+    for spends in [[first.clone(), second.clone()], [second, first]] {
+        assert!(matches!(
+            Reveals::from_coin_spends(&mut ctx, &spends),
+            Err(DriverError::Custom(_))
+        ));
     }
     Ok(())
 }

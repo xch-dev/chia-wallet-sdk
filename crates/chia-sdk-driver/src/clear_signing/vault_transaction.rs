@@ -1,26 +1,33 @@
 use std::collections::{HashMap, HashSet};
 
+#[cfg(not(feature = "clear-signing-core"))]
+use crate::{ClawbackPath, ClawbackV2, STEP_COST};
 use chia_protocol::{Bytes, Bytes32, Coin};
-use chia_puzzle_types::{
-    cat::CatSolution,
-    singleton::{SingletonArgs, SingletonStruct},
-};
+#[cfg(not(feature = "clear-signing-core"))]
+use chia_puzzle_types::singleton::SingletonStruct;
+use chia_puzzle_types::{cat::CatSolution, singleton::SingletonArgs};
 use chia_sdk_types::{Condition, Mod, puzzles::SingletonMember, tree_hash_ptr};
 use clvm_traits::{FromClvm, ToClvm, clvm_quote};
+#[cfg(not(feature = "clear-signing-core"))]
 use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
+#[cfg(not(feature = "clear-signing-core"))]
+use indexmap::IndexSet;
+
+#[cfg(feature = "clear-signing-core")]
+mod graph;
 
 use super::revocable::{is_replaceable_revocable, must_run_tail};
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
 use crate::{
-    AssertedNotarizedPayment, AssertedPayment, ClawbackInfo, ClawbackPath, ClawbackV2,
-    ClearSigningAsset, ControlledVaultReceiver, ControlledVaultRecovery, CustodyInfo, DriverError,
-    DropCoin, Facts, Issuance, IssuanceKind, Layer, LinkedOffer, P2ConditionsOrSingletonInfo,
-    P2SingletonInfo, ParsedAsset, ParsedChild, ParsedSpend, RevealedCoinSpend, Reveals, STEP_COST,
-    Spend, SpendContext, TradeContext, TransferType, VAULT_CONTROLLER_MESSAGE_COIN_ID, VaultLayers,
-    VaultMessage, VaultOutput, build_linked_offer, get_extra_delta_message, mips_puzzle_hash,
+    AssertedNotarizedPayment, AssertedPayment, ClawbackInfo, ClearSigningAsset,
+    ControlledVaultReceiver, ControlledVaultRecovery, CustodyInfo, DriverError, DropCoin, Facts,
+    Issuance, IssuanceKind, Layer, LinkedOffer, P2ConditionsOrSingletonInfo, P2SingletonInfo,
+    ParsedAsset, ParsedChild, ParsedSpend, RevealedCoinSpend, Reveals, Spend, SpendContext,
+    TradeContext, TransferType, VAULT_CONTROLLER_MESSAGE_COIN_ID, VaultLayers, VaultMessage,
+    VaultOutput, build_linked_offer, get_extra_delta_message, mips_puzzle_hash,
     parse_asserted_requested_payments, parse_children, parse_delegated_spend, parse_run_cat_tail,
     parse_spend, parse_vault_controller_spend, parse_vault_delegated_spend,
     split_asserted_payments, vault_recovery_delegated_puzzle_hash,
@@ -844,283 +851,22 @@ fn parse_vault(
         return Err(DriverError::MissingSpend);
     }
 
-    // The time bounds decide which clawback spends can be trusted, so they're recorded up front from the spends
-    // that the vault authorizes and that can't be replaced. Any mismatched message fails the transaction below. A
-    // spend that isn't bound to its message could be replaced, so its time bounds aren't recorded.
-    for coin_id in messages_by_coin.keys() {
-        let Some(ParsedSpend {
-            asset,
-            clawback: None,
-            custody: Some(custody),
-            ..
-        }) = parsed_spends.get(coin_id)
-        else {
-            continue;
-        };
-
-        if !custody.is_message_bound()
-            || is_replaceable_revocable(asset, None, custody, &p2_puzzle_hashes)
-        {
-            continue;
-        }
-
-        for condition in custody.conditions() {
-            match condition {
-                Condition::AssertSecondsAbsolute(condition) => {
-                    facts.update_actual_earliest_time(condition.seconds);
-                }
-                Condition::AssertBeforeSecondsAbsolute(condition) => {
-                    facts.update_actual_expiration_time(condition.seconds);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let mut verified_spends = Vec::new();
-    let mut issuances: Vec<Issuance> = Vec::new();
-
-    // Indices of verified sender path spends whose conditions haven't been recorded, since the expiration time
-    // didn't rule out the other paths yet when they were verified.
-    let mut untrusted_senders = Vec::new();
-
-    // Children of verified spends that are yet to be visited.
-    let mut stack: IndexSet<Bytes32> = IndexSet::new();
-
-    let vault_singleton_struct_hash: Bytes32 = SingletonStruct::new(launcher_id).tree_hash().into();
-
-    for (coin_id, messages) in messages_by_coin {
-        let spend = *reveals
-            .coin_spend(coin_id)
-            .ok_or(DriverError::MissingSpend)?;
-        let Some(parsed_spend) = parsed_spends.remove(&coin_id) else {
-            return Err(parse_errors
-                .remove(&coin_id)
-                .unwrap_or(DriverError::MissingSpend));
-        };
-
-        // The fixed path could consume the message instead, unless it's the fixed puzzle member version.
-        if !options.allow_unbound_p2_conditions_or_singleton_spends
-            && parsed_spend
-                .custody
-                .as_ref()
-                .is_some_and(CustodyInfo::is_unbound)
-        {
-            return Err(DriverError::UnboundP2ConditionsOrSingletonSpend);
-        }
-
-        // The sender path could consume the message instead, unless the clawback has expired.
-        if let Some(ClawbackInfo {
-            clawback,
-            path: ClawbackPath::Receiver,
-        }) = parsed_spend.clawback
-            && !is_expired(&facts, &clawback)
-        {
-            return Err(DriverError::UnguaranteedClawbackExpiry);
-        }
-
-        let Some(verified_spend) = verify_spend(
-            &mut reveals,
-            &mut facts,
-            ctx,
-            spend,
-            parsed_spend,
-            VaultMessages {
-                messages: &messages,
-                singleton_struct_hash: vault_singleton_struct_hash,
-                p2_puzzle_hashes: &p2_puzzle_hashes,
-            },
-            &mut issuances,
-        )?
-        else {
-            return Err(DriverError::InvalidLinkedCustody);
-        };
-
-        push_verified_spend(
-            &facts,
-            &mut verified_spends,
-            &mut untrusted_senders,
-            &mut stack,
-            verified_spend,
-        );
-    }
-
-    // Coins that were visited before anything asserted their spend, and the number of verified spends when they
-    // were last revisited.
-    let mut unasserted: IndexSet<Bytes32> = IndexSet::new();
-    let mut revisited_count = verified_spends.len();
-
-    // Once a clawback has expired, anyone can push it through to the receiver without a signature, so the vault
-    // only asserts that the clawback coin is spent. The coin can then only be spent by its receiver (the receiver
-    // path or the push-through path), unless it's clawed back by the sender. The sender path asserts that the
-    // clawback hasn't expired, so if the vault asserts that it has, the clawback is going to the receiver.
-    //
-    // The children of a push-through can assert other spends, including other push-throughs, which is why this
-    // repeats until nothing else qualifies.
-    loop {
-        while let Some(coin_id) = stack.pop() {
-            if !facts.is_spend_asserted(coin_id) {
-                unasserted.insert(coin_id);
-                continue;
-            }
-
-            // Spends without custody stay parsed, since they may be verifiable push-throughs.
-            if parsed_spends
-                .get(&coin_id)
-                .is_none_or(|spend| spend.custody.is_none())
-            {
-                continue;
-            }
-
-            let Some(parsed_spend) = parsed_spends.remove(&coin_id) else {
-                continue;
-            };
-
-            // Without a vault message, the receiver path could be replaced with the sender path before the clawback
-            // expires, and with the push-through path after it does, which anyone can spend and which creates one coin
-            // with the receiver puzzle hash rather than the receiver's children. Either way, the spend still satisfies
-            // the assertion, so the children aren't guaranteed to be created in this transaction.
-            if parsed_spend
-                .clawback
-                .is_some_and(|info| info.path == ClawbackPath::Receiver)
-                && !parsed_spend
-                    .custody
-                    .as_ref()
-                    .is_some_and(CustodyInfo::receives_message)
-            {
-                continue;
-            }
-
-            let spend = *reveals
-                .coin_spend(coin_id)
-                .ok_or(DriverError::MissingSpend)?;
-
-            let Some(verified_spend) = verify_spend(
-                &mut reveals,
-                &mut facts,
-                ctx,
-                spend,
-                parsed_spend,
-                VaultMessages::default(),
-                &mut issuances,
-            )?
-            else {
-                continue;
-            };
-
-            push_verified_spend(
-                &facts,
-                &mut verified_spends,
-                &mut untrusted_senders,
-                &mut stack,
-                verified_spend,
-            );
-        }
-
-        // Spends verified later in the traversal can lower the expiration time, which can make a sender path spend
-        // trusted after the fact, so its conditions are recorded then.
-        let (trusted_senders, still_untrusted): (Vec<usize>, Vec<usize>) = untrusted_senders
-            .into_iter()
-            .partition(|&index| !is_untrusted_sender(&facts, &verified_spends[index]));
-        untrusted_senders = still_untrusted;
-
-        for &index in &trusted_senders {
-            let spend = &verified_spends[index];
-            record_facts(
-                &mut facts,
-                &spend.asset,
-                &spend.custody,
-                spend.clawback,
-                &p2_puzzle_hashes,
-            );
-        }
-
-        // A spend can be asserted after the traversal has already visited its coin, so the coins that weren't
-        // asserted are revisited whenever something new is verified or trusted.
-        if (verified_spends.len() > revisited_count || !trusted_senders.is_empty())
-            && !unasserted.is_empty()
-        {
-            revisited_count = verified_spends.len();
-
-            // A chain of spends that each assert the next can take a round per link, and every round revisits every
-            // coin that isn't asserted yet, so the revisits are charged.
-            reveals
-                .budget_mut()
-                .charge(STEP_COST.saturating_mul(unasserted.len() as u64))?;
-
-            stack.extend(unasserted.drain(..));
-            continue;
-        }
-
-        // A chain of push-throughs that each assert the next can take a round per link, and every round scans every
-        // revealed coin spend, so the scans are charged.
-        let scanned = reveals.coin_spends().count() as u64;
-        reveals
-            .budget_mut()
-            .charge(STEP_COST.saturating_mul(scanned))?;
-
-        // The revealed coin spends are iterated in order rather than the parsed spends, which are unordered.
-        let push_throughs: Vec<(Bytes32, ClawbackV2)> = reveals
-            .coin_spends()
-            .filter_map(|spend| {
-                let coin_id = spend.coin.coin_id();
-                match parsed_spends.get(&coin_id)?.clawback {
-                    Some(ClawbackInfo {
-                        clawback,
-                        path: ClawbackPath::PushThrough,
-                    }) if spend.coin.amount == clawback.amount
-                        && facts.is_spend_asserted(coin_id)
-                        && is_expired(&facts, &clawback) =>
-                    {
-                        Some((coin_id, clawback))
-                    }
-                    _ => None,
-                }
-            })
-            .collect();
-
-        if push_throughs.is_empty() {
-            break;
-        }
-
-        for (coin_id, clawback) in push_throughs {
-            let mut parsed_spend = parsed_spends
-                .remove(&coin_id)
-                .ok_or(DriverError::MissingSpend)?;
-
-            let spend = *reveals
-                .coin_spend(coin_id)
-                .ok_or(DriverError::MissingSpend)?;
-
-            // The conditions are determined by the clawback rather than by the revealed solution, since the
-            // clawback's puzzle hash commits to them.
-            let push_through_path = ctx.alloc(&clawback.push_through_path())?;
-            let conditions =
-                parse_delegated_spend(ctx, Spend::new(push_through_path, NodePtr::NIL))?;
-            parsed_spend.custody = Some(CustodyInfo::DelegatedConditions(conditions));
-
-            let Some(verified_spend) = verify_spend(
-                &mut reveals,
-                &mut facts,
-                ctx,
-                spend,
-                parsed_spend,
-                VaultMessages::default(),
-                &mut issuances,
-            )?
-            else {
-                continue;
-            };
-
-            push_verified_spend(
-                &facts,
-                &mut verified_spends,
-                &mut untrusted_senders,
-                &mut stack,
-                verified_spend,
-            );
-        }
-    }
+    let inputs = Candidates {
+        parsed_spends,
+        messages_by_coin,
+        launcher_id,
+        options,
+        p2_puzzle_hashes: &p2_puzzle_hashes,
+    };
+    #[cfg(feature = "clear-signing-core")]
+    let resolution = graph::resolve(&mut reveals, ctx, inputs, &mut parse_errors, facts)?;
+    #[cfg(not(feature = "clear-signing-core"))]
+    let resolution = resolve_legacy(&mut reveals, ctx, inputs, &mut parse_errors, facts)?;
+    let Resolution {
+        mut verified_spends,
+        issuances,
+        facts,
+    } = resolution;
 
     // A spend that the transaction asserts is linked even without a vault message, so it can't be
     // ignored if it couldn't be parsed. The revealed coin spends are iterated in order, so that the
@@ -1212,6 +958,9 @@ fn parse_vault(
         reserved_fee,
     );
 
+    #[cfg(feature = "clear-signing-core")]
+    super::core::check_flows(&asset_flows, reserved_fee)?;
+
     // A vault that signs messages must be recreated as it was, which is also what `verify_vault_signed_message`
     // requires. This can only be checked if the vault's custody hash is known.
     if !vault_spend.signed_messages.is_empty()
@@ -1242,7 +991,322 @@ fn parse_vault(
     })
 }
 
+struct Candidates<'a> {
+    parsed_spends: HashMap<Bytes32, ParsedSpend>,
+    messages_by_coin: IndexMap<Bytes32, Vec<VaultMessage>>,
+    launcher_id: Bytes32,
+    options: ClearSigningOptions,
+    p2_puzzle_hashes: &'a [Bytes32],
+}
+
+struct Resolution {
+    verified_spends: Vec<VerifiedSpend>,
+    issuances: Vec<Issuance>,
+    facts: Facts,
+}
+
+#[cfg(not(feature = "clear-signing-core"))]
+fn resolve_legacy(
+    reveals: &mut Reveals,
+    ctx: &mut SpendContext,
+    inputs: Candidates<'_>,
+    parse_errors: &mut HashMap<Bytes32, DriverError>,
+    mut facts: Facts,
+) -> Result<Resolution, DriverError> {
+    let Candidates {
+        mut parsed_spends,
+        messages_by_coin,
+        launcher_id,
+        options,
+        p2_puzzle_hashes,
+    } = inputs;
+    // The time bounds decide which clawback spends can be trusted, so they're recorded up front from the spends
+    // that the vault authorizes and that can't be replaced. Any mismatched message fails the transaction below. A
+    // spend that isn't bound to its message could be replaced, so its time bounds aren't recorded.
+    for coin_id in messages_by_coin.keys() {
+        let Some(ParsedSpend {
+            asset,
+            clawback: None,
+            custody: Some(custody),
+            ..
+        }) = parsed_spends.get(coin_id)
+        else {
+            continue;
+        };
+
+        if !custody.is_message_bound()
+            || is_replaceable_revocable(asset, None, custody, p2_puzzle_hashes)
+        {
+            continue;
+        }
+
+        for condition in custody.conditions() {
+            match condition {
+                Condition::AssertSecondsAbsolute(condition) => {
+                    facts.update_actual_earliest_time(condition.seconds);
+                }
+                Condition::AssertBeforeSecondsAbsolute(condition) => {
+                    facts.update_actual_expiration_time(condition.seconds);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut verified_spends = Vec::new();
+    let mut issuances: Vec<Issuance> = Vec::new();
+
+    // Indices of verified sender path spends whose conditions haven't been recorded, since the expiration time
+    // didn't rule out the other paths yet when they were verified.
+    let mut untrusted_senders = Vec::new();
+
+    // Children of verified spends that are yet to be visited.
+    let mut stack: IndexSet<Bytes32> = IndexSet::new();
+
+    let vault_singleton_struct_hash: Bytes32 = SingletonStruct::new(launcher_id).tree_hash().into();
+
+    for (coin_id, messages) in messages_by_coin {
+        let spend = *reveals
+            .coin_spend(coin_id)
+            .ok_or(DriverError::MissingSpend)?;
+        let Some(parsed_spend) = parsed_spends.remove(&coin_id) else {
+            return Err(parse_errors
+                .remove(&coin_id)
+                .unwrap_or(DriverError::MissingSpend));
+        };
+
+        // The fixed path could consume the message instead, unless it's the fixed puzzle member version.
+        if !options.allow_unbound_p2_conditions_or_singleton_spends
+            && parsed_spend
+                .custody
+                .as_ref()
+                .is_some_and(CustodyInfo::is_unbound)
+        {
+            return Err(DriverError::UnboundP2ConditionsOrSingletonSpend);
+        }
+
+        // The sender path could consume the message instead, unless the clawback has expired.
+        if let Some(ClawbackInfo {
+            clawback,
+            path: ClawbackPath::Receiver,
+        }) = parsed_spend.clawback
+            && !is_expired(&facts, &clawback)
+        {
+            return Err(DriverError::UnguaranteedClawbackExpiry);
+        }
+
+        let Some(verified_spend) = verify_spend(
+            reveals,
+            &mut facts,
+            ctx,
+            spend,
+            parsed_spend,
+            VaultMessages {
+                messages: &messages,
+                singleton_struct_hash: vault_singleton_struct_hash,
+                p2_puzzle_hashes: p2_puzzle_hashes,
+            },
+            &mut issuances,
+        )?
+        else {
+            return Err(DriverError::InvalidLinkedCustody);
+        };
+
+        push_verified_spend(
+            &facts,
+            &mut verified_spends,
+            &mut untrusted_senders,
+            &mut stack,
+            verified_spend,
+        );
+    }
+
+    // Coins that were visited before anything asserted their spend, and the number of verified spends when they
+    // were last revisited.
+    let mut unasserted: IndexSet<Bytes32> = IndexSet::new();
+    let mut revisited_count = verified_spends.len();
+
+    // Once a clawback has expired, anyone can push it through to the receiver without a signature, so the vault
+    // only asserts that the clawback coin is spent. The coin can then only be spent by its receiver (the receiver
+    // path or the push-through path), unless it's clawed back by the sender. The sender path asserts that the
+    // clawback hasn't expired, so if the vault asserts that it has, the clawback is going to the receiver.
+    //
+    // The children of a push-through can assert other spends, including other push-throughs, which is why this
+    // repeats until nothing else qualifies.
+    loop {
+        while let Some(coin_id) = stack.pop() {
+            if !facts.is_spend_asserted(coin_id) {
+                unasserted.insert(coin_id);
+                continue;
+            }
+
+            // Spends without custody stay parsed, since they may be verifiable push-throughs.
+            if parsed_spends
+                .get(&coin_id)
+                .is_none_or(|spend| spend.custody.is_none())
+            {
+                continue;
+            }
+
+            let Some(parsed_spend) = parsed_spends.remove(&coin_id) else {
+                continue;
+            };
+
+            // Without a vault message, the receiver path could be replaced with the sender path before the clawback
+            // expires, and with the push-through path after it does, which anyone can spend and which creates one coin
+            // with the receiver puzzle hash rather than the receiver's children. Either way, the spend still satisfies
+            // the assertion, so the children aren't guaranteed to be created in this transaction.
+            if parsed_spend
+                .clawback
+                .is_some_and(|info| info.path == ClawbackPath::Receiver)
+                && !parsed_spend
+                    .custody
+                    .as_ref()
+                    .is_some_and(CustodyInfo::receives_message)
+            {
+                continue;
+            }
+
+            let spend = *reveals
+                .coin_spend(coin_id)
+                .ok_or(DriverError::MissingSpend)?;
+
+            let Some(verified_spend) = verify_spend(
+                reveals,
+                &mut facts,
+                ctx,
+                spend,
+                parsed_spend,
+                VaultMessages::default(),
+                &mut issuances,
+            )?
+            else {
+                continue;
+            };
+
+            push_verified_spend(
+                &facts,
+                &mut verified_spends,
+                &mut untrusted_senders,
+                &mut stack,
+                verified_spend,
+            );
+        }
+
+        // Spends verified later in the traversal can lower the expiration time, which can make a sender path spend
+        // trusted after the fact, so its conditions are recorded then.
+        let (trusted_senders, still_untrusted): (Vec<usize>, Vec<usize>) = untrusted_senders
+            .into_iter()
+            .partition(|&index| !is_untrusted_sender(&facts, &verified_spends[index]));
+        untrusted_senders = still_untrusted;
+
+        for &index in &trusted_senders {
+            let spend = &verified_spends[index];
+            record_facts(
+                &mut facts,
+                &spend.asset,
+                &spend.custody,
+                spend.clawback,
+                p2_puzzle_hashes,
+            );
+        }
+
+        // A spend can be asserted after the traversal has already visited its coin, so the coins that weren't
+        // asserted are revisited whenever something new is verified or trusted.
+        if (verified_spends.len() > revisited_count || !trusted_senders.is_empty())
+            && !unasserted.is_empty()
+        {
+            revisited_count = verified_spends.len();
+
+            // A chain of spends that each assert the next can take a round per link, and every round revisits every
+            // coin that isn't asserted yet, so the revisits are charged.
+            reveals
+                .budget_mut()
+                .charge(STEP_COST.saturating_mul(unasserted.len() as u64))?;
+
+            stack.extend(unasserted.drain(..));
+            continue;
+        }
+
+        // A chain of push-throughs that each assert the next can take a round per link, and every round scans every
+        // revealed coin spend, so the scans are charged.
+        let scanned = reveals.coin_spends().count() as u64;
+        reveals
+            .budget_mut()
+            .charge(STEP_COST.saturating_mul(scanned))?;
+
+        // The revealed coin spends are iterated in order rather than the parsed spends, which are unordered.
+        let push_throughs: Vec<(Bytes32, ClawbackV2)> = reveals
+            .coin_spends()
+            .filter_map(|spend| {
+                let coin_id = spend.coin.coin_id();
+                match parsed_spends.get(&coin_id)?.clawback {
+                    Some(ClawbackInfo {
+                        clawback,
+                        path: ClawbackPath::PushThrough,
+                    }) if spend.coin.amount == clawback.amount
+                        && facts.is_spend_asserted(coin_id)
+                        && is_expired(&facts, &clawback) =>
+                    {
+                        Some((coin_id, clawback))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+
+        if push_throughs.is_empty() {
+            break;
+        }
+
+        for (coin_id, clawback) in push_throughs {
+            let mut parsed_spend = parsed_spends
+                .remove(&coin_id)
+                .ok_or(DriverError::MissingSpend)?;
+
+            let spend = *reveals
+                .coin_spend(coin_id)
+                .ok_or(DriverError::MissingSpend)?;
+
+            // The conditions are determined by the clawback rather than by the revealed solution, since the
+            // clawback's puzzle hash commits to them.
+            let push_through_path = ctx.alloc(&clawback.push_through_path())?;
+            let conditions =
+                parse_delegated_spend(ctx, Spend::new(push_through_path, NodePtr::NIL))?;
+            parsed_spend.custody = Some(CustodyInfo::DelegatedConditions(conditions));
+
+            let Some(verified_spend) = verify_spend(
+                reveals,
+                &mut facts,
+                ctx,
+                spend,
+                parsed_spend,
+                VaultMessages::default(),
+                &mut issuances,
+            )?
+            else {
+                continue;
+            };
+
+            push_verified_spend(
+                &facts,
+                &mut verified_spends,
+                &mut untrusted_senders,
+                &mut stack,
+                verified_spend,
+            );
+        }
+    }
+
+    Ok(Resolution {
+        verified_spends,
+        issuances,
+        facts,
+    })
+}
+
 /// Whether the transaction can only be valid once the clawback has expired, which rules out its sender path.
+#[cfg(not(feature = "clear-signing-core"))]
 fn is_expired(facts: &Facts, clawback: &ClawbackV2) -> bool {
     facts
         .actual_earliest_time()
@@ -1251,6 +1315,7 @@ fn is_expired(facts: &Facts, clawback: &ClawbackV2) -> bool {
 
 /// Adds a verified spend, queues its children to be visited, and keeps track of it if it's a sender path spend whose
 /// conditions couldn't be recorded yet.
+#[cfg(not(feature = "clear-signing-core"))]
 fn push_verified_spend(
     facts: &Facts,
     verified_spends: &mut Vec<VerifiedSpend>,
@@ -1271,6 +1336,7 @@ fn push_verified_spend(
 
 /// Whether the transaction expires before the clawback, which rules out the paths a sender path spend could be
 /// replaced with.
+#[cfg(not(feature = "clear-signing-core"))]
 fn is_sender_trusted(facts: &Facts, clawback: &ClawbackV2) -> bool {
     facts
         .actual_expiration_time()
@@ -1278,6 +1344,7 @@ fn is_sender_trusted(facts: &Facts, clawback: &ClawbackV2) -> bool {
 }
 
 /// Whether a verified spend takes the sender path, but its conditions couldn't be recorded yet.
+#[cfg(not(feature = "clear-signing-core"))]
 fn is_untrusted_sender(facts: &Facts, spend: &VerifiedSpend) -> bool {
     matches!(
         spend.clawback,
@@ -1302,9 +1369,44 @@ struct VaultMessages<'a> {
     p2_puzzle_hashes: &'a [Bytes32],
 }
 
+#[cfg(not(feature = "clear-signing-core"))]
 fn verify_spend(
     reveals: &mut Reveals,
     facts: &mut Facts,
+    allocator: &mut SpendContext,
+    spend: RevealedCoinSpend,
+    parsed_spend: ParsedSpend,
+    vault_messages: VaultMessages<'_>,
+    issuances: &mut Vec<Issuance>,
+) -> Result<Option<VerifiedSpend>, DriverError> {
+    let deadline = parsed_spend.required_expiration_time;
+    let result = recognize_spend(
+        reveals,
+        allocator,
+        spend,
+        parsed_spend,
+        vault_messages,
+        issuances,
+    )?;
+    if let Some(verified) = &result {
+        if let Some(time) = deadline {
+            facts.update_required_expiration_time(time);
+        }
+        record_facts(
+            facts,
+            &verified.asset,
+            &verified.custody,
+            verified.clawback,
+            vault_messages.p2_puzzle_hashes,
+        );
+    }
+    Ok(result)
+}
+
+/// Match the actual delegated conditions and TAIL to the messages for this exact
+/// coin. No assertions, time bounds or fees become trusted during recognition.
+fn recognize_spend(
+    reveals: &mut Reveals,
     allocator: &mut SpendContext,
     spend: RevealedCoinSpend,
     parsed_spend: ParsedSpend,
@@ -1404,18 +1506,6 @@ fn verify_spend(
         return Err(DriverError::WrongConditions);
     }
 
-    if let Some(time) = parsed_spend.required_expiration_time {
-        facts.update_required_expiration_time(time);
-    }
-
-    record_facts(
-        facts,
-        &parsed_spend.asset,
-        &custody,
-        parsed_spend.clawback,
-        vault_messages.p2_puzzle_hashes,
-    );
-
     let children = parse_children(reveals, allocator, &parsed_spend.asset, spend, conditions)?;
 
     // Issuances are either:
@@ -1462,6 +1552,7 @@ fn verify_spend(
 /// [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) whose fixed path could receive it instead) is never
 /// trusted, and neither is a revocable CAT whose other path could be spent instead, unless both of its paths are the
 /// vault's.
+#[cfg(not(feature = "clear-signing-core"))]
 fn record_facts(
     facts: &mut Facts,
     asset: &ParsedAsset,

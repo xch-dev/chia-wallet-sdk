@@ -35,6 +35,8 @@
 //! come from the caller. Labels, hints and bundle membership are never sources of authority.
 
 mod children;
+#[cfg(feature = "clear-signing-core")]
+mod core;
 mod delegated_spend;
 mod facts;
 mod inner_spend;

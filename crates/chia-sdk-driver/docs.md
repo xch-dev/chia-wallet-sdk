@@ -165,6 +165,11 @@ many spends can be revealed, how large they can be, and the total CLVM cost of p
 
 # Feature flags
 
+- `clear-signing-core` selects the experimental spend graph behind [`parse_vault_transaction`].
+  It checks spend dependencies before counting assertions or fees. The default verifier remains
+  available during review. A concurrent spend assertion alone never establishes a destination.
+  Treat unbound custody and replaceable revocable spends as conditional in either implementation.
+
 - `offer-compression`: Compressing and bech32m encoding offers, with functions such as
   `encode_offer` and `decode_offer`.
 - `chip-0008`: The `SplitterLayer` (CHIP-0008), which anyone can spend to divide a coin between

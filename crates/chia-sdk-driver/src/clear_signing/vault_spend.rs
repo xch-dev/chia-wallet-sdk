@@ -85,6 +85,13 @@ pub fn parse_vault_delegated_spend(
     delegated_spend: Spend,
 ) -> Result<VaultSpendSummary, DriverError> {
     let conditions = parse_delegated_spend(allocator, delegated_spend)?;
+    #[cfg(feature = "clear-signing-core")]
+    if conditions
+        .iter()
+        .any(|c| matches!(c, Condition::Other(_) | Condition::Softfork(_)))
+    {
+        return Err(DriverError::InvalidDelegatedSpendFormat);
+    }
 
     // A delegated spend that signs messages can't do anything other than recreate the vault, so that signing a message
     // can't look like it also authorizes a transaction. The messages are returned separately, in their original order.
