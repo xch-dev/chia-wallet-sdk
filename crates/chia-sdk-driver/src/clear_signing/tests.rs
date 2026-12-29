@@ -4177,6 +4177,7 @@ fn test_clear_signing_unbound_p2_conditions_or_singleton_cant_assert_expiry(
         P2ConditionsOrSingletonReveal::FixedPath
     )]
     reveal: P2ConditionsOrSingletonReveal,
+    #[values(false, true)] require_receiver: bool,
 ) -> Result<()> {
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
@@ -4202,7 +4203,17 @@ fn test_clear_signing_unbound_p2_conditions_or_singleton_cant_assert_expiry(
         .required
         .push(Condition::assert_seconds_absolute(clawback.seconds));
 
-    let vault_conditions = Conditions::new().assert_concurrent_spend(clawback_coin.coin_id());
+    let mut vault_conditions = Conditions::new().assert_concurrent_spend(clawback_coin.coin_id());
+    // Even a trusted expiry permits both the receiver and push-through
+    // paths. Only the extra assertion requires this particular output.
+    if require_receiver {
+        let receiver = Coin::new(
+            clawback_coin.coin_id(),
+            clawback.receiver_puzzle_hash,
+            clawback.amount,
+        );
+        vault_conditions = vault_conditions.assert_concurrent_spend(receiver.coin_id());
+    }
 
     let mut result =
         alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
@@ -4226,6 +4237,7 @@ fn test_clear_signing_unbound_p2_conditions_or_singleton_cant_assert_expiry(
             .iter()
             .any(|spend| spend.asset.coin() == clawback_coin),
         reveal.is_message_bound(version)
+            && (require_receiver || !cfg!(feature = "clear-signing-core"))
     );
 
     Ok(())

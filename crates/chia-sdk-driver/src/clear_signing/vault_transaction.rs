@@ -208,7 +208,8 @@ pub struct AssetFlow {
     pub input_amount: u128,
     /// The total amount of the children of verified spends that aren't spent again within the verified spends,
     /// plus drop coins for XCH. Children sent to the settlement payments puzzle are left out, since they're paid
-    /// out by asserted payments instead.
+    /// out by asserted payments instead. Unbound custody children are excluded, as are children
+    /// of revocable CATs with `clear-signing-core`.
     pub output_amount: u128,
     /// The amount created by issuances: CATs issued with a TAIL, or for XCH, the value of CATs melted back into XCH.
     pub issued_amount: u128,
