@@ -158,7 +158,13 @@ test("a DID mint identifies the issuer and consumed NFT launcher", (t) => {
   t.is(tx.didNftMints.length, 1);
   t.deepEqual(tx.didNftMints[0].didLauncherId, did.info.launcherId);
   t.deepEqual(tx.didNftMints[0].nftLauncherId, nft.info.launcherId);
-  t.deepEqual(nft.info.currentOwner, did.info.launcherId);
+  const parsed = tx.committedSpends
+    .flatMap((spend) => spend.children)
+    .map((child) => child.asset.asNft())
+    .find((child) => child !== null)!;
+  t.deepEqual(parsed.info.currentOwner, did.info.launcherId);
+  t.deepEqual(parsed.info.p2PuzzleHash, alice.puzzleHash);
+  t.deepEqual(parsed.coin.coinId(), nft.coin.coinId());
   t.is(tx.reservedFee, 7n);
   t.throws(() => parse(bundle.filter((s) => !s.coin.coinId().equals(nft.info.launcherId))));
   sim.spendCoins(bundle, [alice.sk]);

@@ -128,15 +128,20 @@ pub(in crate::clear_signing) fn did_child(
             transfer_type: TransferType::Sent,
         });
     }
+    let invalid_destination = || {
+        DriverError::Custom(
+            "DID output amount or destination does not match the continuing singleton".into(),
+        )
+    };
     let Memos::Some(memos) = output.memos else {
-        return Err(invalid());
+        return Err(invalid_destination());
     };
     let (hint, _) = <(Bytes32, NodePtr)>::from_clvm(ctx, memos)?;
     let child = did.child(hint, did.info.metadata, output.amount);
     if output.amount != did.coin.amount
         || child.info.inner_puzzle_hash() != output.puzzle_hash.into()
     {
-        return Err(invalid());
+        return Err(invalid_destination());
     }
     let memos = charge_and_parse_memos(
         reveals,
@@ -145,7 +150,7 @@ pub(in crate::clear_signing) fn did_child(
         true,
     )?;
     if memos.clawback.is_some() || memos.fixed_conditions.is_some() {
-        return Err(invalid());
+        return Err(invalid_destination());
     }
     let transfer_type = crate::clear_signing::children::calculate_transfer_type(
         reveals,
@@ -269,24 +274,23 @@ impl Links {
         while seen.insert(id) {
             let Some([next]) = self.concurrent.get(&id).map(Vec::as_slice) else {
                 return Err(DriverError::Custom(format!(
-                    "missing or ambiguous concurrent launch link for {id:?}"
+                    "missing or ambiguous concurrent wallet spend link for {id:?}"
                 )));
             };
             id = *next;
         }
         if id != start || seen.len() != tx.committed_spends.len() {
-            return Err(DriverError::Custom(
-                "disconnected wallet launch inputs".into(),
-            ));
+            return Err(DriverError::Custom("disconnected wallet inputs".into()));
         }
         let fee = tx.bundle_fee.ok_or_else(|| {
             DriverError::Custom(
-                "cannot measure the launch fee with an offer placeholder or funding deficit".into(),
+                "cannot measure the transaction fee with an offer placeholder or funding deficit"
+                    .into(),
             )
         })?;
         if fee != u128::from(tx.reserved_fee) {
             return Err(DriverError::Custom(
-                "launch fee does not match the reserved fee".into(),
+                "transaction fee does not match the reserved fee".into(),
             ));
         }
 
@@ -472,6 +476,18 @@ impl Links {
             return Ok(());
         };
         let launcher = self.launcher(ctx, reveals, nft.coin, nft.info.launcher_id, nft.proof)?;
+        // The launcher check proved the one required assertion. An additional
+        // coin assertion would depend on an unverified spend.
+        if self.announcements.len() != 1 {
+            return Err(DriverError::Custom(
+                "unexpected coin announcement assertion in DID mint".into(),
+            ));
+        }
+        if !destinations.contains(&child.info.p2_puzzle_hash) {
+            return Err(DriverError::Custom(
+                "the issuing DID must return to a trusted wallet destination".into(),
+            ));
+        }
         let [output] = nft_spend.children.as_slice() else {
             return Err(invalid());
         };
@@ -490,7 +506,6 @@ impl Links {
                 .children
                 .iter()
                 .any(|c| c.asset == ParsedAsset::Xch(launcher))
-            || !destinations.contains(&child.info.p2_puzzle_hash)
             || nft.info.p2_puzzle_hash != did.info.p2_puzzle_hash
             || nft.info.current_owner.is_some()
             || assigned.info.current_owner != Some(did.info.launcher_id)

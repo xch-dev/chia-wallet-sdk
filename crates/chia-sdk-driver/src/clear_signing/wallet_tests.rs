@@ -1462,8 +1462,8 @@ fn revocable_launch_discloses_revoker_without_authorizing(
 #[rstest]
 #[case::foreign_asset("unverified launch output")]
 #[case::foreign_change("unverified XCH change")]
-#[case::unlinked("concurrent launch link")]
-#[case::extra_signature("disconnected wallet launch")]
+#[case::unlinked("concurrent wallet spend link")]
+#[case::extra_signature("disconnected wallet inputs")]
 #[case::unreserved("reserved fee")]
 fn launch_rejects_incomplete_guarantees(
     #[case] expected: &str,
@@ -1493,8 +1493,8 @@ fn launch_rejects_incomplete_guarantees(
         "unverified XCH change" => {
             actions.push(Action::send(Id::Xch, bob.puzzle_hash, 20, Memos::None));
         }
-        "concurrent launch link" => relation = Relation::None,
-        "disconnected wallet launch" => {
+        "concurrent wallet spend link" => relation = Relation::None,
+        "disconnected wallet inputs" => {
             let other = sim.new_coin(alice.puzzle_hash, 2);
             StandardLayer::new(alice.pk).spend(
                 ctx,
@@ -1584,7 +1584,7 @@ fn existing_did(
     let layer = StandardLayer::new(alice.pk);
     let (conditions, did) = Launcher::new(alice.coin.coin_id(), 0)
         .with_singleton_amount(1)
-        .create_did(ctx, None, 1, crate::HashedPtr::NIL, &layer)?;
+        .create_simple_did(ctx, &layer)?;
     layer.spend(ctx, alice.coin, conditions)?;
     sim.spend_coins(ctx.take(), slice::from_ref(&alice.sk))?;
     Ok(did)
@@ -1694,6 +1694,26 @@ fn did_mint_checks_issuer_owner_and_custody(
     ];
     if external {
         actions.push(Action::send(Id::New(1), recipient, 1, ctx.hint(recipient)?));
+    }
+    if !external && fee == 7 {
+        // A valid mint and approval cannot also transfer the signing DID.
+        let mut redirected = spends.clone();
+        let mut changed_actions = actions.clone();
+        let bob = Bytes32::new([9; 32]);
+        changed_actions.push(Action::send(id, bob, 1, ctx.hint(bob)?));
+        let delta = redirected.apply(ctx, &changed_actions)?;
+        let _ = redirected.finish_with_keys(
+            ctx,
+            &delta,
+            Relation::AssertConcurrent,
+            &indexmap::indexmap! {alice.puzzle_hash=>alice.pk},
+        )?;
+        let changed = ctx.take();
+        assert!(
+            matches!(parse(ctx,&changed,&alice,Reveals::default()),Err(DriverError::Custom(msg)) if msg.contains("issuing DID"))
+        );
+        sim.clone()
+            .spend_coins(changed, slice::from_ref(&alice.sk))?;
     }
     let deltas = spends.apply(ctx, &actions)?;
     let outputs = spends.finish_with_keys(
@@ -1805,6 +1825,7 @@ fn did_transfer_blocks_unexplained_authority() -> anyhow::Result<()> {
 #[case::missing_assignment(1, "DID approval")]
 #[case::missing_solution_commitment(2, "launcher announcement")]
 #[case::extra_announcement(3, "DID approval")]
+#[case::extra_coin_assertion(4, "unexpected coin announcement")]
 fn did_mint_rejects_incomplete_authorizations(
     #[case] change: u8,
     #[case] expected: &str,
@@ -1845,6 +1866,9 @@ fn did_mint_rejects_incomplete_authorizations(
     }));
     if change == 3 {
         conditions = conditions.create_puzzle_announcement(vec![1; 32].into());
+    }
+    if change == 4 {
+        conditions = conditions.assert_coin_announcement(Bytes32::new([1; 32]));
     }
     c.add_conditions(conditions);
     let _ = spends.finish_with_keys(
