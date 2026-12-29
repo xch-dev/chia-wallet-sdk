@@ -154,7 +154,14 @@ pub fn parse_wallet_transaction(
         let output = reveals
             .budget_mut()
             .run(ctx, spend.puzzle.ptr(), spend.solution)?;
-        let conditions = read_conditions(ctx, &mut reveals, output)?;
+        let invalid_output = || {
+            DriverError::Custom(format!(
+                "invalid conditions in puzzle output for coin {:?}",
+                coin.coin_id()
+            ))
+        };
+        reveals.budget_mut().charge_conditions(ctx, output)?;
+        let conditions = parse_conditions(ctx, output).ok_or_else(invalid_output)?;
         let mut signatures = Vec::new();
         let mut outputs = HashSet::new();
         removals += u128::from(coin.amount);
@@ -179,7 +186,7 @@ pub fn parse_wallet_transaction(
                 condition,
                 Condition::MeltSingleton(_) | Condition::RunCatTail(_)
             ) {
-                return Err(DriverError::InvalidDelegatedSpendFormat);
+                return Err(invalid_output());
             }
         }
 

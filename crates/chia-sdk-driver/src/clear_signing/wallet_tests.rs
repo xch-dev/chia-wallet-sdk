@@ -346,6 +346,18 @@ fn unsupported_signatures_are_never_wallet_commitments() -> anyhow::Result<()> {
         parse(ctx, &spends, &alice, Reveals::default()),
         Err(DriverError::Custom(msg)) if msg.contains("one AGG_SIG_ME") && msg.contains(&format!("{:?}", alice.coin.coin_id()))
     ));
+
+    let bob = sim.bls(42);
+    StandardLayer::new(bob.pk).spend(
+        ctx,
+        bob.coin,
+        Conditions::new().agg_sig_me(alice.pk, vec![0; 32].into()),
+    )?;
+    let spends = ctx.take();
+    assert!(matches!(
+        parse(ctx, &spends, &alice, Reveals::default()),
+        Err(DriverError::Custom(msg)) if msg.contains("authorization") && msg.contains(&format!("{:?}", bob.coin.coin_id()))
+    ));
     Ok(())
 }
 
@@ -420,7 +432,7 @@ fn limits_and_validation_are_hard_failures() -> anyhow::Result<()> {
     let spends = ctx.take();
     assert!(matches!(
         parse(ctx, &spends, &alice, Reveals::default()),
-        Err(DriverError::InvalidDelegatedSpendFormat)
+        Err(DriverError::Custom(msg)) if msg.contains("puzzle output") && msg.contains(&format!("{:?}", coin.coin_id()))
     ));
     Ok(())
 }
