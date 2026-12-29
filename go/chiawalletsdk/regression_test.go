@@ -298,6 +298,20 @@ func TestOptionalPoolSignature(t *testing.T) {
 	original := data.Clone()
 	defer original.Destroy()
 
+	key := must(sdk.SecretKeyFromSeed(hash))
+	defer key.Destroy()
+	replacement := must(key.Sign(hash))
+	defer replacement.Destroy()
+	check(t, data.SetPoolSignature(&replacement))
+	updated := data.PoolSignature()
+	if updated == nil {
+		t.Fatal("expected a replacement pool signature")
+	}
+	defer (*updated).Destroy()
+	if !bytes.Equal(must((*updated).ToBytes()), must(replacement.ToBytes())) {
+		t.Fatal("expected the new pool signature")
+	}
+
 	check(t, data.SetPoolSignature(nil))
 	if data.PoolSignature() != nil {
 		t.Fatal("expected the pool signature to be cleared")
