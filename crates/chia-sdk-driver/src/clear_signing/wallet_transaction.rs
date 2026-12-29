@@ -438,8 +438,8 @@ impl WalletTransaction {
         for spend in &self.committed_spends {
             if !children.contains(&spend.asset.coin().coin_id()) {
                 let asset = asset_from_parsed(&spend.asset);
-                asset_flow_mut(&mut flows, asset)
-                    .input_amount += u128::from(spend.asset.coin().amount);
+                asset_flow_mut(&mut flows, asset).input_amount +=
+                    u128::from(spend.asset.coin().amount);
             }
             for child in &spend.children {
                 let coin = child.asset.coin();
@@ -447,8 +447,7 @@ impl WalletTransaction {
                     trade.add_offered(&child.asset, coin.amount);
                 } else if !inputs.contains(&coin.coin_id()) {
                     let asset = asset_from_parsed(&child.asset);
-                    asset_flow_mut(&mut flows, asset)
-                        .output_amount += u128::from(coin.amount);
+                    asset_flow_mut(&mut flows, asset).output_amount += u128::from(coin.amount);
                 }
             }
         }
@@ -456,12 +455,12 @@ impl WalletTransaction {
         self.received_payments = payments.received_payments;
         self.external_payments = payments.external_payments;
         for payment in &self.received_payments {
-            asset_flow_mut(&mut flows, payment.asset)
-                .received_amount += u128::from(payment.payment.amount);
+            asset_flow_mut(&mut flows, payment.asset).received_amount +=
+                u128::from(payment.payment.amount);
         }
         for payment in &self.external_payments {
-            asset_flow_mut(&mut flows, payment.asset)
-                .paid_amount += u128::from(payment.payment.amount);
+            asset_flow_mut(&mut flows, payment.asset).paid_amount +=
+                u128::from(payment.payment.amount);
         }
         self.asset_flows = finish_flows(flows.into_values(), self.reserved_fee);
     }

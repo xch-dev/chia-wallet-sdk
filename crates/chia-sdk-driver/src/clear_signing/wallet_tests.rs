@@ -679,9 +679,16 @@ fn pass_through_nft_keeps_both_royalties_and_taker_net_separate() -> anyhow::Res
     )?;
     let bid = NotarizedPayment::new(
         bidder.coin.coin_id(),
-        vec![Payment::new(bidder.puzzle_hash, 1, ctx.hint(bidder.puzzle_hash)?)],
+        vec![Payment::new(
+            bidder.puzzle_hash,
+            1,
+            ctx.hint(bidder.puzzle_hash)?,
+        )],
     );
-    let bid_id = announcement_id(offered.coin.puzzle_hash, tree_hash_notarized_payment(ctx, &bid));
+    let bid_id = announcement_id(
+        offered.coin.puzzle_hash,
+        tree_hash_notarized_payment(ctx, &bid),
+    );
     let prepaid_id = announcement_id(settlement, tree_hash_notarized_payment(ctx, &prepaid));
     StandardLayer::new(bidder.pk).spend(
         ctx,
@@ -695,7 +702,8 @@ fn pass_through_nft_keeps_both_royalties_and_taker_net_separate() -> anyhow::Res
     let spend = SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(vec![bid]))?;
     let delivered = offered.spend(ctx, spend)?;
     for (amount, payments) in [(1000, vec![ask, owed]), (30, vec![prepaid])] {
-        let spend = SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(payments))?;
+        let spend =
+            SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(payments))?;
         ctx.spend(Coin::new(bidder.coin.coin_id(), settlement, amount), spend)?;
     }
     StandardLayer::new(taker.pk).spend(
@@ -714,7 +722,10 @@ fn pass_through_nft_keeps_both_royalties_and_taker_net_separate() -> anyhow::Res
     assert_eq!(buyer.external_payments.len(), 1);
     assert_eq!(buyer.external_payments[0].payment.amount, 30);
     assert_eq!(buyer.external_payments[0].royalty_basis_points, Some(300));
-    assert_eq!(buyer.committed_spends[0].children[0].asset.coin().amount, 1000);
+    assert_eq!(
+        buyer.committed_spends[0].children[0].asset.coin().amount,
+        1000
+    );
     let sale = parse(ctx, &spends, &seller, Reveals::default())?;
     assert_eq!(sale.received_payments[0].payment.amount, 500);
     assert_eq!(sale.external_payments.len(), 1);
@@ -732,11 +743,20 @@ fn pass_through_nft_keeps_both_royalties_and_taker_net_separate() -> anyhow::Res
     let flow = &tx.asset_flows[0];
     assert_eq!(flow.asset, ClearSigningAsset::Xch);
     assert_eq!(flow.output_amount - flow.input_amount, 485);
-    assert!(tx.preview_spends.iter().any(|s| s.asset.coin() == offered.coin));
+    assert!(
+        tx.preview_spends
+            .iter()
+            .any(|s| s.asset.coin() == offered.coin)
+    );
     sim.spend_coins(spends, &[seller.sk, bidder.sk, taker.sk])?;
     assert_eq!(delivered.info.p2_puzzle_hash, bidder.puzzle_hash);
     assert!(sim.coin_state(delivered.coin.coin_id()).is_some());
-    let balance = |hash| sim.unspent_coins(hash, false).iter().map(|c| c.amount).sum::<u64>();
+    let balance = |hash| {
+        sim.unspent_coins(hash, false)
+            .iter()
+            .map(|c| c.amount)
+            .sum::<u64>()
+    };
     assert_eq!(balance(creator.puzzle_hash), 45);
     assert_eq!(balance(seller.puzzle_hash), 500);
     assert_eq!(balance(taker.puzzle_hash), 495);

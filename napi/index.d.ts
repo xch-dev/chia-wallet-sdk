@@ -5309,6 +5309,58 @@ export declare class VerifiedSpend {
   set partialOffer(value: PartialOfferInfo | undefined | null)
 }
 
+export declare class WalletSpend {
+  clone(): WalletSpend
+  constructor(asset: ParsedAsset, children: Array<ParsedChild>, signingKey?: PublicKey | undefined | null, signingMessage?: Uint8Array | undefined | null, clawback?: ClawbackInfo | undefined | null, partialOffer?: PartialOfferInfo | undefined | null, fillRequestedAmount?: bigint | undefined | null)
+  get asset(): ParsedAsset
+  set asset(value: ParsedAsset)
+  get children(): Array<ParsedChild>
+  set children(value: Array<ParsedChild>)
+  get signingKey(): PublicKey | null
+  set signingKey(value: PublicKey | undefined | null)
+  get signingMessage(): Buffer | null
+  set signingMessage(value: Uint8Array | undefined | null)
+  get clawback(): ClawbackInfo | null
+  set clawback(value: ClawbackInfo | undefined | null)
+  get partialOffer(): PartialOfferInfo | null
+  set partialOffer(value: PartialOfferInfo | undefined | null)
+  get fillRequestedAmount(): bigint | null
+  set fillRequestedAmount(value: bigint | undefined | null)
+}
+
+export declare class WalletTransaction {
+  clone(): WalletTransaction
+  constructor(committedSpends: Array<WalletSpend>, previewSpends: Array<WalletSpend>, unsupportedCoinIds: Array<Uint8Array>, unsupportedSigningCoinIds: Array<Uint8Array>, changeCoinIds: Array<Uint8Array>, unmatchedAssertions: Array<Uint8Array>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, reservedFee: bigint, earliestTime?: bigint | undefined | null, expirationTime?: bigint | undefined | null, bundleFee?: bigint | undefined | null)
+  get committedSpends(): Array<WalletSpend>
+  set committedSpends(value: Array<WalletSpend>)
+  get previewSpends(): Array<WalletSpend>
+  set previewSpends(value: Array<WalletSpend>)
+  get unsupportedCoinIds(): Array<Buffer>
+  set unsupportedCoinIds(value: Array<Uint8Array>)
+  get unsupportedSigningCoinIds(): Array<Buffer>
+  set unsupportedSigningCoinIds(value: Array<Uint8Array>)
+  get changeCoinIds(): Array<Buffer>
+  set changeCoinIds(value: Array<Uint8Array>)
+  get unmatchedAssertions(): Array<Buffer>
+  set unmatchedAssertions(value: Array<Uint8Array>)
+  get assertedPayments(): Array<AssertedNotarizedPayment>
+  set assertedPayments(value: Array<AssertedNotarizedPayment>)
+  get receivedPayments(): Array<AssertedPayment>
+  set receivedPayments(value: Array<AssertedPayment>)
+  get externalPayments(): Array<AssertedPayment>
+  set externalPayments(value: Array<AssertedPayment>)
+  get assetFlows(): Array<AssetFlow>
+  set assetFlows(value: Array<AssetFlow>)
+  get reservedFee(): bigint
+  set reservedFee(value: bigint)
+  get earliestTime(): bigint | null
+  set earliestTime(value: bigint | undefined | null)
+  get expirationTime(): bigint | null
+  set expirationTime(value: bigint | undefined | null)
+  get bundleFee(): bigint | null
+  set bundleFee(value: bigint | undefined | null)
+}
+
 export declare class WrapperMemo {
   clone(): WrapperMemo
   parse(ctx: MipsMemoContext): ParsedWrapper | null
@@ -5856,6 +5908,8 @@ export declare const enum P2ConditionsOrSingletonVersion {
 export declare function parseVaultTransaction(clvm: Clvm, reveals: Reveals, launcherId: Uint8Array, delegatedSpend: Spend): VaultTransaction
 
 export declare function parseVaultTransactionWithOptions(clvm: Clvm, reveals: Reveals, launcherId: Uint8Array, delegatedSpend: Spend, options: ClearSigningOptions): VaultTransaction
+
+export declare function parseWalletTransaction(clvm: Clvm, coinSpends: Array<CoinSpend>, constants: AggSigConstants, signingKeys: Array<PublicKey>, p2PuzzleHashes: Array<Uint8Array>, reveals: Reveals): WalletTransaction
 
 export declare function passkeyMemberHash(config: MemberConfig, publicKey: R1PublicKey, fastForward: boolean): Buffer
 
