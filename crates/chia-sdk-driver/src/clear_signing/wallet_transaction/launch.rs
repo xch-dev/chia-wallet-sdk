@@ -130,7 +130,8 @@ pub(in crate::clear_signing) fn did_child(
     }
     if output.amount.is_multiple_of(2) {
         return Err(DriverError::Custom(
-            "unsupported even DID output, expected a zero-mojo NFT launcher".into(),
+            "unsupported even DID output, only an existing DID can create a zero-mojo NFT launcher"
+                .into(),
         ));
     }
     if output.amount != did.coin.amount {

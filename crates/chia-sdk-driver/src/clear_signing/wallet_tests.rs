@@ -1923,3 +1923,55 @@ fn did_transfer_needs_a_destination_hint_even_for_a_valid_child() -> anyhow::Res
     }
     Ok(())
 }
+
+#[test]
+fn first_did_spend_cannot_create_an_nft_launcher() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let layer = StandardLayer::new(alice.pk);
+    let (funding, eve) = Launcher::new(alice.coin.coin_id(), 0)
+        .with_singleton_amount(1)
+        .create_eve_did(ctx, alice.puzzle_hash, None, 1, crate::HashedPtr::NIL)?;
+    layer.spend(
+        ctx,
+        alice.coin,
+        funding.assert_concurrent_spend(eve.coin.coin_id()),
+    )?;
+    let _ = eve.update(
+        ctx,
+        &layer,
+        Conditions::new()
+            .create_coin(chia_puzzles::SINGLETON_LAUNCHER_HASH.into(), 0, Memos::None)
+            .assert_concurrent_spend(alice.coin.coin_id()),
+    )?;
+    let bundle = ctx.take();
+    let error = parse(ctx, &bundle, &alice, Reveals::default()).unwrap_err();
+    assert!(
+        error.to_string().contains("only an existing DID"),
+        "{error}"
+    );
+    sim.spend_coins(bundle, &[alice.sk])?;
+    Ok(())
+}
+
+#[test]
+fn did_amount_mismatch_precedes_destination_checks() -> anyhow::Result<()> {
+    use crate::SingletonInfo;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let did = existing_did(&mut sim, ctx, &alice)?;
+    let _ = did.spend_with(
+        ctx,
+        &StandardLayer::new(alice.pk),
+        Conditions::new().create_coin(did.info.inner_puzzle_hash().into(), 3, Memos::None),
+    )?;
+    let bundle = ctx.take();
+    let error = parse(ctx, &bundle, &alice, Reveals::default()).unwrap_err();
+    assert!(
+        error.to_string().contains("continuing DID amount"),
+        "{error}"
+    );
+    Ok(())
+}
