@@ -86,11 +86,14 @@ produces a preview. Never use the parser to authorize a signature automatically.
   reveals can leave unmatched assertions. A partial offer locks value now, and fills are conditional.
 - Distinguish the reserved minimum from the preview fee and unexplained value. The totals only
   cover supported commitments. Display all unsupported inputs, especially those requiring signatures.
-- A caller such as Sage can independently interpret unsupported IDs, including DIDs, options,
-  issuance, NFT mint provenance or metadata updates, custom custody, recovery and authority
-  changes. Pre-split outputs alone cannot establish future offer terms. Keep the uncertainty
-  visible whenever independent verification is incomplete. On any error, stop the review.
-  Never retry with fewer spends, no keys or relaxed limits.
+- Block signing on any error, any entry in `unsupported_signing_coin_ids`, or any wallet
+  authorization that cannot be verified. Show the failure and allow cancellation. Never
+  retry with fewer spends, no keys, relaxed limits or a blind signing prompt.
+- A caller such as Sage can show additional context for unsupported inputs, including DIDs,
+  options, issuance, NFT mint provenance or metadata updates, custom custody, recovery and
+  authority changes. Pre-split outputs alone cannot establish future offer terms. Keep these
+  explanations separate from verified effects. An unrelated unsigned input by itself does
+  not imply an unsupported signing request.
 
 # Spend context
 

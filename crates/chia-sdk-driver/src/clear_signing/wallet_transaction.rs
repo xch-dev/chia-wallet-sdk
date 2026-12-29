@@ -40,7 +40,8 @@ pub struct WalletTransaction {
     /// Unknown or unsupported spends. Shared custody can also have a preview.
     pub unsupported_coin_ids: Vec<Bytes32>,
     /// Subset of unsupported spends requesting a wallet BLS signature. Their value and any
-    /// other authority granted are unknown and are **not** included in the totals.
+    /// other authority granted are unknown and excluded from the totals. **Block signing**
+    /// whenever this list is nonempty.
     pub unsupported_signing_coin_ids: Vec<Bytes32>,
     /// Final direct outputs at trusted wallet destinations. Excludes clawbacks and outputs
     /// spent again in the supplied bundle. A self-payment is indistinguishable from change.
@@ -98,6 +99,9 @@ pub struct WalletSpend {
 /// must enforce this assumption, including checking for previously issued or separately
 /// available signatures, and verify coin provenance and chain state. This does not authorize
 /// signing, check inclusion, or prove that all asserted payments accrue exclusively to you.
+/// Block signing on any unsupported wallet request, including any unmatched key or message.
+/// Only BLS requests are classified here. Callers must check for other authorizations (such as
+/// secp requests) separately and block if those cannot be verified.
 ///
 /// Standard quoted and p2 delegated conditions spends of XCH, ordinary CATs and standard NFTs
 /// are supported. With CHIP-0052, revealed maker cancellations use the same custody checks and

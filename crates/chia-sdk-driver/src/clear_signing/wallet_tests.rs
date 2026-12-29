@@ -422,16 +422,32 @@ fn limits_and_validation_are_hard_failures() -> anyhow::Result<()> {
 #[cfg(feature = "chip-0052")]
 #[test]
 fn partial_offer_terms_fill_and_cancellation() -> anyhow::Result<()> {
-    use crate::{PartialOffer, PartialOfferAsset, PartialOfferInfo};
+    use crate::{PartialOffer, PartialOfferAsset, PartialOfferInfo, Relation, Spends};
+    use chia_protocol::SpendBundle;
+    use chia_sdk_test::sign_transaction;
+    use indexmap::indexmap;
     use std::num::NonZeroU64;
     let mut sim = Simulator::new();
     let ctx = &mut SpendContext::new();
     let alice = sim.bls(20);
     let p2 = StandardLayer::new(alice.pk);
+    let bob = sim.bls(10);
+    let bob_p2 = StandardLayer::new(bob.pk);
+    let memo = ctx.hint(bob.puzzle_hash)?;
+    let (issue, cats) = Cat::single_issuance(
+        ctx,
+        bob.coin.coin_id(),
+        None,
+        10,
+        Conditions::new().create_coin(bob.puzzle_hash, 10, memo),
+    )?;
+    bob_p2.spend(ctx, bob.coin, issue)?;
+    sim.spend_coins(ctx.take(), slice::from_ref(&bob.sk))?;
+
     let info = PartialOfferInfo::from_amounts(
         PartialOfferAsset::Xch,
         PartialOfferAsset::Cat {
-            asset_id: Bytes32::new([42; 32]),
+            asset_id: cats[0].info.asset_id,
             hidden_puzzle_hash: None,
         },
         alice.puzzle_hash,
@@ -471,23 +487,46 @@ fn partial_offer_terms_fill_and_cancellation() -> anyhow::Result<()> {
     sim.spend_coins(spends, slice::from_ref(&alice.sk))?;
 
     let offer = PartialOffer::new(child.asset.coin(), None, info);
-    let fill = offer.fill_spend(ctx, 1)?;
-    ctx.spend(offer.coin, fill)?;
+    // Take the smallest fill, paying one CAT for two XCH. The fill reserves one
+    // mojo itself. Its fee must not become a fee reserved by Bob's keys.
+    let fill = offer.fill(ctx, 1)?;
+    let mut inputs = Spends::new(bob.puzzle_hash);
+    inputs.add(cats[0]);
+    inputs.add(sim.new_coin(bob.puzzle_hash, 3));
+    inputs.add(fill.offer.offered_coins().clone());
+    let deltas = inputs.apply(ctx, &fill.actions())?;
+    inputs.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! { bob.puzzle_hash => bob.pk },
+    )?;
     let spends = ctx.take();
-    let tx = parse(ctx, &spends, &alice, reveals.clone())?;
-    assert!(tx.committed_spends.is_empty() && tx.asserted_payments.is_empty());
+    let signature = sign_transaction(&spends, slice::from_ref(&bob.sk))?;
+    let bundle = fill.offer.take(SpendBundle::new(spends, signature));
+    let tx = parse(ctx, &bundle.coin_spends, &bob, reveals.clone())?;
+    assert!(tx.unsupported_signing_coin_ids.is_empty());
     assert_eq!(tx.reserved_fee, 0);
-    assert_eq!(tx.preview_spends[0].fill_requested_amount, Some(1));
+    assert_eq!(tx.bundle_fee, Some(1));
+    let preview = tx
+        .preview_spends
+        .iter()
+        .find(|s| s.asset.coin() == offer.coin)
+        .unwrap();
+    assert_eq!(preview.fill_requested_amount, Some(1));
+    let offer = fill.child.unwrap();
+    assert_eq!(offer.coin.amount, 18);
     assert!(
-        tx.preview_spends[0]
+        preview
             .children
             .iter()
-            .any(|c| c.asset.coin() == offer.child(1).unwrap().coin)
+            .any(|c| c.asset.coin() == offer.coin)
     );
+    sim.new_transaction(bundle)?;
 
     let cancel = p2.spend_with_conditions(
         ctx,
-        Conditions::new().create_coin(alice.puzzle_hash, 20, Memos::None),
+        Conditions::new().create_coin(alice.puzzle_hash, offer.coin.amount, Memos::None),
     )?;
     offer.claw_back(ctx, cancel)?;
     let spends = ctx.take();
