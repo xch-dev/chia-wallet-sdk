@@ -1075,7 +1075,10 @@ fn nft_receipt_must_match_the_signed_asset(
 #[rstest]
 #[case::did(crate::Action::create_empty_did())]
 #[case::cat(crate::Action::single_issue_cat(None, 100))]
-fn signed_launch_blocks_the_exact_eve(#[case] action: crate::Action) -> anyhow::Result<()> {
+fn signed_launch_verifies_the_exact_eve(
+    #[case] action: crate::Action,
+    #[values(0, 10)] fee: u64,
+) -> anyhow::Result<()> {
     use crate::{Action, Id, Relation, Spends};
     use indexmap::indexmap;
 
@@ -1085,7 +1088,7 @@ fn signed_launch_blocks_the_exact_eve(#[case] action: crate::Action) -> anyhow::
     let mut spends = Spends::new(alice.puzzle_hash);
     spends.add(alice.coin);
     // Sage spends the eve with the same standard key as the funding coin.
-    let deltas = spends.apply(ctx, &[Action::fee(0), action])?;
+    let deltas = spends.apply(ctx, &[Action::fee(fee), action])?;
     let outputs = spends.finish_with_keys(
         ctx,
         &deltas,
@@ -1107,11 +1110,68 @@ fn signed_launch_blocks_the_exact_eve(#[case] action: crate::Action) -> anyhow::
             .any(|r| matches!(r, RequiredSignature::Bls(sig)
         if sig.public_key == alice.pk && sig.appended_info.as_slice() == eve.as_ref()))
     );
-    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
-    assert_eq!(tx.committed_spends.len(), 1);
-    assert_eq!(tx.committed_spends[0].asset.coin(), alice.coin);
-    assert!(tx.unsupported_coin_ids.contains(&eve));
-    assert_eq!(tx.unsupported_signing_coin_ids, [eve]);
+    for mut supplied in [bundle.clone(), bundle.iter().rev().cloned().collect()] {
+        let tx = parse(ctx, &supplied, &alice, Reveals::default())?;
+        assert_eq!(tx.committed_spends.len(), 2);
+        assert!(tx.unsupported_coin_ids.is_empty());
+        assert!(tx.unsupported_signing_coin_ids.is_empty());
+        assert_eq!(tx.reserved_fee, fee);
+        assert_eq!(tx.bundle_fee, Some(u128::from(fee)));
+        let signed = tx
+            .committed_spends
+            .iter()
+            .find(|s| s.asset.coin().coin_id() == eve)
+            .unwrap();
+        let amount = if let Some(did) = outputs.dids.get(&id) {
+            assert_eq!(tx.did_launcher_ids, [did.info.launcher_id]);
+            assert_eq!(signed.children[0].asset, ParsedAsset::Did(*did));
+            1
+        } else {
+            assert!(tx.did_launcher_ids.is_empty());
+            assert_eq!(
+                signed.children[0].asset,
+                ParsedAsset::Cat(outputs.cats[&id][0])
+            );
+            100
+        };
+        for s in &tx.committed_spends {
+            assert!(requests.iter().any(|r|matches!(r, RequiredSignature::Bls(sig)
+                if Some(sig.public_key)==s.signing_key && s.signing_message.as_deref()==Some(sig.message().as_slice()))));
+        }
+        assert_eq!(tx.change_coin_ids.len(), 2);
+        assert!(
+            tx.change_coin_ids
+                .contains(&signed.children[0].asset.coin().coin_id())
+        );
+        assert_eq!(tx.asset_flows.len(), 2);
+        for flow in &tx.asset_flows {
+            assert_eq!(flow.unaccounted_amount, 0);
+            if flow.asset == ClearSigningAsset::Xch {
+                assert_eq!(
+                    (flow.input_amount, flow.output_amount, flow.melted_amount),
+                    (1000, 1000 - amount - u128::from(fee), amount)
+                );
+            } else {
+                assert_eq!(
+                    (flow.input_amount, flow.output_amount, flow.issued_amount),
+                    (0, amount, amount)
+                );
+            }
+        }
+        assert!(
+            parse_wallet_transaction(
+                ctx,
+                &supplied,
+                &sim.agg_sig_constants(),
+                &[alice.pk],
+                &[],
+                Reveals::default()
+            )
+            .is_err()
+        );
+        supplied.remove(0);
+        assert!(parse(ctx, &supplied, &alice, Reveals::default()).is_err());
+    }
     sim.spend_coins(bundle, &[alice.sk])?;
     Ok(())
 }

@@ -1,3 +1,5 @@
+pub(super) mod launch;
+
 use std::collections::{HashMap, HashSet};
 
 use chia_bls::PublicKey;
@@ -43,6 +45,9 @@ pub struct WalletTransaction {
     /// other authority granted are unknown and excluded from the totals. **Block signing**
     /// whenever this list is nonempty.
     pub unsupported_signing_coin_ids: Vec<Bytes32>,
+    /// Unsigned singleton launchers spent under an exact solution commitment. Exclude these
+    /// alongside committed input IDs when selecting final outputs from the direct children.
+    pub did_launcher_ids: Vec<Bytes32>,
     /// Final direct outputs at trusted wallet destinations. Excludes clawbacks and outputs
     /// spent again in the supplied bundle. A self-payment is indistinguishable from change.
     pub change_coin_ids: Vec<Bytes32>,
@@ -109,7 +114,11 @@ pub struct WalletSpend {
 ///
 /// Standard quoted and p2 delegated conditions spends of XCH, ordinary CATs and standard NFTs
 /// are supported. With CHIP-0052, revealed maker cancellations use the same custody checks and
-/// fills are previews. Revocable custody, other clawback paths, DIDs, options, issuance, custom
+/// fills are previews. Sage-style launches support an empty one-mojo DID and single issuance
+/// with the genesis-by-coin-ID CAT TAIL. Each requires the full, concurrently linked signed
+/// transaction, trusted funding and change, and a single trusted output per eve. The DID
+/// launcher must be supplied. New assets have an issued amount and consume XCH.
+/// Revocable custody, other clawback paths, DID updates, options, other issuance, custom
 /// programs and mint provenance require independent review. See [`WalletTransaction::unsupported_coin_ids`].
 /// Missing output context leaves an ordinary send to a hash, never inferred ownership.
 ///
@@ -147,6 +156,7 @@ pub fn parse_wallet_transaction(
 
     let mut tx = WalletTransaction::default();
     let mut graph = super::core::SpendGraph::new(crate::Facts::default());
+    let mut links = launch::Links::default();
     let mut shared = HashSet::new();
     let mut removals = 0_u128;
     let mut additions = 0_u128;
@@ -225,6 +235,7 @@ pub fn parse_wallet_transaction(
             continue;
         }
 
+        links.record(coin.coin_id(), &conditions);
         graph.signed(coin.coin_id(), &conditions, &parsed.children)?;
         for child in &parsed.children {
             let id = child.asset.coin().coin_id();
@@ -250,6 +261,7 @@ pub fn parse_wallet_transaction(
     tx.earliest_time = checked.facts.actual_earliest_time();
     tx.expiration_time = checked.facts.actual_expiration_time();
     tx.reserved_fee = checked.reserved_fee;
+    links.verify(ctx, &reveals, &mut tx, &destinations, &spent)?;
     let mut assertions = checked.facts.asserted_puzzle_announcements;
     // Also check disclosed fixed paths, even if the spend is withheld.
     for spend in tx.committed_spends.iter().chain(&tx.preview_spends) {
@@ -334,10 +346,21 @@ fn parse_wallet_spend(
             return Err(DriverError::WrongPuzzleHash);
         }
         (ParsedAsset::Nft(nft), p2, solution)
+    } else if let Some((did, inner)) = crate::Did::parse(ctx, coin, puzzle, solution)? {
+        let Some((p2, p2_solution)) = inner else {
+            return Ok(None);
+        };
+        if signatures.is_empty() || !launch::check_did(ctx, &did, solution)? {
+            return Ok(None);
+        }
+        (ParsedAsset::Did(did), p2, p2_solution)
     } else {
         (ParsedAsset::Xch(coin), puzzle, solution)
     };
 
+    if launch::is_eve(&asset) && StandardLayer::parse_puzzle(ctx, p2)?.is_none() {
+        return Ok(None);
+    }
     let mut result = WalletSpend {
         asset,
         children: Vec::new(),
@@ -457,7 +480,24 @@ fn parse_wallet_spend(
     {
         return Ok(None);
     }
-    if conditions.iter().any(|c| {
+    if launch::is_eve(&result.asset) {
+        if result.signing_key.is_none() {
+            return Ok(None);
+        }
+        let supported = match &result.asset {
+            ParsedAsset::Cat(cat) => launch::check_cat(ctx, cat, solution, &conditions)?,
+            ParsedAsset::Did(_) => conditions.iter().all(|c| {
+                matches!(
+                    c,
+                    Condition::CreateCoin(_) | Condition::AssertConcurrentSpend(_)
+                )
+            }),
+            _ => false,
+        };
+        if !supported {
+            return Ok(None);
+        }
+    } else if conditions.iter().any(|c| {
         matches!(
             c,
             Condition::RunCatTail(_)
@@ -558,18 +598,32 @@ impl WalletTransaction {
         destinations: &HashSet<Bytes32>,
         shared_payments: &[AssertedNotarizedPayment],
     ) {
-        let children: HashSet<_> = self
+        let mut children: HashSet<_> = self
             .committed_spends
             .iter()
             .flat_map(|s| &s.children)
             .map(|c| c.asset.coin().coin_id())
             .collect();
+        children.extend(
+            self.committed_spends
+                .iter()
+                .filter(|s| launch::is_eve(&s.asset))
+                .map(|s| s.asset.coin().coin_id()),
+        );
         let coins = self.committed_spends.iter().map(|s| s.asset.coin());
-        let inputs: HashSet<_> = coins.clone().map(|coin| coin.coin_id()).collect();
+        let inputs: HashSet<_> = coins
+            .clone()
+            .map(|coin| coin.coin_id())
+            .chain(self.did_launcher_ids.iter().copied())
+            .collect();
         let mut trade = TradeContext::from_exclusive_coins(coins, &children);
         let mut flows = IndexMap::new();
         for spend in &self.committed_spends {
-            if !children.contains(&spend.asset.coin().coin_id()) {
+            if launch::is_eve(&spend.asset) {
+                let amount = u128::from(spend.asset.coin().amount);
+                asset_flow_mut(&mut flows, crate::ClearSigningAsset::Xch).melted_amount += amount;
+                asset_flow_mut(&mut flows, asset_from_parsed(&spend.asset)).issued_amount += amount;
+            } else if !children.contains(&spend.asset.coin().coin_id()) {
                 let asset = asset_from_parsed(&spend.asset);
                 asset_flow_mut(&mut flows, asset).input_amount +=
                     u128::from(spend.asset.coin().amount);

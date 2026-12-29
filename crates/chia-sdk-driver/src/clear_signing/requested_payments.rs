@@ -104,6 +104,8 @@ impl FungibleAsset {
                 asset_id,
                 hidden_puzzle_hash,
             }),
+            #[cfg(feature = "wallet-clear-signing")]
+            ClearSigningAsset::Did { .. } => None,
             ClearSigningAsset::Nft { .. } => None,
         }
     }
@@ -326,6 +328,12 @@ pub enum ClearSigningAsset {
         /// The hidden puzzle hash of the revocation layer, or `None` if the CAT isn't revocable. A revocable CAT
         /// can be taken back by its issuer.
         hidden_puzzle_hash: Option<Bytes32>,
+    },
+    #[cfg(feature = "wallet-clear-signing")]
+    /// A DID, identified by its launcher.
+    Did {
+        /// The singleton launcher coin id.
+        launcher_id: Bytes32,
     },
     /// An NFT. Its current owner isn't included, since it doesn't control the NFT.
     Nft {

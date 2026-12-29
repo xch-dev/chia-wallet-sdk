@@ -35,6 +35,9 @@ pub struct ParsedSpend {
 pub enum ParsedAsset {
     /// A CAT.
     Cat(Cat),
+    #[cfg(feature = "wallet-clear-signing")]
+    /// A DID, including its recovery settings and tree-hashed metadata.
+    Did(crate::Did),
     /// An NFT.
     Nft(Nft),
     /// XCH, which is also used for any coin whose outer puzzle isn't recognized as another asset.
@@ -48,6 +51,8 @@ impl ParsedAsset {
     pub fn coin(&self) -> Coin {
         match self {
             Self::Cat(cat) => cat.coin,
+            #[cfg(feature = "wallet-clear-signing")]
+            Self::Did(did) => did.coin,
             Self::Nft(nft) => nft.coin,
             Self::Xch(coin) => *coin,
             Self::Bulletin(bulletin) => bulletin.coin,

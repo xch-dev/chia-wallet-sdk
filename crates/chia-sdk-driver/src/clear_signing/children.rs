@@ -176,6 +176,10 @@ pub fn parse_children(
                 }
                 // For NFTs, even amount children are XCH coins. If the amount is odd, it's the
                 // next NFT singleton coin in the lineage.
+                #[cfg(feature = "wallet-clear-signing")]
+                ParsedAsset::Did(did) => children.push(
+                    super::wallet_transaction::launch::did_child(reveals, ctx, did, *condition)?,
+                ),
                 ParsedAsset::Nft(_) => {
                     if condition.amount % 2 == 1 {
                         let nft = if let Some(nft) = nft_child {
