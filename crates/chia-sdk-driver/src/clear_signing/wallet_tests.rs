@@ -1119,6 +1119,7 @@ fn signed_launch_blocks_the_exact_eve(#[case] action: crate::Action) -> anyhow::
 #[rstest]
 fn pre_split_reveal_does_not_make_a_shared_payment_exclusive(
     #[values(false, true)] share_second: bool,
+    #[values(false, true)] intermediary: bool,
 ) -> anyhow::Result<()> {
     use crate::{P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion};
     use clvm_traits::clvm_list;
@@ -1152,12 +1153,32 @@ fn pre_split_reveal_does_not_make_a_shared_payment_exclusive(
         P2ConditionsOrSingletonVersion::FixedPuzzleMember,
     );
     let memos = ctx.memos(&clvm_list!(alice.puzzle_hash, &fixed))?;
-    let child = Coin::new(alice.coin.coin_id(), p2.tree_hash().into(), 12);
+    let (child, destination, memos) = if intermediary {
+        let quoted =
+            ctx.delegated_spend(Conditions::new().create_coin(p2.tree_hash().into(), 12, memos))?;
+        let coin = Coin::new(
+            alice.coin.coin_id(),
+            ctx.tree_hash(quoted.puzzle).into(),
+            12,
+        );
+        ctx.spend(coin, quoted)?;
+        (
+            Coin::new(coin.coin_id(), p2.tree_hash().into(), 12),
+            coin.puzzle_hash,
+            Memos::None,
+        )
+    } else {
+        (
+            Coin::new(alice.coin.coin_id(), p2.tree_hash().into(), 12),
+            p2.tree_hash().into(),
+            memos,
+        )
+    };
     StandardLayer::new(alice.pk).spend(
         ctx,
         alice.coin,
         Conditions::new()
-            .create_coin(child.puzzle_hash, 12, memos)
+            .create_coin(destination, 12, memos)
             .assert_puzzle_announcement(id)
             .assert_puzzle_announcement(separate_id),
     )?;
@@ -1181,7 +1202,15 @@ fn pre_split_reveal_does_not_make_a_shared_payment_exclusive(
         (&without_child, true, reveals),
     ] {
         let tx = parse(ctx, spends, &alice, context)?;
-        let transfer = &tx.committed_spends[0].children[0].transfer_type;
+        let source = if intermediary {
+            tx.preview_spends
+                .iter()
+                .find(|s| s.asset.coin().coin_id() == child.parent_coin_info)
+                .unwrap()
+        } else {
+            &tx.committed_spends[0]
+        };
+        let transfer = &source.children[0].transfer_type;
         if revealed {
             assert!(matches!(transfer, TransferType::OfferPreSplit(_)));
         } else {

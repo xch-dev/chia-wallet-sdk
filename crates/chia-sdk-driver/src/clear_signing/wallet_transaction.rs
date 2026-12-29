@@ -147,7 +147,7 @@ pub fn parse_wallet_transaction(
 
     let mut tx = WalletTransaction::default();
     let mut graph = super::core::SpendGraph::new(crate::Facts::default());
-    let mut preview_assertions = HashMap::<Bytes32, Vec<Bytes32>>::new();
+    let mut shared = HashSet::new();
     let mut removals = 0_u128;
     let mut additions = 0_u128;
     for spend in reveals.coin_spends().copied().collect::<Vec<_>>() {
@@ -201,20 +201,11 @@ pub fn parse_wallet_transaction(
                 tx.unsupported_signing_coin_ids.push(coin.coin_id());
             }
         }
-        // Even without a reveal, a supplied child can assert the same payment
-        // as a signed spend. This can only weaken a nonce guarantee, never
-        // establish a payment or promote the child's effects.
-        if parsed.as_ref().is_none_or(|s| s.signing_key.is_none())
-            && spent.contains(&coin.parent_coin_info)
-        {
-            for condition in &conditions {
-                if let Condition::AssertPuzzleAnnouncement(c) = condition {
-                    preview_assertions
-                        .entry(coin.coin_id())
-                        .or_default()
-                        .push(c.announcement_id);
-                }
-            }
+        // Even an unrecognized spend or a distant descendant can use the
+        // same announcement. Only weaken the nonce guarantee on overlap:
+        // previews never establish a payment or contribute to totals.
+        if parsed.as_ref().is_none_or(|s| s.signing_key.is_none()) {
+            collect_assertions(&conditions, &mut shared);
         }
         let Some(parsed) = parsed else { continue };
         #[cfg(feature = "chip-0052")]
@@ -260,23 +251,15 @@ pub fn parse_wallet_transaction(
     tx.expiration_time = checked.facts.actual_expiration_time();
     tx.reserved_fee = checked.reserved_fee;
     let mut assertions = checked.facts.asserted_puzzle_announcements;
-    // A pre-split child can be spent immediately. A single settlement
-    // announcement could then satisfy the parent and any one of the children.
-    let mut shared = HashSet::new();
-    for child in tx.committed_spends.iter().flat_map(|s| &s.children) {
-        if let Some(ids) = preview_assertions.remove(&child.asset.coin().coin_id()) {
-            shared.extend(ids.into_iter().filter(|id| assertions.contains(id)));
-        }
-        if let TransferType::OfferPreSplit(info) = &child.transfer_type {
-            for condition in &info.fixed_conditions {
-                if let Condition::AssertPuzzleAnnouncement(c) = condition
-                    && assertions.contains(&c.announcement_id)
-                {
-                    shared.insert(c.announcement_id);
-                }
+    // Also check disclosed fixed paths, even if the spend is withheld.
+    for spend in tx.committed_spends.iter().chain(&tx.preview_spends) {
+        for child in &spend.children {
+            if let TransferType::OfferPreSplit(info) = &child.transfer_type {
+                collect_assertions(&info.fixed_conditions, &mut shared);
             }
         }
     }
+    shared.retain(|id| assertions.contains(id));
     let mut shared_payments = Vec::new();
     if !shared.is_empty() {
         reveals.charge_requested_payments()?;
@@ -304,6 +287,14 @@ pub fn parse_wallet_transaction(
     tx.account(&destinations, &shared_payments);
     super::core::check_flows(&tx.asset_flows, tx.reserved_fee)?;
     Ok(tx)
+}
+
+fn collect_assertions(conditions: &[Condition], ids: &mut HashSet<Bytes32>) {
+    for condition in conditions {
+        if let Condition::AssertPuzzleAnnouncement(c) = condition {
+            ids.insert(c.announcement_id);
+        }
+    }
 }
 
 fn read_conditions(
