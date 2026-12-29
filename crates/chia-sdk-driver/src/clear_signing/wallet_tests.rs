@@ -497,3 +497,42 @@ fn partial_offer_terms_fill_and_cancellation() -> anyhow::Result<()> {
     sim.spend_coins(spends, &[alice.sk])?;
     Ok(())
 }
+
+#[test]
+fn clawback_recipient_is_not_change_and_recovery_is_conditional() -> anyhow::Result<()> {
+    use crate::{ClawbackInfo, ClawbackPath, ClawbackV2};
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(10);
+    let p2 = StandardLayer::new(alice.pk);
+    let clawback = ClawbackV2::new(alice.puzzle_hash, alice.puzzle_hash, 100, 10, false);
+    let memos = ctx.memos(&clvm_traits::clvm_list!(alice.puzzle_hash, clawback.memo()))?;
+    p2.spend(
+        ctx,
+        alice.coin,
+        Conditions::new().create_coin(clawback.tree_hash().into(), 10, memos),
+    )?;
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, Reveals::default())?;
+    let child = &tx.committed_spends[0].children[0];
+    assert_eq!(child.memos.clawback, Some(clawback));
+    assert!(tx.change_coin_ids.is_empty());
+    sim.spend_coins(spends, slice::from_ref(&alice.sk))?;
+    let coin = child.asset.coin();
+    clawback.recover_coin_spend(ctx, coin, &p2, Conditions::new())?;
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, Reveals::default())?;
+    assert_eq!(tx.unsupported_signing_coin_ids, [coin.coin_id()]);
+    assert!(tx.preview_spends.is_empty());
+    let mut reveals = Reveals::default();
+    reveals.reveal_clawback(clawback);
+    let tx = parse(ctx, &spends, &alice, reveals)?;
+    assert!(tx.committed_spends.is_empty());
+    assert_eq!(tx.unsupported_signing_coin_ids, [coin.coin_id()]);
+    assert_eq!(
+        tx.preview_spends[0].clawback,
+        Some(ClawbackInfo::new(clawback, ClawbackPath::Sender))
+    );
+    sim.spend_coins(spends, &[alice.sk])?;
+    Ok(())
+}

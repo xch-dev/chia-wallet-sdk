@@ -17,14 +17,14 @@ use super::{
     vault_transaction::{AssetFlowTotals, asset_from_parsed, finish_flows},
 };
 use crate::{
-    AssertedNotarizedPayment, AssertedPayment, AssetFlow, Cat, DriverError, Layer, Nft,
-    P2DelegatedConditionsLayer, ParsedAsset, ParsedChild, RevealedCoinSpend, Reveals,
-    SingletonInfo, SpendContext, StandardLayer, TradeContext, TransferType, parse_children,
-    split_asserted_payments,
+    AssertedNotarizedPayment, AssertedPayment, AssetFlow, Cat, ClawbackInfo, ClawbackPath,
+    DriverError, Layer, Nft, P2DelegatedConditionsLayer, P2OneOfManyLayer, ParsedAsset,
+    ParsedChild, RevealedCoinSpend, RevealedP2Puzzle, Reveals, SingletonInfo, SpendContext,
+    StandardLayer, TradeContext, TransferType, parse_children, split_asserted_payments,
 };
 
 #[cfg(feature = "chip-0052")]
-use crate::{P2OneOfManyLayer, PartialOffer, PartialOfferInfo, RevealedP2Puzzle};
+use crate::{PartialOffer, PartialOfferInfo};
 
 /// An ordinary wallet's view of the exact spends supplied to [`parse_wallet_transaction`].
 ///
@@ -75,6 +75,8 @@ pub struct WalletSpend {
     pub signing_key: Option<PublicKey>,
     /// The exact network-specific AGG_SIG_ME message, absent for a preview.
     pub signing_message: Option<Bytes>,
+    /// A revealed clawback and its selected path. Always a preview.
+    pub clawback: Option<ClawbackInfo>,
     /// Revealed terms of a partial offer being filled or cancelled.
     #[cfg(feature = "chip-0052")]
     pub partial_offer: Option<PartialOfferInfo>,
@@ -258,7 +260,10 @@ fn parse_wallet_spend(
         solution,
     } = spend;
     let (asset, p2, p2_solution) = if let Some(parsed) = Cat::parse(ctx, coin, puzzle, solution)? {
-        if parsed.revoked || parsed.cat.info.puzzle_hash() != coin.puzzle_hash.into() {
+        if parsed.cat.info.puzzle_hash() != coin.puzzle_hash.into() {
+            return Err(DriverError::WrongPuzzleHash);
+        }
+        if parsed.revoked {
             return Ok(None);
         }
         (
@@ -280,6 +285,7 @@ fn parse_wallet_spend(
         children: Vec::new(),
         signing_key: None,
         signing_message: None,
+        clawback: None,
         #[cfg(feature = "chip-0052")]
         partial_offer: None,
         #[cfg(feature = "chip-0052")]
@@ -314,7 +320,10 @@ fn parse_wallet_spend(
     let mut authorization = None;
     let conditions = if let Some(standard) = StandardLayer::parse_puzzle(ctx, p2)? {
         let sol = StandardLayer::parse_solution(ctx, p2_solution)?;
-        if sol.original_public_key.is_some() || standard.tree_hash() != p2.curried_puzzle_hash() {
+        if standard.tree_hash() != p2.curried_puzzle_hash() {
+            return Err(DriverError::WrongPuzzleHash);
+        }
+        if sol.original_public_key.is_some() {
             return Ok(None);
         }
         let Ok((_, list)) = <match_quote!(NodePtr)>::from_clvm(&**ctx, sol.delegated_puzzle) else {
@@ -342,24 +351,25 @@ fn parse_wallet_spend(
         let fill = false;
         if settlement {
             reveals.record_settlement_payment(ctx, puzzle, p2_solution)?;
+        } else if let Some(&RevealedP2Puzzle::Clawback(clawback)) =
+            reveals.p2_puzzle(p2.curried_puzzle_hash())
+        {
+            let solution = P2OneOfManyLayer::parse_solution(ctx, p2_solution)?;
+            let leaf = super::inner_spend::spent_leaf(ctx, &clawback.merkle_tree(), &solution)?;
+            let path = if leaf == clawback.sender_path_hash() {
+                ClawbackPath::Sender
+            } else if leaf == clawback.receiver_path_hash() {
+                ClawbackPath::Receiver
+            } else {
+                ClawbackPath::PushThrough
+            };
+            result.clawback = Some(ClawbackInfo::new(clawback, path));
         } else if !fill {
             return Ok(None);
         }
         let list = reveals.budget_mut().run(ctx, p2.ptr(), p2_solution)?;
         read_conditions(ctx, reveals, list)?
     };
-    if conditions.iter().any(|c| {
-        matches!(
-            c,
-            Condition::RunCatTail(_)
-                | Condition::MeltSingleton(_)
-                | Condition::UpdateNftMetadata(_)
-                | Condition::Other(_)
-                | Condition::Softfork(_)
-        )
-    }) {
-        return Ok(None);
-    }
     if let Some((key, signed)) = authorization
         && !signatures.is_empty()
     {
@@ -374,6 +384,18 @@ fn parse_wallet_spend(
             result.signing_key = Some(key);
             result.signing_message = Some(sig.message().into());
         }
+    }
+    if conditions.iter().any(|c| {
+        matches!(
+            c,
+            Condition::RunCatTail(_)
+                | Condition::MeltSingleton(_)
+                | Condition::UpdateNftMetadata(_)
+                | Condition::Other(_)
+                | Condition::Softfork(_)
+        )
+    }) {
+        return Ok(None);
     }
     result.children = parse_children(reveals, ctx, &result.asset, spend, &conditions)?;
     #[cfg(feature = "chip-0052")]
