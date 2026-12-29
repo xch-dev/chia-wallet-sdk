@@ -533,10 +533,14 @@ test("only parse values that can be serialized", (t) => {
   const metadata = (count: number) =>
     clvm.list([clvm.pair(clvm.string("u"), repeat(count))]);
   t.is(metadata(100).parseNftMetadata()?.dataUris.length, 100);
-  t.is(metadata(1000).parseNftMetadata(), null);
+  t.throws(() => metadata(1000).parseNftMetadata(), {
+    message: /The NFT metadata is too large to parse \(more than 2 MB/,
+  });
 
   t.is(metadata(100).parseHandleNftMetadata()?.imageUris.length, 100);
-  t.is(metadata(1000).parseHandleNftMetadata(), null);
+  t.throws(() => metadata(1000).parseHandleNftMetadata(), {
+    message: /The handle NFT metadata is too large to parse/,
+  });
 
   const merkleRoot = (count: number) =>
     clvm.pair(
@@ -544,7 +548,76 @@ test("only parse values that can be serialized", (t) => {
       clvm.pair(clvm.atom(new Uint8Array(32)), repeat(count)),
     );
   t.is(merkleRoot(100).parseUpdateDatastoreMerkleRoot()?.memos.length, 100);
-  t.is(merkleRoot(1000).parseUpdateDatastoreMerkleRoot(), null);
+  t.throws(() => merkleRoot(1000).parseUpdateDatastoreMerkleRoot(), {
+    message: /merkle root of a datastore is too large to parse/,
+  });
+
+  // The limit is on the entire value, even if the large part isn't something that would be copied
+  const unknownKey = clvm.list([clvm.pair(clvm.string("other"), repeat(1000))]);
+  t.throws(() => unknownKey.parseNftMetadata(), { message: /too large/ });
+  t.throws(() => unknownKey.parseHandleNftMetadata(), { message: /too large/ });
+});
+
+test("a large value of another type isn't an error", (t) => {
+  const clvm = new Clvm();
+  const value = clvm.string("a".repeat(10_000));
+
+  for (const count of [100, 1000]) {
+    const list = clvm.list(Array(count).fill(value));
+
+    // The items aren't pairs, or the list doesn't end with nil
+    for (const other of [
+      list,
+      clvm.pair(clvm.pair(clvm.string("u"), list), clvm.int(1n)),
+      clvm.pair(clvm.pair(list, list), clvm.nil()),
+    ]) {
+      t.is(other.parseNftMetadata(), null);
+      t.is(other.parseHandleNftMetadata(), null);
+      t.is(other.parseUpdateDatastoreMerkleRoot(), null);
+    }
+
+    // The hash isn't 32 bytes, which is only required for the metadata of a handle
+    const badHash = clvm.list([
+      clvm.pair(clvm.string("h"), clvm.int(1n)),
+      clvm.pair(clvm.string("other"), list),
+    ]);
+    t.is(badHash.parseHandleNftMetadata(), null);
+
+    // A different opcode, a merkle root that isn't 32 bytes, and a memo that isn't an atom
+    const root = clvm.atom(new Uint8Array(32));
+    for (const other of [
+      clvm.pair(clvm.int(-12n), clvm.pair(root, list)),
+      clvm.pair(clvm.int(-13n), clvm.pair(clvm.int(1n), list)),
+      clvm.pair(clvm.int(-13n), clvm.pair(root, clvm.pair(list, list))),
+    ]) {
+      t.is(other.parseUpdateDatastoreMerkleRoot(), null);
+    }
+  }
+});
+
+test("parse a value that's just small enough to be serialized", (t) => {
+  const clvm = new Clvm();
+
+  const metadata = (length: number) =>
+    clvm.list([
+      clvm.pair(
+        clvm.string("u"),
+        clvm.list([clvm.string("a".repeat(length))]),
+      ),
+    ]);
+  const limit = 2_000_000;
+  const length = limit - (metadata(limit - 100).serialize().length - (limit - 100));
+
+  t.is(metadata(length).serialize().length, limit);
+  t.is(metadata(length).parseNftMetadata()?.dataUris[0].length, length);
+  t.is(metadata(length).parseHandleNftMetadata()?.imageUris[0].length, length);
+
+  t.throws(() => metadata(length + 1).parseNftMetadata(), {
+    message: /too large/,
+  });
+  t.throws(() => metadata(length + 1).parseHandleNftMetadata(), {
+    message: /too large/,
+  });
 });
 
 test("parse the memos of a p2 parent coin", (t) => {

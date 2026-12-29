@@ -35,7 +35,7 @@ use num_bigint::BigInt;
 
 use crate::{
     AsProgram, ConsensusConstants, CurriedProgram, MipsMemo, NotarizedPayment, Output, Pair,
-    Payment, Puzzle, RewardDistributorLauncherSolutionInfo,
+    Payment, Puzzle, RewardDistributorLauncherSolutionInfo, parse_limit::check_size,
 };
 
 #[derive(Clone)]
@@ -51,12 +51,6 @@ pub(crate) fn check_context(
         ));
     }
     Ok(())
-}
-
-/// Whether the full tree of a value is small enough to be serialized. Values can share nodes, so parsing one into a type
-/// that copies what's in it could otherwise take far more memory than the value does.
-pub(crate) fn is_serializable(ctx: &SpendContext, node: NodePtr) -> bool {
-    node_to_bytes(ctx, node).is_ok()
 }
 
 /// Writes a value as text, like `disassemble` in `chialisp` does. That's recursive, even for each item of a list, so a
@@ -394,9 +388,10 @@ impl Program {
         Ok(Puzzle::new(&self.0, value))
     }
 
+    /// Returns [`None`] if this isn't NFT metadata, and fails if the metadata is too large to serialize (2 MB).
     pub fn parse_nft_metadata(&self) -> Result<Option<NftMetadata>> {
         let ctx = self.0.lock().unwrap();
-        if !is_serializable(&ctx, self.1) {
+        if !check_size::<NftMetadata>(&ctx, self.1, "The NFT metadata is")? {
             return Ok(None);
         }
         let value = NftMetadata::from_clvm(&**ctx, self.1);
@@ -413,9 +408,10 @@ impl Program {
             .transpose()
     }
 
+    /// Returns [`None`] if this isn't handle NFT metadata, and fails if the metadata is too large to serialize (2 MB).
     pub fn parse_handle_nft_metadata(&self) -> Result<Option<HandleNftMetadata>> {
         let ctx = self.0.lock().unwrap();
-        if !is_serializable(&ctx, self.1) {
+        if !check_size::<HandleNftMetadata>(&ctx, self.1, "The handle NFT metadata is")? {
             return Ok(None);
         }
         let value = HandleNftMetadata::from_clvm(&**ctx, self.1);

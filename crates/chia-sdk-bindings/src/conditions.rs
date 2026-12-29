@@ -9,7 +9,7 @@ use clvm_traits::{FromClvm, ToClvm};
 use clvmr::NodePtr;
 use paste::paste;
 
-use crate::{Clvm, Program, program::is_serializable};
+use crate::{Clvm, Program, parse_limit::check_size};
 
 trait Convert<T> {
     fn convert(self, clvm: &Arc<Mutex<SpendContext>>) -> Result<T>;
@@ -105,7 +105,7 @@ where
 }
 
 macro_rules! conditions {
-    ( $( $condition:ident $( < $( $generic:ty ),* > )? { $function:ident( $( $name:ident: $ty:ty ),* ) } $( if $check:ident )?, )* ) => {
+    ( $( $condition:ident $( < $( $generic:ty ),* > )? { $function:ident( $( $name:ident: $ty:ty ),* ) } $( limited as $subject:literal )?, )* ) => {
         $( #[derive(Clone)]
         pub struct $condition {
             $( pub $name: $ty, )*
@@ -127,7 +127,7 @@ macro_rules! conditions {
                 pub fn [< parse_ $function >]( &self ) -> Result<Option<$condition>> {
                     let ctx = self.0.lock().unwrap();
 
-                    $( if !$check(&ctx, self.1) {
+                    $( if !check_size::<conditions::$condition>(&ctx, self.1, $subject)? {
                         return Ok(None);
                     } )?
 
@@ -264,5 +264,5 @@ conditions!(
     },
     UpdateDatastoreMerkleRoot {
         update_datastore_merkle_root(new_merkle_root: Bytes32, memos: Vec<Bytes>)
-    } if is_serializable,
+    } limited as "The condition to update the merkle root of a datastore is",
 );
