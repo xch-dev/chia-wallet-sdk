@@ -147,6 +147,7 @@ pub fn parse_wallet_transaction(
 
     let mut tx = WalletTransaction::default();
     let mut graph = super::core::SpendGraph::new(crate::Facts::default());
+    let mut preview_assertions = HashMap::<Bytes32, Vec<Bytes32>>::new();
     let mut removals = 0_u128;
     let mut additions = 0_u128;
     for spend in reveals.coin_spends().copied().collect::<Vec<_>>() {
@@ -200,6 +201,21 @@ pub fn parse_wallet_transaction(
                 tx.unsupported_signing_coin_ids.push(coin.coin_id());
             }
         }
+        // Even without a reveal, a supplied child can assert the same payment
+        // as a signed spend. This can only weaken a nonce guarantee, never
+        // establish a payment or promote the child's effects.
+        if parsed.as_ref().is_none_or(|s| s.signing_key.is_none())
+            && spent.contains(&coin.parent_coin_info)
+        {
+            for condition in &conditions {
+                if let Condition::AssertPuzzleAnnouncement(c) = condition {
+                    preview_assertions
+                        .entry(coin.coin_id())
+                        .or_default()
+                        .push(c.announcement_id);
+                }
+            }
+        }
         let Some(parsed) = parsed else { continue };
         #[cfg(feature = "chip-0052")]
         check_offer_outputs(&parsed, &destinations)?;
@@ -248,6 +264,9 @@ pub fn parse_wallet_transaction(
     // announcement could then satisfy the parent and any one of the children.
     let mut shared = HashSet::new();
     for child in tx.committed_spends.iter().flat_map(|s| &s.children) {
+        if let Some(ids) = preview_assertions.remove(&child.asset.coin().coin_id()) {
+            shared.extend(ids.into_iter().filter(|id| assertions.contains(id)));
+        }
         if let TransferType::OfferPreSplit(info) = &child.transfer_type {
             for condition in &info.fixed_conditions {
                 if let Condition::AssertPuzzleAnnouncement(c) = condition

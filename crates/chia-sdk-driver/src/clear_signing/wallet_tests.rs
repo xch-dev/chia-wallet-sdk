@@ -1116,8 +1116,10 @@ fn signed_launch_blocks_the_exact_eve(#[case] action: crate::Action) -> anyhow::
     Ok(())
 }
 
-#[test]
-fn pre_split_reveal_does_not_make_a_shared_payment_exclusive() -> anyhow::Result<()> {
+#[rstest]
+fn pre_split_reveal_does_not_make_a_shared_payment_exclusive(
+    #[values(false, true)] share_second: bool,
+) -> anyhow::Result<()> {
     use crate::{P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion};
     use clvm_traits::clvm_list;
     let mut sim = Simulator::new();
@@ -1137,6 +1139,11 @@ fn pre_split_reveal_does_not_make_a_shared_payment_exclusive() -> anyhow::Result
     let fixed = Conditions::new()
         .create_coin(settlement, 12, Memos::None)
         .assert_puzzle_announcement(id);
+    let fixed = if share_second {
+        fixed.assert_puzzle_announcement(separate_id)
+    } else {
+        fixed
+    };
     let delegated = ctx.delegated_spend(fixed.clone())?;
     let p2 = P2ConditionsOrSingleton::from_quoted_conditions_hash(
         Bytes32::new([42; 32]),
@@ -1165,11 +1172,24 @@ fn pre_split_reveal_does_not_make_a_shared_payment_exclusive() -> anyhow::Result
     sim.spend_coins(bundle.clone(), slice::from_ref(&alice.sk))?;
     let mut reveals = Reveals::default();
     reveals.reveal_p2_conditions_or_singleton(p2);
-    for context in [Reveals::default(), reveals] {
-        let tx = parse(ctx, &bundle, &alice, context)?;
+    // Omit the child spend too: the disclosed fixed path alone is enough
+    // to warn, but never enough to add a payment to the parent's totals.
+    let without_child: Vec<_> = bundle.iter().filter(|s| s.coin != child).cloned().collect();
+    for (spends, revealed, context) in [
+        (&bundle, false, Reveals::default()),
+        (&bundle, true, reveals.clone()),
+        (&without_child, true, reveals),
+    ] {
+        let tx = parse(ctx, spends, &alice, context)?;
+        let transfer = &tx.committed_spends[0].children[0].transfer_type;
+        if revealed {
+            assert!(matches!(transfer, TransferType::OfferPreSplit(_)));
+        } else {
+            assert_eq!(transfer, &TransferType::Sent);
+        }
         assert_eq!(tx.received_payments.len(), 2);
         assert_eq!(tx.received_payments[0].payment.amount, 7);
-        assert!(tx.received_payments[1].nonce_bound);
+        assert_eq!(tx.received_payments[1].nonce_bound, !share_second);
         assert!(!tx.received_payments[0].nonce_bound);
     }
     Ok(())
