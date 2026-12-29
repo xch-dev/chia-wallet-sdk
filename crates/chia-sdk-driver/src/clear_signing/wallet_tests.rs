@@ -983,7 +983,7 @@ fn signed_nft_announcement_can_authorize_an_unrevealed_deposit() -> anyhow::Resu
     sim.spend_coins(ctx.take(), slice::from_ref(&alice.sk))?;
     let deposit = P2SingletonLayer::new(nft.info.launcher_id);
     let coin = sim.new_coin(deposit.tree_hash().into(), 99);
-    nft.transfer(
+    let child = nft.transfer(
         ctx,
         &p2,
         alice.puzzle_hash,
@@ -997,5 +997,6 @@ fn signed_nft_announcement_can_authorize_an_unrevealed_deposit() -> anyhow::Resu
         assert_eq!(tx.unsupported_signing_coin_ids, [nft.coin.coin_id()]);
     }
     sim.spend_coins(spends, &[alice.sk])?;
+    assert!(sim.coin_state(child.coin.coin_id()).is_some());
     Ok(())
 }
