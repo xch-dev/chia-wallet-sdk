@@ -245,7 +245,8 @@ fn cat_custody(#[values(false, true)] revocable: bool) -> anyhow::Result<()> {
     p2.spend(ctx, alice.coin, issue)?;
     let issuance = ctx.take();
     let tx = parse(ctx, &issuance, &alice, Reveals::default())?;
-    assert!(!tx.unsupported_coin_ids.is_empty());
+    assert_eq!(tx.unsupported_coin_ids, [cats[0].coin.parent_coin_info]);
+    assert!(tx.unsupported_signing_coin_ids.is_empty());
     sim.spend_coins(issuance, slice::from_ref(&alice.sk))?;
     let memo = ctx.hint(bob.puzzle_hash)?;
     let inner = p2.spend_with_conditions(
@@ -1068,5 +1069,49 @@ fn nft_receipt_must_match_the_signed_asset(
         assert_eq!(tx.asset_flows[0].asset, tx.received_payments[0].asset);
         assert_eq!(tx.asset_flows[0].received_amount, 1);
     }
+    Ok(())
+}
+
+#[rstest]
+#[case::did(crate::Action::create_empty_did())]
+#[case::cat(crate::Action::single_issue_cat(None, 100))]
+fn signed_launch_blocks_the_exact_eve(#[case] action: crate::Action) -> anyhow::Result<()> {
+    use crate::{Action, Id, Relation, Spends};
+    use indexmap::indexmap;
+
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1000);
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(alice.coin);
+    // Sage spends the eve with the same standard key as the funding coin.
+    let deltas = spends.apply(ctx, &[Action::fee(0), action])?;
+    let outputs = spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! { alice.puzzle_hash => alice.pk },
+    )?;
+    let id = Id::New(1);
+    let eve = if let Some(did) = outputs.dids.get(&id) {
+        did.coin.parent_coin_info
+    } else {
+        outputs.cats[&id][0].coin.parent_coin_info
+    };
+    let bundle = ctx.take();
+    let requests = RequiredSignature::from_coin_spends(ctx, &bundle, &sim.agg_sig_constants())?;
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .any(|r| matches!(r, RequiredSignature::Bls(sig)
+        if sig.public_key == alice.pk && sig.appended_info.as_slice() == eve.as_ref()))
+    );
+    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
+    assert_eq!(tx.committed_spends.len(), 1);
+    assert_eq!(tx.committed_spends[0].asset.coin(), alice.coin);
+    assert!(tx.unsupported_coin_ids.contains(&eve));
+    assert_eq!(tx.unsupported_signing_coin_ids, [eve]);
+    sim.spend_coins(bundle, &[alice.sk])?;
     Ok(())
 }
