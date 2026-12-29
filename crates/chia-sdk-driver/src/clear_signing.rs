@@ -18,6 +18,22 @@
 //! Anything that can't be verified is left out, and anything linked to the vault that can't be verified is an error.
 //! See [`parse_vault_transaction`] for exactly what is and isn't guaranteed.
 
+//!
+//! # Verification invariants
+//!
+//! A commitment is conditional on a valid transaction using the exact signing context. An effect is
+//! bound only if it holds in every such transaction. A requirement to spend a coin says nothing about
+//! its outputs unless its possible paths fix them. A required payment need not be funded by the signer.
+//! Never derive a deadline from a spend that depends on that deadline, or let a preview justify a fee,
+//! an announcement or the inclusion of another spend. Every vault authorization needs an explanation.
+//!
+//! The verified effects must survive reveal reordering and unrelated additions within the parsing
+//! limits. Removing evidence can remove a claim or fail parsing, never establish a stronger claim.
+//! A repeated reveal cannot change its coin's meaning. Each asset must balance, keeping unexplained
+//! value separate from possible contributions by third parties. Work, space and arithmetic must be
+//! bounded even for invalid inputs. The trusted keys, addresses, vault ownership and signing context
+//! come from the caller. Labels, hints and bundle membership are never sources of authority.
+
 mod children;
 mod delegated_spend;
 mod facts;

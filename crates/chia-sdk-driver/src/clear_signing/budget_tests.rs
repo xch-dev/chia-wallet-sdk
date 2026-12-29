@@ -1459,3 +1459,51 @@ fn test_agg_sigs_in_cat_children_memos_are_charged() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn concurrent_spend_does_not_commit_to_a_solution() -> Result<()> {
+    let mut ctx = SpendContext::new();
+    let mut sim = Simulator::new();
+    let vault = TestVault::mint(&mut sim, &mut ctx, 0)?;
+    // Puzzle 1 returns its solution. Even a child with the right parent, amount and puzzle
+    // can pay two entirely different destinations while satisfying the same assertion.
+    let puzzle = ctx.alloc(&1)?;
+    let hash = ctx.tree_hash(puzzle).into();
+    let child = Coin::new(linked_coin(&vault).coin_id(), hash, 999);
+    let conditions = Conditions::new()
+        .create_coin(hash, 999, Memos::None)
+        .assert_concurrent_spend(child.coin_id())
+        .reserve_fee(1);
+    let unrelated = valid_coin_spend(&mut ctx, 100)?;
+    let spend = |ctx: &mut SpendContext, byte| -> Result<CoinSpend> {
+        let payment = Conditions::new().create_coin(Bytes32::new([byte; 32]), 999, Memos::None);
+        Ok(CoinSpend::new(
+            child,
+            ctx.serialize(&puzzle)?,
+            ctx.serialize(&payment)?,
+        ))
+    };
+    let a = spend(&mut ctx, 1)?;
+    let b = spend(&mut ctx, 2)?;
+    for extra in [
+        vec![],
+        vec![a.clone()],
+        vec![b.clone()],
+        vec![a.clone(), unrelated.clone()],
+        vec![unrelated, a.clone()],
+        vec![a.clone(), a],
+    ] {
+        let tx = parse_with_conditions(
+            &mut ctx,
+            &vault,
+            conditions.clone(),
+            &extra,
+            ClearSigningLimits::default(),
+        )??;
+        assert_eq!(tx.reserved_fee, 1);
+        assert_eq!(tx.spends.len(), 1);
+        assert_eq!(tx.spends[0].children.len(), 1);
+        assert_eq!(tx.spends[0].children[0].asset.coin(), child);
+    }
+    Ok(())
+}
