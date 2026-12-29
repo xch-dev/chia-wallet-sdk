@@ -206,16 +206,8 @@ pub(crate) fn parse_inner_spend_with_budget(
         match p2_puzzle {
             RevealedP2Puzzle::Clawback(clawback) => {
                 let solution = P2OneOfManyLayer::parse_solution(allocator, solution)?;
-                let spent_leaf = spent_leaf(allocator, &clawback.merkle_tree(), &solution)?;
+                let path = clawback_path(allocator, *clawback, &solution)?;
                 let solution_puzzle = Puzzle::parse(allocator, solution.puzzle);
-
-                let path = if spent_leaf == clawback.sender_path_hash() {
-                    ClawbackPath::Sender
-                } else if spent_leaf == clawback.receiver_path_hash() {
-                    ClawbackPath::Receiver
-                } else {
-                    ClawbackPath::PushThrough
-                };
 
                 let mut result = InnerSpend {
                     clawback: Some(ClawbackInfo {
@@ -336,4 +328,19 @@ pub(super) fn spent_leaf(
     }
 
     Ok(leaf)
+}
+
+pub(super) fn clawback_path(
+    allocator: &Allocator,
+    clawback: ClawbackV2,
+    solution: &P2OneOfManySolution<NodePtr, NodePtr>,
+) -> Result<ClawbackPath, DriverError> {
+    let leaf = spent_leaf(allocator, &clawback.merkle_tree(), solution)?;
+    Ok(if leaf == clawback.sender_path_hash() {
+        ClawbackPath::Sender
+    } else if leaf == clawback.receiver_path_hash() {
+        ClawbackPath::Receiver
+    } else {
+        ClawbackPath::PushThrough
+    })
 }

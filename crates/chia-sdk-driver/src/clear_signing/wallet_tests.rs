@@ -526,6 +526,19 @@ fn partial_offer_terms_fill_and_cancellation() -> anyhow::Result<()> {
     assert!(tx.unsupported_signing_coin_ids.is_empty());
     assert_eq!(tx.reserved_fee, 0);
     assert_eq!(tx.bundle_fee, Some(1));
+    assert_eq!(tx.received_payments.len(), 1);
+    let receipt = &tx.received_payments[0];
+    assert_eq!(receipt.asset, ClearSigningAsset::Xch);
+    assert_eq!(receipt.payment.amount, 2);
+    assert_eq!(receipt.payment.puzzle_hash, bob.puzzle_hash);
+    assert!(!receipt.nonce_bound);
+    let xch = tx
+        .asset_flows
+        .iter()
+        .find(|f| f.asset == ClearSigningAsset::Xch)
+        .unwrap();
+    assert_eq!(xch.received_amount, 2);
+    assert_eq!(xch.unaccounted_amount, 1);
     assert!(tx.unmatched_assertions.is_empty());
     assert_eq!(tx.external_payments.len(), 1);
     let paid = &tx.external_payments[0];
@@ -998,5 +1011,62 @@ fn signed_nft_announcement_can_authorize_an_unrevealed_deposit() -> anyhow::Resu
     }
     sim.spend_coins(spends, &[alice.sk])?;
     assert!(sim.coin_state(child.coin.coin_id()).is_some());
+    Ok(())
+}
+
+#[rstest]
+fn nft_receipt_must_match_the_signed_asset(
+    #[values(false, true)] changed: bool,
+) -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let p2 = StandardLayer::new(alice.pk);
+    let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+    let (mint, nft) = Launcher::new(alice.coin.coin_id(), 1)
+        .mint_nft(ctx, &NftMint::new(metadata, alice.puzzle_hash, 300, None))?;
+    p2.spend(ctx, alice.coin, mint)?;
+    sim.spend_coins(ctx.take(), slice::from_ref(&alice.sk))?;
+
+    let mut receipt = nft.info;
+    receipt.p2_puzzle_hash = SETTLEMENT_PAYMENT_HASH.into();
+    if changed {
+        receipt.metadata = crate::HashedPtr::NIL;
+    }
+    let payment = NotarizedPayment::new(
+        nft.coin.coin_id(),
+        vec![Payment::new(
+            alice.puzzle_hash,
+            1,
+            ctx.hint(alice.puzzle_hash)?,
+        )],
+    );
+    let puzzle = receipt.into_layers(SettlementLayer).construct_puzzle(ctx)?;
+    let hash = ctx.tree_hash(puzzle).into();
+    let id = announcement_id(hash, tree_hash_notarized_payment(ctx, &payment));
+    let solution = ctx.alloc(&SettlementPaymentsSolution::new(vec![payment]))?;
+    let placeholder = CoinSpend::new(
+        Coin::new(Bytes32::default(), hash, 0),
+        ctx.serialize(&puzzle)?,
+        ctx.serialize(&solution)?,
+    );
+    let _offered = nft.transfer(
+        ctx,
+        &p2,
+        SETTLEMENT_PAYMENT_HASH.into(),
+        Conditions::new().assert_puzzle_announcement(id),
+    )?;
+    let mut spends = ctx.take();
+    spends.push(placeholder);
+    let result = parse(ctx, &spends, &alice, Reveals::default());
+    if changed {
+        assert!(matches!(result, Err(DriverError::Custom(msg)) if msg.contains("NFT details")));
+    } else {
+        let tx = result?;
+        assert_eq!(tx.received_payments.len(), 1);
+        assert_eq!(tx.asset_flows.len(), 1);
+        assert_eq!(tx.asset_flows[0].asset, tx.received_payments[0].asset);
+        assert_eq!(tx.asset_flows[0].received_amount, 1);
+    }
     Ok(())
 }

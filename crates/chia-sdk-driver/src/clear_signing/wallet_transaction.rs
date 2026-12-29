@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chia_bls::PublicKey;
 use chia_protocol::{Bytes, Bytes32, CoinSpend};
@@ -17,10 +17,10 @@ use super::{
     vault_transaction::{asset_from_parsed, finish_flows, typed_asset_flow_mut as asset_flow_mut},
 };
 use crate::{
-    AssertedNotarizedPayment, AssertedPayment, AssetFlow, Cat, ClawbackInfo, ClawbackPath,
-    DriverError, Layer, Nft, P2DelegatedConditionsLayer, P2OneOfManyLayer, ParsedAsset,
-    ParsedChild, RevealedCoinSpend, RevealedP2Puzzle, Reveals, SingletonInfo, SpendContext,
-    StandardLayer, TradeContext, TransferType, parse_children, split_asserted_payments,
+    AssertedNotarizedPayment, AssertedPayment, AssetFlow, Cat, ClawbackInfo, DriverError, Layer,
+    Nft, P2DelegatedConditionsLayer, P2OneOfManyLayer, ParsedAsset, ParsedChild, RevealedCoinSpend,
+    RevealedP2Puzzle, Reveals, SingletonInfo, SpendContext, StandardLayer, TradeContext,
+    TransferType, parse_children, split_asserted_payments,
 };
 
 #[cfg(feature = "chip-0052")]
@@ -127,7 +127,7 @@ pub fn parse_wallet_transaction(
 ) -> Result<WalletTransaction, DriverError> {
     if reveals.has_revealed_spends() {
         return Err(DriverError::Custom(
-            "provide wallet spends only in the transaction slice".into(),
+            "use fresh Reveals without preloaded spends and pass all spends in the coin spends argument".into(),
         ));
     }
     let keys: HashSet<_> = signing_keys.iter().copied().collect();
@@ -262,6 +262,7 @@ pub fn parse_wallet_transaction(
         ));
     }
     tx.unmatched_assertions = assertions.into_iter().collect();
+    tx.check_nft_details()?;
     tx.account(&destinations);
     super::core::check_flows(&tx.asset_flows, tx.reserved_fee)?;
     Ok(tx)
@@ -388,14 +389,7 @@ fn parse_wallet_spend(
                 ));
             }
             let solution = P2OneOfManyLayer::parse_solution(ctx, p2_solution)?;
-            let leaf = super::inner_spend::spent_leaf(ctx, &clawback.merkle_tree(), &solution)?;
-            let path = if leaf == clawback.sender_path_hash() {
-                ClawbackPath::Sender
-            } else if leaf == clawback.receiver_path_hash() {
-                ClawbackPath::Receiver
-            } else {
-                ClawbackPath::PushThrough
-            };
+            let path = super::inner_spend::clawback_path(ctx, clawback, &solution)?;
             result.clawback = Some(ClawbackInfo::new(clawback, path));
         } else if !fill {
             return Ok(None);
@@ -508,6 +502,28 @@ fn check_offer_outputs(
 }
 
 impl WalletTransaction {
+    // The shared ledger balances NFTs by launcher. Wallet metadata updates
+    // are unsupported, so do not let one set of details stand in for another.
+    fn check_nft_details(&self) -> Result<(), DriverError> {
+        let mut details = HashMap::new();
+        let assets = self.committed_spends.iter().flat_map(|spend| {
+            std::iter::once(asset_from_parsed(&spend.asset))
+                .chain(spend.children.iter().map(|c| asset_from_parsed(&c.asset)))
+        });
+        for asset in assets.chain(self.asserted_payments.iter().map(|p| p.asset)) {
+            if let crate::ClearSigningAsset::Nft { launcher_id, .. } = asset
+                && details
+                    .insert(launcher_id, asset)
+                    .is_some_and(|previous| previous != asset)
+            {
+                return Err(DriverError::Custom(format!(
+                    "inconsistent NFT details for launcher {launcher_id:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn account(&mut self, destinations: &HashSet<Bytes32>) {
         let children: HashSet<_> = self
             .committed_spends
