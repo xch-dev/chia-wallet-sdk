@@ -1882,3 +1882,29 @@ fn did_mint_rejects_incomplete_authorizations(
     assert!(error.to_string().contains(expected), "{error}");
     Ok(())
 }
+
+#[test]
+fn did_transfer_needs_a_destination_hint_even_for_a_valid_child() -> anyhow::Result<()> {
+    use crate::SingletonInfo;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let did = existing_did(&mut sim, ctx, &alice)?;
+    let malformed = ctx.alloc(&vec![1_u8, 2])?;
+    for memos in [Memos::None, Memos::Some(malformed)] {
+        let _ = did.spend_with(
+            ctx,
+            &StandardLayer::new(alice.pk),
+            Conditions::new().create_coin(did.info.inner_puzzle_hash().into(), 1, memos),
+        )?;
+        let bundle = ctx.take();
+        let err = parse(ctx, &bundle, &alice, Reveals::default()).unwrap_err();
+        assert!(
+            err.to_string().contains("32-byte destination hint"),
+            "{err}"
+        );
+        sim.clone()
+            .spend_coins(bundle, slice::from_ref(&alice.sk))?;
+    }
+    Ok(())
+}

@@ -133,10 +133,12 @@ pub(in crate::clear_signing) fn did_child(
             "DID output amount or destination does not match the continuing singleton".into(),
         )
     };
+    let invalid_hint =
+        || DriverError::Custom("DID output requires a 32-byte destination hint".into());
     let Memos::Some(memos) = output.memos else {
-        return Err(invalid_destination());
+        return Err(invalid_hint());
     };
-    let (hint, _) = <(Bytes32, NodePtr)>::from_clvm(ctx, memos)?;
+    let (hint, _) = <(Bytes32, NodePtr)>::from_clvm(ctx, memos).map_err(|_| invalid_hint())?;
     let child = did.child(hint, did.info.metadata, output.amount);
     if output.amount != did.coin.amount
         || child.info.inner_puzzle_hash() != output.puzzle_hash.into()
@@ -150,7 +152,9 @@ pub(in crate::clear_signing) fn did_child(
         true,
     )?;
     if memos.clawback.is_some() || memos.fixed_conditions.is_some() {
-        return Err(invalid_destination());
+        return Err(DriverError::Custom(
+            "DID transfer to clawback or fixed-condition custody is unsupported".into(),
+        ));
     }
     let transfer_type = crate::clear_signing::children::calculate_transfer_type(
         reveals,

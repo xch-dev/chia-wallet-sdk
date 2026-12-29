@@ -317,12 +317,7 @@ pub fn parse_wallet_transaction(
     }
     tx.unmatched_assertions = assertions.into_iter().collect();
     tx.check_nft_details()?;
-    tx.account(&destinations, &shared_payments);
-    super::core::check_flows_with_mints(
-        &tx.asset_flows,
-        tx.reserved_fee,
-        tx.did_nft_mints.iter().map(|m| m.nft_launcher_id).collect(),
-    )?;
+    tx.account(&destinations, &shared_payments)?;
     Ok(tx)
 }
 
@@ -631,7 +626,7 @@ impl WalletTransaction {
         &mut self,
         destinations: &HashSet<Bytes32>,
         shared_payments: &[AssertedNotarizedPayment],
-    ) {
+    ) -> Result<(), DriverError> {
         let minted: HashSet<_> = self
             .did_nft_mints
             .iter()
@@ -722,5 +717,6 @@ impl WalletTransaction {
                 u128::from(payment.payment.amount);
         }
         self.asset_flows = finish_flows(flows.into_values(), self.reserved_fee);
+        super::core::check_flows_with_mints(&self.asset_flows, self.reserved_fee, minted)
     }
 }
