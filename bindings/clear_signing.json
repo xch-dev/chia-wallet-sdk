@@ -86,6 +86,49 @@
       }
     }
   },
+  "WalletTransaction": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "committed_spends": "Vec<WalletSpend>",
+      "preview_spends": "Vec<WalletSpend>",
+      "unsupported_coin_ids": "Vec<Bytes32>",
+      "unsupported_signing_coin_ids": "Vec<Bytes32>",
+      "change_coin_ids": "Vec<Bytes32>",
+      "unmatched_assertions": "Vec<Bytes32>",
+      "asserted_payments": "Vec<AssertedNotarizedPayment>",
+      "received_payments": "Vec<AssertedPayment>",
+      "external_payments": "Vec<AssertedPayment>",
+      "asset_flows": "Vec<AssetFlow>",
+      "reserved_fee": "u64",
+      "bundle_fee": "Option<u128>"
+    }
+  },
+  "WalletSpend": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "asset": "ParsedAsset",
+      "children": "Vec<ParsedChild>",
+      "signing_key": "Option<PublicKey>",
+      "signing_message": "Option<Bytes>",
+      "clawback": "Option<ClawbackInfo>",
+      "partial_offer": "Option<PartialOfferInfo>",
+      "fill_requested_amount": "Option<u64>"
+    }
+  },
+  "parse_wallet_transaction": {
+    "type": "function",
+    "args": {
+      "clvm": "Clvm",
+      "coin_spends": "Vec<CoinSpend>",
+      "constants": "AggSigConstants",
+      "signing_keys": "Vec<PublicKey>",
+      "p2_puzzle_hashes": "Vec<Bytes32>",
+      "reveals": "Reveals"
+    },
+    "return": "WalletTransaction"
+  },
   "parse_vault_transaction": {
     "type": "function",
     "args": {
