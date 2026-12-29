@@ -104,10 +104,16 @@ produces a preview. Never use the parser to authorize a signature automatically.
 - For a revocable CAT launch, the preview can disclose the revoker in the CAT’s hidden puzzle hash.
   Even if the wallet owns both keys, the hidden path can change how outputs are wrapped.
   Keep signing blocked and never count these preview outputs as issued assets.
+- An existing empty one-mojo DID can transfer to an external p2 puzzle without changing its
+  metadata or recovery terms. A DID can also launch one NFT, assign it to itself and send it
+  to a wallet or external destination. Include the zero-mojo launcher and all signed inputs.
+  Check `did_nft_mints` for the issuer and exclude the consumed NFT launcher from final outputs.
+  Show the NFT child's `current_owner` separately from its p2 custody and the issuing DID.
+  Minting consumes one XCH mojo and issues one NFT. The DID remains a one-mojo input and output.
 - A caller such as Sage can show additional context for unsupported inputs, including DID state
-  changes, options, revocable or repeat issuance, NFT mint provenance or metadata updates,
+  configuration changes, options, revocable or repeat issuance, other NFT mints or metadata updates,
   custom custody, recovery and
-  authority changes. Delegated puzzle announcements may authorize other coins and are
+  authority changes. Other delegated puzzle announcements may authorize additional coins and are
   unsupported, as are nonstandard short NFT ownership conditions. Pre-split outputs alone
   cannot establish future offer terms. Keep these
   explanations separate from verified effects. An unrelated unsigned input by itself does

@@ -1932,6 +1932,15 @@ export declare class DidInfo {
   set p2PuzzleHash(value: Uint8Array)
 }
 
+export declare class DidNftMint {
+  clone(): DidNftMint
+  constructor(didLauncherId: Uint8Array, nftLauncherId: Uint8Array)
+  get didLauncherId(): Buffer
+  set didLauncherId(value: Uint8Array)
+  get nftLauncherId(): Buffer
+  set nftLauncherId(value: Uint8Array)
+}
+
 export declare class DropCoin {
   clone(): DropCoin
   constructor(puzzleHash: Uint8Array, amount: bigint)
@@ -5332,7 +5341,7 @@ export declare class WalletSpend {
 
 export declare class WalletTransaction {
   clone(): WalletTransaction
-  constructor(committedSpends: Array<WalletSpend>, previewSpends: Array<WalletSpend>, unsupportedCoinIds: Array<Uint8Array>, unsupportedSigningCoinIds: Array<Uint8Array>, didLauncherIds: Array<Uint8Array>, changeCoinIds: Array<Uint8Array>, unmatchedAssertions: Array<Uint8Array>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, reservedFee: bigint, earliestTime?: bigint | undefined | null, expirationTime?: bigint | undefined | null, bundleFee?: bigint | undefined | null)
+  constructor(committedSpends: Array<WalletSpend>, previewSpends: Array<WalletSpend>, unsupportedCoinIds: Array<Uint8Array>, unsupportedSigningCoinIds: Array<Uint8Array>, didLauncherIds: Array<Uint8Array>, didNftMints: Array<DidNftMint>, changeCoinIds: Array<Uint8Array>, unmatchedAssertions: Array<Uint8Array>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, reservedFee: bigint, earliestTime?: bigint | undefined | null, expirationTime?: bigint | undefined | null, bundleFee?: bigint | undefined | null)
   get committedSpends(): Array<WalletSpend>
   set committedSpends(value: Array<WalletSpend>)
   get previewSpends(): Array<WalletSpend>
@@ -5343,6 +5352,8 @@ export declare class WalletTransaction {
   set unsupportedSigningCoinIds(value: Array<Uint8Array>)
   get didLauncherIds(): Array<Buffer>
   set didLauncherIds(value: Array<Uint8Array>)
+  get didNftMints(): Array<DidNftMint>
+  set didNftMints(value: Array<DidNftMint>)
   get changeCoinIds(): Array<Buffer>
   set changeCoinIds(value: Array<Uint8Array>)
   get unmatchedAssertions(): Array<Buffer>

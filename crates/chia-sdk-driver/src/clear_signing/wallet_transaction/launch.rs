@@ -6,14 +6,14 @@ use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::{
     CoinProof, Memos, Proof,
     cat::{CatSolution, GenesisByCoinIdTailArgs},
-    singleton::{LauncherSolution, SingletonSolution},
+    singleton::{LauncherSolution, SingletonArgs, SingletonSolution},
 };
 use chia_puzzles::SINGLETON_LAUNCHER_HASH;
 use chia_sdk_types::{Condition, announcement_id, conditions::CreateCoin};
 use clvm_traits::FromClvm;
 use clvmr::NodePtr;
 
-use super::{WalletSpend, WalletTransaction};
+use super::{DidNftMint, WalletSpend, WalletTransaction};
 use crate::{
     Cat, Did, DriverError, HashedPtr, ParsedAsset, ParsedChild, Reveals, SingletonInfo,
     SpendContext, TransferType, clear_signing::children::charge_and_parse_memos,
@@ -26,11 +26,13 @@ fn invalid() -> DriverError {
 pub(super) fn is_eve(asset: &ParsedAsset) -> bool {
     matches!(
         asset,
-        ParsedAsset::Did(_)
-            | ParsedAsset::Cat(Cat {
-                lineage_proof: None,
-                ..
-            })
+        ParsedAsset::Did(Did {
+            proof: Proof::Eve(_),
+            ..
+        }) | ParsedAsset::Cat(Cat {
+            lineage_proof: None,
+            ..
+        })
     )
 }
 
@@ -80,14 +82,29 @@ pub(super) fn check_did(
     did: &Did,
     solution: NodePtr,
 ) -> Result<bool, DriverError> {
-    let Proof::Eve(proof) = did.proof else {
-        return Ok(false);
-    };
     let sol = SingletonSolution::<NodePtr>::from_clvm(ctx, solution)?;
+    let valid_parent = match did.proof {
+        Proof::Eve(proof) => {
+            proof.parent_amount == 0 && did.coin.parent_coin_info == did.info.launcher_id
+        }
+        Proof::Lineage(proof) => {
+            let hash = SingletonArgs::curry_tree_hash(
+                did.info.launcher_id,
+                proof.parent_inner_puzzle_hash.into(),
+            );
+            proof.parent_amount == 1
+                && Coin::new(
+                    proof.parent_parent_coin_info,
+                    hash.into(),
+                    proof.parent_amount,
+                )
+                .coin_id()
+                    == did.coin.parent_coin_info
+        }
+    };
     Ok(did.coin.amount == 1
         && sol.amount == 1
-        && proof.parent_amount == 0
-        && did.coin.parent_coin_info == did.info.launcher_id
+        && valid_parent
         && did.info.recovery_list_hash.is_none()
         && did.info.num_verifications_required == 1
         && did.info.metadata == HashedPtr::NIL
@@ -100,6 +117,17 @@ pub(in crate::clear_signing) fn did_child(
     did: &Did,
     output: CreateCoin<NodePtr>,
 ) -> Result<ParsedChild, DriverError> {
+    if output.amount == 0
+        && output.puzzle_hash == SINGLETON_LAUNCHER_HASH.into()
+        && matches!(did.proof, Proof::Lineage(_))
+    {
+        let memos = charge_and_parse_memos(reveals, ctx, output, false)?;
+        return Ok(ParsedChild {
+            asset: ParsedAsset::Xch(Coin::new(did.coin.coin_id(), output.puzzle_hash, 0)),
+            memos,
+            transfer_type: TransferType::Sent,
+        });
+    }
     let Memos::Some(memos) = output.memos else {
         return Err(invalid());
     };
@@ -134,11 +162,16 @@ pub(in crate::clear_signing) fn did_child(
 
 #[derive(Default)]
 pub(super) struct Links {
+    delegated: HashMap<Bytes32, Vec<Condition>>,
     concurrent: HashMap<Bytes32, Vec<Bytes32>>,
     announcements: HashSet<(Bytes32, Bytes32)>,
 }
 
 impl Links {
+    pub(super) fn record_delegated(&mut self, asset: &ParsedAsset, conditions: Vec<Condition>) {
+        self.delegated.insert(asset.coin().coin_id(), conditions);
+    }
+
     pub(super) fn record(&mut self, id: Bytes32, conditions: &[Condition]) {
         for condition in conditions {
             match condition {
@@ -153,13 +186,15 @@ impl Links {
         }
     }
 
-    fn did_launcher(
+    fn launcher(
         &self,
         ctx: &mut SpendContext,
         reveals: &mut Reveals,
-        did: &Did,
+        eve: Coin,
+        launcher_id: Bytes32,
+        proof: Proof,
     ) -> Result<Coin, DriverError> {
-        let Proof::Eve(proof) = did.proof else {
+        let Proof::Eve(proof) = proof else {
             return Err(invalid());
         };
         let launcher = Coin::new(
@@ -170,15 +205,17 @@ impl Links {
         let id = launcher.coin_id();
         let reveal = *reveals
             .coin_spend(id)
-            .ok_or_else(|| DriverError::Custom(format!("missing DID launcher {id:?}")))?;
+            .ok_or_else(|| DriverError::Custom(format!("missing singleton launcher {id:?}")))?;
         reveals.budget_mut().charge_tree(ctx, reveal.solution)?;
         let solution = ctx.alloc(&LauncherSolution {
-            singleton_puzzle_hash: did.coin.puzzle_hash,
-            amount: did.coin.amount,
+            singleton_puzzle_hash: eve.puzzle_hash,
+            amount: eve.amount,
             key_value_list: (),
         })?;
         let hash = ctx.tree_hash(solution);
-        if id != did.info.launcher_id
+        if id != launcher_id
+            || id != eve.parent_coin_info
+            || proof.parent_amount != 0
             || reveal.coin != launcher
             || ctx.tree_hash(reveal.solution) != hash
         {
@@ -189,7 +226,7 @@ impl Links {
             .contains(&(launcher.parent_coin_info, announcement_id(id, hash)))
         {
             return Err(DriverError::Custom(format!(
-                "funding does not assert the DID launcher announcement for {id:?}"
+                "funding does not assert the singleton launcher announcement for {id:?}"
             )));
         }
         Ok(launcher)
@@ -202,6 +239,7 @@ impl Links {
         tx: &mut WalletTransaction,
         destinations: &HashSet<Bytes32>,
         removals: &HashSet<Bytes32>,
+        assertions: &mut indexmap::IndexSet<Bytes32>,
     ) -> Result<(), DriverError> {
         if self
             .concurrent
@@ -213,7 +251,11 @@ impl Links {
                 "missing concurrent wallet spend".into(),
             ));
         }
-        let Some(first) = tx.committed_spends.iter().find(|s| is_eve(&s.asset)) else {
+        let Some(first) = tx
+            .committed_spends
+            .iter()
+            .find(|s| is_eve(&s.asset) || matches!(s.asset, ParsedAsset::Did(_)))
+        else {
             return Ok(());
         };
         // Sage links all signed inputs in a ring. Do not let a separate signed
@@ -221,6 +263,9 @@ impl Links {
         let start = first.asset.coin().coin_id();
         let mut id = start;
         let mut seen = HashSet::new();
+        if tx.committed_spends.len() == 1 && self.concurrent.is_empty() && !is_eve(&first.asset) {
+            seen.insert(start);
+        }
         while seen.insert(id) {
             let Some([next]) = self.concurrent.get(&id).map(Vec::as_slice) else {
                 return Err(DriverError::Custom(format!(
@@ -245,6 +290,17 @@ impl Links {
             ));
         }
 
+        if tx.committed_spends.iter().any(|s| {
+            matches!(
+                s.asset,
+                ParsedAsset::Did(Did {
+                    proof: Proof::Lineage(_),
+                    ..
+                })
+            )
+        }) {
+            return self.verify_did_action(ctx, reveals, tx, destinations, removals, assertions);
+        }
         let mut funding = HashMap::new();
         let mut launchers = HashSet::new();
         for spend in &tx.committed_spends {
@@ -264,7 +320,8 @@ impl Links {
             let (source, owner) = match &spend.asset {
                 ParsedAsset::Cat(cat) => (cat.coin, cat.info.p2_puzzle_hash),
                 ParsedAsset::Did(did) => {
-                    let launcher = self.did_launcher(ctx, reveals, did)?;
+                    let launcher =
+                        self.launcher(ctx, reveals, did.coin, did.info.launcher_id, did.proof)?;
                     if !launchers.insert(launcher.coin_id()) {
                         return Err(invalid());
                     }
@@ -324,4 +381,176 @@ fn trusted_output(
         && child.memos.clawback.is_none()
         && child.memos.p2_puzzle_hash == owner
         && destinations.contains(&owner)
+}
+
+// No other signed actions can supply a missing approval, fund the fee or
+// explain additional outputs of the DID. Changes to recovery and metadata,
+// multiple mints and arbitrary delegated announcements remain unsupported.
+impl Links {
+    fn verify_did_action(
+        &self,
+        ctx: &mut SpendContext,
+        reveals: &mut Reveals,
+        tx: &mut WalletTransaction,
+        destinations: &HashSet<Bytes32>,
+        removals: &HashSet<Bytes32>,
+        assertions: &mut indexmap::IndexSet<Bytes32>,
+    ) -> Result<(), DriverError> {
+        let mut issuer = None;
+        let has_mint = tx
+            .committed_spends
+            .iter()
+            .any(|s| matches!(s.asset, ParsedAsset::Nft(_)));
+        let mut mint = None;
+        let invalid = || {
+            DriverError::Custom("cannot verify DID transfer or NFT mint inputs and outputs".into())
+        };
+        for s in &tx.committed_spends {
+            let coin = s.asset.coin();
+            let conditions = &self.delegated[&coin.coin_id()];
+            if !conditions.iter().all(|c| match c {
+                Condition::CreateCoin(_)
+                | Condition::AssertConcurrentSpend(_)
+                | Condition::Remark(_)
+                | Condition::AssertBeforeSecondsAbsolute(_)
+                | Condition::ReserveFee(_) => true,
+                Condition::CreatePuzzleAnnouncement(_)
+                | Condition::AssertPuzzleAnnouncement(_)
+                | Condition::AssertCoinAnnouncement(_) => {
+                    matches!(s.asset, ParsedAsset::Did(_)) && has_mint
+                }
+                Condition::TransferNft(_) => matches!(s.asset, ParsedAsset::Nft(_)),
+                _ => false,
+            }) {
+                return Err(DriverError::Custom(
+                    "unsupported delegated condition in DID transaction".into(),
+                ));
+            }
+            if s.children.iter().any(|c| {
+                c.transfer_type != TransferType::Sent
+                    || c.memos.clawback.is_some()
+                    || c.memos.fixed_conditions.is_some()
+                    || removals.contains(&c.asset.coin().coin_id())
+                        && !matches!(s.asset, ParsedAsset::Did(_))
+            }) {
+                return Err(invalid());
+            }
+            match &s.asset {
+                ParsedAsset::Xch(_)
+                    if destinations.contains(&coin.puzzle_hash)
+                        && s.children
+                            .iter()
+                            .all(|c| destinations.contains(&c.asset.coin().puzzle_hash)) => {}
+                ParsedAsset::Did(did)
+                    if !is_eve(&s.asset)
+                        && issuer.is_none()
+                        && destinations.contains(&did.info.p2_puzzle_hash) =>
+                {
+                    issuer = Some((did, s));
+                }
+                ParsedAsset::Nft(nft) if mint.is_none() => mint = Some((nft, s)),
+                _ => return Err(invalid()),
+            }
+        }
+        let (did, spend) = issuer.ok_or_else(invalid)?;
+        let mut children = spend.children.iter().filter_map(|c| {
+            if let ParsedAsset::Did(did) = &c.asset {
+                Some(did)
+            } else {
+                None
+            }
+        });
+        let child = children.next().ok_or_else(invalid)?;
+        if children.next().is_some()
+            || removals.contains(&child.coin.coin_id())
+            || spend.children.len() != 1 + usize::from(mint.is_some())
+            || removals.len() != tx.committed_spends.len() + usize::from(mint.is_some())
+        {
+            return Err(invalid());
+        }
+        let Some((nft, nft_spend)) = mint else {
+            return Ok(());
+        };
+        let launcher = self.launcher(ctx, reveals, nft.coin, nft.info.launcher_id, nft.proof)?;
+        let [output] = nft_spend.children.as_slice() else {
+            return Err(invalid());
+        };
+        let ParsedAsset::Nft(assigned) = &output.asset else {
+            return Err(invalid());
+        };
+        let sol = SingletonSolution::<NodePtr>::from_clvm(
+            ctx,
+            reveals
+                .coin_spend(nft.coin.coin_id())
+                .ok_or_else(invalid)?
+                .solution,
+        )?;
+        if launcher.parent_coin_info != did.coin.coin_id()
+            || !spend
+                .children
+                .iter()
+                .any(|c| c.asset == ParsedAsset::Xch(launcher))
+            || !destinations.contains(&child.info.p2_puzzle_hash)
+            || nft.info.p2_puzzle_hash != did.info.p2_puzzle_hash
+            || nft.info.current_owner.is_some()
+            || assigned.info.current_owner != Some(did.info.launcher_id)
+            || assigned.info.p2_puzzle_hash != output.memos.p2_puzzle_hash
+            || assigned.coin.amount != 1
+            || nft.coin.amount != 1
+            || sol.amount != 1
+        {
+            return Err(invalid());
+        }
+        let approval_error = || {
+            DriverError::Custom("missing or inconsistent DID approval for NFT assignment".into())
+        };
+        let mut transfers = self.delegated[&nft.coin.coin_id()]
+            .iter()
+            .filter_map(Condition::as_transfer_nft);
+        let transfer = transfers.next().ok_or_else(approval_error)?;
+        if transfers.next().is_some()
+            || transfer.launcher_id != Some(did.info.launcher_id)
+            || transfer.singleton_inner_puzzle_hash != Some(did.info.inner_puzzle_hash().into())
+            || !transfer.trade_prices.is_empty()
+        {
+            return Err(approval_error());
+        }
+        let assignment = crate::assignment_puzzle_announcement_id(nft.coin.puzzle_hash, transfer);
+        let approval = announcement_id(did.coin.puzzle_hash, nft.info.launcher_id);
+        let mut announced = false;
+        let mut asserted = false;
+        for c in &self.delegated[&did.coin.coin_id()] {
+            match c {
+                Condition::CreatePuzzleAnnouncement(c) => {
+                    // The SDK can emit this once for minting and again for assignment.
+                    if c.message.as_ref() != nft.info.launcher_id.as_ref() {
+                        return Err(approval_error());
+                    }
+                    announced = true;
+                }
+                Condition::AssertPuzzleAnnouncement(c) => {
+                    if c.announcement_id != assignment {
+                        return Err(approval_error());
+                    }
+                    asserted = true;
+                }
+                _ => {}
+            }
+        }
+        if !announced
+            || !asserted
+            || !assertions.swap_remove(&approval)
+            || !assertions.swap_remove(&assignment)
+            || !assertions.is_empty()
+        {
+            return Err(approval_error());
+        }
+        tx.did_nft_mints.push(DidNftMint {
+            did_launcher_id: did.info.launcher_id,
+            nft_launcher_id: nft.info.launcher_id,
+        });
+        tx.unsupported_coin_ids
+            .retain(|id| *id != nft.info.launcher_id);
+        Ok(())
+    }
 }

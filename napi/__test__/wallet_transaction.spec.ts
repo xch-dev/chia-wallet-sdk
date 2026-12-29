@@ -2,7 +2,7 @@ import test from "ava";
 
 import {
   AggSigConstants,
-  Action, Relation, Spends,
+  Action, Constants, Id, Relation, Spends, TransferNftById,
   ClearSigningLimits,
   Clvm,
   parseWalletTransaction,
@@ -121,3 +121,45 @@ for (const did of [true, false]) {
     sim.spendCoins(bundle, [alice.sk]);
   });
 }
+
+test("a DID mint identifies the issuer and consumed NFT launcher", (t) => {
+  const sim = new Simulator();
+  const clvm = new Clvm();
+  const alice = sim.bls(100n);
+  const spend = (inputs: Spends, actions: Action[]) => {
+    const prepared = inputs.prepare(inputs.apply(actions), Relation.AssertConcurrent);
+    for (const s of prepared.pendingSpends()) {
+      prepared.insert(s.coin().coinId(), clvm.standardSpend(alice.pk, clvm.delegatedSpend(s.conditions())));
+    }
+    return prepared.spend();
+  };
+  const creation = new Spends(clvm, alice.puzzleHash);
+  creation.addXch(alice.coin);
+  const outputs = spend(creation, [Action.createEmptyDid()]);
+  sim.spendCoins(clvm.coinSpends(), [alice.sk]);
+  const did = outputs.did(Id.new(0n));
+  const id = Id.existing(did.info.launcherId);
+  const mint = new Spends(clvm, alice.puzzleHash);
+  mint.addDid(did);
+  mint.addXch(outputs.xch()[0]);
+  const minted = spend(mint, [
+    Action.mintNft(clvm, clvm.nil(), Constants.nftMetadataUpdaterDefaultHash(), alice.puzzleHash, 250, 1n, id),
+    Action.updateNft(Id.new(0n), [], new TransferNftById(id, [])),
+    Action.fee(7n),
+  ]);
+  const nft = minted.nft(Id.new(0n));
+  const bundle = clvm.coinSpends();
+  const parse = (spends: typeof bundle) => parseWalletTransaction(
+    clvm, spends, sim.aggSigConstants(), [alice.pk], [alice.puzzleHash], new Reveals(clvm),
+  );
+  const tx = parse(bundle);
+  t.deepEqual(tx.unsupportedCoinIds, []);
+  t.deepEqual(tx.unmatchedAssertions, []);
+  t.is(tx.didNftMints.length, 1);
+  t.deepEqual(tx.didNftMints[0].didLauncherId, did.info.launcherId);
+  t.deepEqual(tx.didNftMints[0].nftLauncherId, nft.info.launcherId);
+  t.deepEqual(nft.info.currentOwner, did.info.launcherId);
+  t.is(tx.reservedFee, 7n);
+  t.throws(() => parse(bundle.filter((s) => !s.coin.coinId().equals(nft.info.launcherId))));
+  sim.spendCoins(bundle, [alice.sk]);
+});

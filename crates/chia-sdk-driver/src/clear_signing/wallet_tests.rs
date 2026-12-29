@@ -1575,3 +1575,286 @@ fn did_launch_requires_the_funding_announcement() -> anyhow::Result<()> {
     sim.spend_coins(bundle, &[alice.sk])?;
     Ok(())
 }
+
+fn existing_did(
+    sim: &mut Simulator,
+    ctx: &mut SpendContext,
+    alice: &BlsPairWithCoin,
+) -> anyhow::Result<crate::Did> {
+    let layer = StandardLayer::new(alice.pk);
+    let (conditions, did) = Launcher::new(alice.coin.coin_id(), 0)
+        .with_singleton_amount(1)
+        .create_did(ctx, None, 1, crate::HashedPtr::NIL, &layer)?;
+    layer.spend(ctx, alice.coin, conditions)?;
+    sim.spend_coins(ctx.take(), slice::from_ref(&alice.sk))?;
+    Ok(did)
+}
+
+#[rstest]
+fn did_transfer_verifies_destination_and_lineage(#[values(0, 7)] fee: u64) -> anyhow::Result<()> {
+    use crate::{Action, Id, Relation, Spends};
+    use chia_puzzle_types::{Proof, singleton::SingletonSolution};
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let did = existing_did(&mut sim, ctx, &alice)?;
+    let id = Id::Existing(did.info.launcher_id);
+    let destination = Bytes32::new([7; 32]);
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(did);
+    if fee > 0 {
+        spends.add(sim.new_coin(alice.puzzle_hash, 100));
+    }
+    let hint = ctx.hint(destination)?;
+    let deltas = spends.apply(
+        ctx,
+        &[Action::fee(fee), Action::send(id, destination, 1, hint)],
+    )?;
+    let outputs = spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap::indexmap! {alice.puzzle_hash=>alice.pk},
+    )?;
+    let bundle = ctx.take();
+    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
+    assert!(tx.unsupported_coin_ids.is_empty());
+    assert!(tx.did_nft_mints.is_empty() && tx.did_launcher_ids.is_empty());
+    assert_eq!(tx.reserved_fee, fee);
+    assert_eq!(tx.bundle_fee, Some(fee.into()));
+    assert_eq!(tx.change_coin_ids.len(), usize::from(fee != 0));
+    let child = outputs.dids[&id];
+    assert_eq!(child.info.p2_puzzle_hash, destination);
+    assert!(!tx.change_coin_ids.contains(&child.coin.coin_id()));
+    assert!(tx.committed_spends.iter().any(
+        |s| s.asset == ParsedAsset::Did(did) && s.children[0].asset == ParsedAsset::Did(child)
+    ));
+    let flow=tx.asset_flows.iter().find(|f| matches!(f.asset,ClearSigningAsset::Did{launcher_id} if launcher_id==did.info.launcher_id)).unwrap();
+    assert_eq!(
+        (flow.input_amount, flow.output_amount, flow.issued_amount),
+        (1, 1, 0)
+    );
+    assert!(tx.asset_flows.iter().all(|f| f.unaccounted_amount == 0));
+    let mut altered = bundle.clone();
+    let input = altered.iter_mut().find(|s| s.coin == did.coin).unwrap();
+    let ptr = ctx.alloc(&input.solution)?;
+    let mut solution: SingletonSolution<NodePtr> = ctx.extract(ptr)?;
+    let Proof::Lineage(ref mut proof) = solution.lineage_proof else {
+        unreachable!()
+    };
+    proof.parent_inner_puzzle_hash = Bytes32::default();
+    input.solution = ctx.serialize(&solution)?;
+    assert!(
+        !parse(ctx, &altered, &alice, Reveals::default())
+            .is_ok_and(|tx| tx.unsupported_signing_coin_ids.is_empty())
+    );
+    sim.spend_coins(bundle, &[alice.sk])?;
+    Ok(())
+}
+
+#[rstest]
+fn did_mint_checks_issuer_owner_and_custody(
+    #[values(false, true)] external: bool,
+    #[values(0, 7)] fee: u64,
+) -> anyhow::Result<()> {
+    use crate::{Action, Id, Relation, Spends, TransferNftById};
+    use chia_puzzle_types::{Proof, singleton::SingletonSolution};
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let did = existing_did(&mut sim, ctx, &alice)?;
+    let id = Id::Existing(did.info.launcher_id);
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(did);
+    spends.add(sim.new_coin(alice.puzzle_hash, 100));
+    let recipient = if external {
+        Bytes32::new([7; 32])
+    } else {
+        alice.puzzle_hash
+    };
+    let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+    let updater: Bytes32 = if external {
+        chia_puzzles::NFT_METADATA_UPDATER_DEFAULT_HASH.into()
+    } else {
+        #[cfg(feature = "action-layer")]
+        let hash = chia_sdk_types::puzzles::ANY_METADATA_UPDATER_HASH.into();
+        #[cfg(not(feature = "action-layer"))]
+        let hash = Bytes32::new([5; 32]);
+        hash
+    };
+    let royalty = Bytes32::new([8; 32]);
+    let mut actions = vec![
+        Action::fee(fee),
+        Action::mint_nft_from_did(id, metadata, updater, royalty, 250, 1),
+        Action::update_nft(
+            Id::New(1),
+            vec![],
+            Some(TransferNftById::new(Some(id), vec![])),
+        ),
+    ];
+    if external {
+        actions.push(Action::send(Id::New(1), recipient, 1, ctx.hint(recipient)?));
+    }
+    let deltas = spends.apply(ctx, &actions)?;
+    let outputs = spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap::indexmap! {alice.puzzle_hash=>alice.pk},
+    )?;
+    let bundle = ctx.take();
+    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
+    let nft = outputs.nfts[&Id::New(1)];
+    assert_eq!(nft.info.current_owner, Some(did.info.launcher_id));
+    assert_eq!(nft.info.p2_puzzle_hash, recipient);
+    assert!(tx.unsupported_coin_ids.is_empty() && tx.unmatched_assertions.is_empty());
+    assert_eq!(
+        tx.did_nft_mints,
+        [crate::DidNftMint {
+            did_launcher_id: did.info.launcher_id,
+            nft_launcher_id: nft.info.launcher_id
+        }]
+    );
+    assert_eq!(tx.committed_spends.len(), 3);
+    assert_eq!(tx.bundle_fee, Some(fee.into()));
+    assert_eq!(tx.reserved_fee, fee);
+    assert_eq!(tx.change_coin_ids.len(), if external { 2 } else { 3 });
+    assert_eq!(tx.change_coin_ids.contains(&nft.coin.coin_id()), !external);
+    assert!(!tx.change_coin_ids.contains(&nft.info.launcher_id));
+    assert!(
+        tx.committed_spends
+            .iter()
+            .flat_map(|s| &s.children)
+            .any(|c| c.asset == ParsedAsset::Nft(nft))
+    );
+    assert_eq!(tx.asset_flows.len(), 3);
+    for f in &tx.asset_flows {
+        assert_eq!(f.unaccounted_amount, 0);
+        let amounts = match f.asset {
+            ClearSigningAsset::Xch => (100, 99 - u128::from(fee), 0, 1),
+            ClearSigningAsset::Did { launcher_id } if launcher_id == did.info.launcher_id => {
+                (1, 1, 0, 0)
+            }
+            ClearSigningAsset::Nft {
+                launcher_id,
+                metadata: m,
+                metadata_updater_puzzle_hash,
+                royalty_puzzle_hash,
+                royalty_basis_points: 250,
+            } if launcher_id == nft.info.launcher_id
+                && m == metadata
+                && metadata_updater_puzzle_hash == updater
+                && royalty_puzzle_hash == royalty =>
+            {
+                (0, 1, 1, 0)
+            }
+            _ => panic!("unexpected flow {f:?}"),
+        };
+        assert_eq!(
+            (
+                f.input_amount,
+                f.output_amount,
+                f.issued_amount,
+                f.melted_amount
+            ),
+            amounts
+        );
+    }
+    for i in 0..bundle.len() {
+        let mut incomplete = bundle.clone();
+        incomplete.remove(i);
+        assert!(parse(ctx, &incomplete, &alice, Reveals::default()).is_err());
+    }
+    let mut altered = bundle.clone();
+    let eve = altered
+        .iter_mut()
+        .find(|s| s.coin.parent_coin_info == nft.info.launcher_id)
+        .unwrap();
+    let ptr = ctx.alloc(&eve.solution)?;
+    let mut solution: SingletonSolution<NodePtr> = ctx.extract(ptr)?;
+    let Proof::Eve(ref mut proof) = solution.lineage_proof else {
+        unreachable!()
+    };
+    proof.parent_parent_coin_info = Bytes32::default();
+    eve.solution = ctx.serialize(&solution)?;
+    assert!(parse(ctx, &altered, &alice, Reveals::default()).is_err());
+    sim.spend_coins(bundle, &[alice.sk])?;
+    Ok(())
+}
+
+#[test]
+fn did_transfer_blocks_unexplained_authority() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let did = existing_did(&mut sim, ctx, &alice)?;
+    for extra in [
+        Conditions::new().create_puzzle_announcement(vec![1; 32].into()),
+        Conditions::new().create_coin(Bytes32::new([8; 32]), 0, Memos::None),
+        Conditions::new().create_coin(chia_puzzles::SINGLETON_LAUNCHER_HASH.into(), 0, Memos::None),
+    ] {
+        let _ = did.transfer(ctx, &StandardLayer::new(alice.pk), alice.puzzle_hash, extra)?;
+        let bundle = ctx.take();
+        assert!(parse(ctx, &bundle, &alice, Reveals::default()).is_err());
+    }
+    Ok(())
+}
+
+#[rstest]
+#[case::missing_approval(0, "DID approval")]
+#[case::missing_assignment(1, "DID approval")]
+#[case::missing_solution_commitment(2, "launcher announcement")]
+#[case::extra_announcement(3, "DID approval")]
+fn did_mint_rejects_incomplete_authorizations(
+    #[case] change: u8,
+    #[case] expected: &str,
+) -> anyhow::Result<()> {
+    use crate::{Action, Id, Relation, SpendKind, Spends, TransferNftById};
+    use chia_sdk_types::Condition;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let did = existing_did(&mut sim, ctx, &alice)?;
+    let id = Id::Existing(did.info.launcher_id);
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(did);
+    spends.add(sim.new_coin(alice.puzzle_hash, 1));
+    let deltas = spends.apply(
+        ctx,
+        &[
+            Action::mint_empty_nft_from_did(id),
+            Action::update_nft(
+                Id::New(0),
+                vec![],
+                Some(TransferNftById::new(Some(id), vec![])),
+            ),
+        ],
+    )?;
+    let issuer = spends.dids.get_mut(&id).unwrap().last_mut()?;
+    let SpendKind::Conditions(c) = &mut issuer.kind else {
+        unreachable!()
+    };
+    let original = std::mem::take(c).finish();
+    let mut conditions = Conditions::new().extend(original.into_iter().filter(|c| {
+        !matches!(
+            (change, c),
+            (0, Condition::CreatePuzzleAnnouncement(_))
+                | (1, Condition::AssertPuzzleAnnouncement(_))
+                | (2, Condition::AssertCoinAnnouncement(_))
+        )
+    }));
+    if change == 3 {
+        conditions = conditions.create_puzzle_announcement(vec![1; 32].into());
+    }
+    c.add_conditions(conditions);
+    let _ = spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap::indexmap! {alice.puzzle_hash=>alice.pk},
+    )?;
+    let bundle = ctx.take();
+    let error = parse(ctx, &bundle, &alice, Reveals::default()).unwrap_err();
+    assert!(error.to_string().contains(expected), "{error}");
+    Ok(())
+}
