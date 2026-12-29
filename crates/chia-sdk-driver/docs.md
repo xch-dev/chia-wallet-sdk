@@ -95,8 +95,14 @@ produces a preview. Never use the parser to authorize a signature automatically.
 - Block signing on any error, any entry in `unsupported_signing_coin_ids`, or any wallet
   authorization that cannot be verified. Show the failure and allow cancellation. Never
   retry with fewer spends, no keys, relaxed limits or a blind signing prompt.
-- A caller such as Sage can show additional context for unsupported inputs, including DIDs,
-  options, issuance, NFT mint provenance or metadata updates, custom custody, recovery and
+- Supply every concurrently asserted input. For launches, use a single ring of standard wallet
+  spends linked by concurrent spend assertions. The verifier checks the exact reserved fee, funding
+  and trusted change. It accepts a single-coin genesis-by-coin-ID CAT issuance or an empty one-mojo
+  DID with a zero-mojo launcher. Include the unsigned launcher and exclude its `did_launcher_ids`
+  entry from final outputs. The new asset's issued amount equals the XCH converted. Both the
+  funding spend and the first asset spend must match the actual wallet signature requests.
+- A caller such as Sage can show additional context for unsupported inputs, including DID state
+  changes, options, revocable or repeat issuance, NFT mint provenance or metadata updates, custom custody, recovery and
   authority changes. Delegated puzzle announcements may authorize other coins and are
   unsupported, as are nonstandard short NFT ownership conditions. Pre-split outputs alone
   cannot establish future offer terms. Keep these

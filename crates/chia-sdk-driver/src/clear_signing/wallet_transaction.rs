@@ -261,7 +261,7 @@ pub fn parse_wallet_transaction(
     tx.earliest_time = checked.facts.actual_earliest_time();
     tx.expiration_time = checked.facts.actual_expiration_time();
     tx.reserved_fee = checked.reserved_fee;
-    links.verify(ctx, &reveals, &mut tx, &destinations, &spent)?;
+    links.verify(ctx, &mut reveals, &mut tx, &destinations, &spent)?;
     let mut assertions = checked.facts.asserted_puzzle_announcements;
     // Also check disclosed fixed paths, even if the spend is withheld.
     for spend in tx.committed_spends.iter().chain(&tx.preview_spends) {
@@ -485,7 +485,7 @@ fn parse_wallet_spend(
             return Ok(None);
         }
         let supported = match &result.asset {
-            ParsedAsset::Cat(cat) => launch::check_cat(ctx, cat, solution, &conditions)?,
+            ParsedAsset::Cat(cat) => launch::check_cat(ctx, reveals, cat, solution, &conditions)?,
             ParsedAsset::Did(_) => conditions.iter().all(|c| {
                 matches!(
                     c,

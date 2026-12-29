@@ -38,12 +38,18 @@ pub(super) fn is_eve(asset: &ParsedAsset) -> bool {
 // parameters nor an arbitrary TAIL's behavior are fixed by the p2 signature.
 pub(super) fn check_cat(
     ctx: &SpendContext,
+    reveals: &mut Reveals,
     cat: &Cat,
     solution: NodePtr,
     conditions: &[Condition],
 ) -> Result<bool, DriverError> {
     let coin = cat.coin;
     let sol = CatSolution::<NodePtr>::from_clvm(ctx, solution)?;
+    for c in conditions {
+        if let Condition::RunCatTail(tail) = c {
+            reveals.budget_mut().charge_tree(ctx, tail.program)?;
+        }
+    }
     let Some(tail) = crate::parse_run_cat_tail(ctx, conditions)? else {
         return Ok(false);
     };
@@ -132,7 +138,7 @@ impl Links {
         for condition in conditions {
             match condition {
                 Condition::AssertConcurrentSpend(c) => {
-                    self.concurrent.entry(id).or_default().push(c.coin_id)
+                    self.concurrent.entry(id).or_default().push(c.coin_id);
                 }
                 Condition::AssertCoinAnnouncement(c) => {
                     self.announcements.insert((id, c.announcement_id));
@@ -145,7 +151,7 @@ impl Links {
     fn did_launcher(
         &self,
         ctx: &mut SpendContext,
-        reveals: &Reveals,
+        reveals: &mut Reveals,
         did: &Did,
     ) -> Result<Coin, DriverError> {
         let Proof::Eve(proof) = did.proof else {
@@ -157,7 +163,8 @@ impl Links {
             0,
         );
         let id = launcher.coin_id();
-        let reveal = reveals.coin_spend(id).ok_or_else(invalid)?;
+        let reveal = *reveals.coin_spend(id).ok_or_else(invalid)?;
+        reveals.budget_mut().charge_tree(ctx, reveal.solution)?;
         let solution = ctx.alloc(&LauncherSolution {
             singleton_puzzle_hash: did.coin.puzzle_hash,
             amount: did.coin.amount,
@@ -179,16 +186,16 @@ impl Links {
     pub(super) fn verify(
         self,
         ctx: &mut SpendContext,
-        reveals: &Reveals,
+        reveals: &mut Reveals,
         tx: &mut WalletTransaction,
         destinations: &HashSet<Bytes32>,
-        spent: &HashSet<Bytes32>,
+        removals: &HashSet<Bytes32>,
     ) -> Result<(), DriverError> {
         if self
             .concurrent
             .values()
             .flatten()
-            .any(|id| !spent.contains(id))
+            .any(|id| !removals.contains(id))
         {
             return Err(DriverError::Custom(
                 "missing concurrent wallet spend".into(),
@@ -243,14 +250,15 @@ impl Links {
                 }
                 _ => return Err(invalid()),
             };
-            if funding.remove(&source) != Some(owner) || !trusted_output(spend, destinations, spent)
+            if funding.remove(&source) != Some(owner)
+                || !trusted_output(spend, destinations, removals)
             {
                 return Err(invalid());
             }
         }
         if funding.keys().any(|coin| {
-            !destinations.contains(&coin.puzzle_hash) || spent.contains(&coin.coin_id())
-        }) || spent.len() != seen.len() + launchers.len()
+            !destinations.contains(&coin.puzzle_hash) || removals.contains(&coin.coin_id())
+        }) || removals.len() != seen.len() + launchers.len()
         {
             return Err(invalid());
         }
@@ -262,7 +270,7 @@ impl Links {
 fn trusted_output(
     spend: &WalletSpend,
     destinations: &HashSet<Bytes32>,
-    spent: &HashSet<Bytes32>,
+    removals: &HashSet<Bytes32>,
 ) -> bool {
     let [child] = spend.children.as_slice() else {
         return false;
@@ -274,7 +282,7 @@ fn trusted_output(
         _ => return false,
     };
     coin.amount == spend.asset.coin().amount
-        && !spent.contains(&coin.coin_id())
+        && !removals.contains(&coin.coin_id())
         && child.transfer_type == TransferType::Sent
         && child.memos.clawback.is_none()
         && child.memos.p2_puzzle_hash == owner

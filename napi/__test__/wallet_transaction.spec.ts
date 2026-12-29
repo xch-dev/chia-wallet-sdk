@@ -2,6 +2,7 @@ import test from "ava";
 
 import {
   AggSigConstants,
+  Action, Relation, Spends,
   ClearSigningLimits,
   Clvm,
   parseWalletTransaction,
@@ -76,3 +77,47 @@ test("unrecognized inputs only block signing for requested keys", (t) => {
     t.is(tx.committedSpends.length, 1);
   }
 });
+
+for (const did of [true, false]) {
+  test(`wallet launch verifies ${did ? "DID" : "CAT"} and excludes intermediates`, (t) => {
+    const sim = new Simulator();
+    const clvm = new Clvm();
+    const alice = sim.bls(1000n);
+    const spends = new Spends(clvm, alice.puzzleHash);
+    spends.addXch(alice.coin);
+    const prepared = spends.prepare(
+      spends.apply([Action.fee(10n), did ? Action.createEmptyDid() : Action.singleIssueCat(null, 100n)]),
+      Relation.AssertConcurrent,
+    );
+    for (const spend of prepared.pendingSpends()) {
+      prepared.insert(spend.coin().coinId(), clvm.standardSpend(alice.pk, clvm.delegatedSpend(spend.conditions())));
+    }
+    const outputs = prepared.spend();
+    const bundle = clvm.coinSpends();
+    const parse = (trusted: Buffer[]) => parseWalletTransaction(
+      clvm, bundle, sim.aggSigConstants(), [alice.pk], trusted, new Reveals(clvm),
+    );
+    t.throws(() => parse([]));
+    const tx = parse([alice.puzzleHash]);
+    t.is(tx.committedSpends.length, 2);
+    t.deepEqual(tx.unsupportedCoinIds, []);
+    t.deepEqual(tx.unsupportedSigningCoinIds, []);
+    t.is(tx.reservedFee, 10n);
+    t.is(tx.bundleFee, 10n);
+    const flow = tx.assetFlows.find((f) => !f.asset.isXch())!;
+    t.is(flow.issuedAmount, did ? 1n : 100n);
+    t.is(flow.outputAmount, flow.issuedAmount);
+    t.true(tx.assetFlows.every((f) => f.unaccountedAmount === 0n));
+    if (did) {
+      const minted = outputs.did(outputs.dids()[0]);
+      const eve = tx.committedSpends.find((s) => s.asset.asDid() !== null)!;
+      t.deepEqual(tx.didLauncherIds, [minted.info.launcherId]);
+      t.deepEqual(flow.asset.asDid(), minted.info.launcherId);
+      t.deepEqual(eve.children[0].asset.asDid()?.coin.coinId(), minted.coin.coinId());
+    } else {
+      t.deepEqual(tx.didLauncherIds, []);
+      t.deepEqual(flow.asset.asCat()?.assetId, outputs.cat(outputs.cats()[0])[0].info.assetId);
+    }
+    sim.spendCoins(bundle, [alice.sk]);
+  });
+}

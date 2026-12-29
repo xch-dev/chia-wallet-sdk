@@ -1110,7 +1110,7 @@ fn signed_launch_verifies_the_exact_eve(
             .any(|r| matches!(r, RequiredSignature::Bls(sig)
         if sig.public_key == alice.pk && sig.appended_info.as_slice() == eve.as_ref()))
     );
-    for mut supplied in [bundle.clone(), bundle.iter().rev().cloned().collect()] {
+    for supplied in [bundle.clone(), bundle.iter().rev().cloned().collect()] {
         let tx = parse(ctx, &supplied, &alice, Reveals::default())?;
         assert_eq!(tx.committed_spends.len(), 2);
         assert!(tx.unsupported_coin_ids.is_empty());
@@ -1169,8 +1169,37 @@ fn signed_launch_verifies_the_exact_eve(
             )
             .is_err()
         );
-        supplied.remove(0);
-        assert!(parse(ctx, &supplied, &alice, Reveals::default()).is_err());
+    }
+    for missing in 0..bundle.len() {
+        let mut partial = bundle.clone();
+        partial.remove(missing);
+        assert!(parse(ctx, &partial, &alice, Reveals::default()).is_err());
+    }
+    // The outer solution is unsigned. A different launcher solution or a
+    // purported different CAT ring must never make it into the summary.
+    let mut changed = bundle.clone();
+    if let Some(did) = outputs.dids.get(&id) {
+        let launcher = changed
+            .iter_mut()
+            .find(|s| s.coin.coin_id() == did.info.launcher_id)
+            .unwrap();
+        let ptr = ctx.alloc(&launcher.solution)?;
+        let mut solution: chia_puzzle_types::singleton::LauncherSolution<NodePtr> =
+            ctx.extract(ptr)?;
+        solution.key_value_list = ctx.alloc(&42)?;
+        launcher.solution = ctx.serialize(&solution)?;
+        assert!(parse(ctx, &changed, &alice, Reveals::default()).is_err());
+    } else {
+        let cat = changed
+            .iter_mut()
+            .find(|s| s.coin.coin_id() == eve)
+            .unwrap();
+        let ptr = ctx.alloc(&cat.solution)?;
+        let mut solution: chia_puzzle_types::cat::CatSolution<NodePtr> = ctx.extract(ptr)?;
+        solution.prev_subtotal = 1;
+        cat.solution = ctx.serialize(&solution)?;
+        let tx = parse(ctx, &changed, &alice, Reveals::default())?;
+        assert_eq!(tx.unsupported_signing_coin_ids, [eve]);
     }
     sim.spend_coins(bundle, &[alice.sk])?;
     Ok(())
@@ -1281,5 +1310,52 @@ fn pre_split_reveal_does_not_make_a_shared_payment_exclusive(
         assert_eq!(tx.received_payments[1].nonce_bound, !share_second);
         assert!(!tx.received_payments[0].nonce_bound);
     }
+    Ok(())
+}
+
+#[rstest]
+#[case::revocable_cat(0)]
+#[case::signature_tail(1)]
+#[case::recovery_did(2)]
+#[case::larger_did(3)]
+fn unsupported_launch_authorizations_stay_blocked(#[case] kind: u8) -> anyhow::Result<()> {
+    use crate::{Action, HashedPtr, Id, Relation, Spends};
+    use chia_puzzle_types::cat::EverythingWithSignatureTailArgs;
+    use indexmap::indexmap;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1000);
+    let bob = sim.bls(0);
+    let action = match kind {
+        0 => Action::single_issue_cat(Some(bob.puzzle_hash), 100),
+        1 => {
+            let tail = ctx.curry(EverythingWithSignatureTailArgs::new(bob.pk))?;
+            Action::issue_cat(Spend::new(tail, NodePtr::NIL), None, 100)
+        }
+        2 => Action::create_did(Some(bob.puzzle_hash), 1, HashedPtr::NIL, 1),
+        _ => Action::create_did(None, 1, HashedPtr::NIL, 3),
+    };
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(alice.coin);
+    let deltas = spends.apply(ctx, &[Action::fee(1), action])?;
+    let outputs = spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! { alice.puzzle_hash => alice.pk },
+    )?;
+    let id = Id::New(1);
+    let eve = if let Some(did) = outputs.dids.get(&id) {
+        did.coin.parent_coin_info
+    } else {
+        outputs.cats[&id][0].coin.parent_coin_info
+    };
+    let bundle = ctx.take();
+    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
+    assert_eq!(tx.unsupported_signing_coin_ids, [eve]);
+    assert_eq!(tx.committed_spends.len(), 1);
+    assert!(tx.did_launcher_ids.is_empty());
+    assert!(tx.asset_flows.iter().all(|f| f.issued_amount == 0));
+    sim.spend_coins(bundle, &[alice.sk, bob.sk])?;
     Ok(())
 }
