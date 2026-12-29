@@ -54,8 +54,7 @@ pub(super) fn check_cat(
         return Ok(false);
     };
     let expected: Bytes32 = GenesisByCoinIdTailArgs::curry_tree_hash(coin.parent_coin_info).into();
-    Ok(cat.info.hidden_puzzle_hash.is_none()
-        && cat.lineage_proof.is_none()
+    Ok(cat.lineage_proof.is_none()
         && cat.info.asset_id == expected
         && tail.asset_id == expected
         && coin.amount > 0
@@ -120,10 +119,16 @@ pub(in crate::clear_signing) fn did_child(
     if memos.clawback.is_some() || memos.fixed_conditions.is_some() {
         return Err(invalid());
     }
+    let transfer_type = crate::clear_signing::children::calculate_transfer_type(
+        reveals,
+        &memos,
+        None,
+        output.amount,
+    )?;
     Ok(ParsedChild {
         asset: ParsedAsset::Did(child),
         memos,
-        transfer_type: TransferType::Sent,
+        transfer_type,
     })
 }
 
@@ -163,7 +168,9 @@ impl Links {
             0,
         );
         let id = launcher.coin_id();
-        let reveal = *reveals.coin_spend(id).ok_or_else(invalid)?;
+        let reveal = *reveals
+            .coin_spend(id)
+            .ok_or_else(|| DriverError::Custom(format!("missing DID launcher {id:?}")))?;
         reveals.budget_mut().charge_tree(ctx, reveal.solution)?;
         let solution = ctx.alloc(&LauncherSolution {
             singleton_puzzle_hash: did.coin.puzzle_hash,
@@ -211,15 +218,21 @@ impl Links {
         let mut seen = HashSet::new();
         while seen.insert(id) {
             let Some([next]) = self.concurrent.get(&id).map(Vec::as_slice) else {
-                return Err(invalid());
+                return Err(DriverError::Custom(format!(
+                    "missing or ambiguous concurrent launch link for {id:?}"
+                )));
             };
             id = *next;
         }
-        if id != start
-            || seen.len() != tx.committed_spends.len()
-            || tx.bundle_fee != Some(u128::from(tx.reserved_fee))
-        {
-            return Err(invalid());
+        if id != start || seen.len() != tx.committed_spends.len() {
+            return Err(DriverError::Custom(
+                "disconnected wallet launch inputs".into(),
+            ));
+        }
+        if tx.bundle_fee != Some(u128::from(tx.reserved_fee)) {
+            return Err(DriverError::Custom(
+                "launch fee does not match the reserved fee".into(),
+            ));
         }
 
         let mut funding = HashMap::new();
@@ -250,17 +263,31 @@ impl Links {
                 }
                 _ => return Err(invalid()),
             };
-            if funding.remove(&source) != Some(owner)
-                || !trusted_output(spend, destinations, removals)
-            {
-                return Err(invalid());
+            if funding.remove(&source) != Some(owner) {
+                return Err(DriverError::Custom(format!(
+                    "missing or mismatched launch funding for {:?}",
+                    source.coin_id()
+                )));
+            }
+            if !trusted_output(spend, destinations, removals) {
+                return Err(DriverError::Custom(format!(
+                    "unverified launch output for {:?}",
+                    spend.asset.coin().coin_id()
+                )));
             }
         }
-        if funding.keys().any(|coin| {
+        if let Some(coin) = funding.keys().find(|coin| {
             !destinations.contains(&coin.puzzle_hash) || removals.contains(&coin.coin_id())
-        }) || removals.len() != seen.len() + launchers.len()
-        {
-            return Err(invalid());
+        }) {
+            return Err(DriverError::Custom(format!(
+                "unverified XCH change for launch {:?}",
+                coin.coin_id()
+            )));
+        }
+        if removals.len() != seen.len() + launchers.len() {
+            return Err(DriverError::Custom(
+                "unrelated spend in wallet launch".into(),
+            ));
         }
         tx.unsupported_coin_ids.retain(|id| !launchers.contains(id));
         Ok(())

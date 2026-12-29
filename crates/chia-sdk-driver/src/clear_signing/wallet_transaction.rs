@@ -481,7 +481,9 @@ fn parse_wallet_spend(
         return Ok(None);
     }
     if launch::is_eve(&result.asset) {
-        if result.signing_key.is_none() {
+        // A revocation path can change the wrapping of the output even if
+        // the wallet owns both keys. Disclose the revoker in a preview only.
+        if result.signing_key.is_none() && !is_revocable(&result.asset) {
             return Ok(None);
         }
         let supported = match &result.asset {

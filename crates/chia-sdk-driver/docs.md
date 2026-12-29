@@ -101,8 +101,12 @@ produces a preview. Never use the parser to authorize a signature automatically.
   DID with a zero-mojo launcher. Include the unsigned launcher and exclude its `did_launcher_ids`
   entry from final outputs. The new asset's issued amount equals the XCH converted. Both the
   funding spend and the first asset spend must match the actual wallet signature requests.
+- For a revocable CAT launch, the preview can disclose the revoker in the CAT’s hidden puzzle hash.
+  Even if the wallet owns both keys, the hidden path can change how outputs are wrapped.
+  Keep signing blocked and never count these preview outputs as issued assets.
 - A caller such as Sage can show additional context for unsupported inputs, including DID state
-  changes, options, revocable or repeat issuance, NFT mint provenance or metadata updates, custom custody, recovery and
+  changes, options, revocable or repeat issuance, NFT mint provenance or metadata updates,
+  custom custody, recovery and
   authority changes. Delegated puzzle announcements may authorize other coins and are
   unsupported, as are nonstandard short NFT ownership conditions. Pre-split outputs alone
   cannot establish future offer terms. Keep these

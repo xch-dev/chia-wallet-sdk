@@ -1136,7 +1136,7 @@ fn signed_launch_verifies_the_exact_eve(
         };
         for s in &tx.committed_spends {
             assert!(requests.iter().any(|r|matches!(r, RequiredSignature::Bls(sig)
-                if Some(sig.public_key)==s.signing_key && s.signing_message.as_deref()==Some(sig.message().as_slice()))));
+                if sig.appended_info.as_slice() == s.asset.coin().coin_id().as_ref() && Some(sig.public_key)==s.signing_key && s.signing_message.as_deref()==Some(sig.message().as_slice()))));
         }
         assert_eq!(tx.change_coin_ids.len(), 2);
         assert!(
@@ -1357,5 +1357,167 @@ fn unsupported_launch_authorizations_stay_blocked(#[case] kind: u8) -> anyhow::R
     assert!(tx.did_launcher_ids.is_empty());
     assert!(tx.asset_flows.iter().all(|f| f.issued_amount == 0));
     sim.spend_coins(bundle, &[alice.sk, bob.sk])?;
+    Ok(())
+}
+
+#[rstest]
+#[case::did(crate::Action::create_empty_did())]
+#[case::cat(crate::Action::single_issue_cat(None, 100))]
+fn launch_with_multiple_funding_inputs(
+    #[case] action: crate::Action,
+    #[values(0, 7)] fee: u64,
+) -> anyhow::Result<()> {
+    use crate::{Action, Relation, Spends};
+    use indexmap::indexmap;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(60);
+    let bob = sim.bls(50);
+    let mut spends = Spends::new(bob.puzzle_hash);
+    spends.add(alice.coin);
+    spends.add(bob.coin);
+    let deltas = spends.apply(ctx, &[Action::fee(fee), action])?;
+    spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! { alice.puzzle_hash => alice.pk, bob.puzzle_hash => bob.pk },
+    )?;
+    let bundle = ctx.take();
+    let tx = parse_wallet_transaction(
+        ctx,
+        &bundle,
+        &sim.agg_sig_constants(),
+        &[alice.pk, bob.pk],
+        &[alice.puzzle_hash, bob.puzzle_hash],
+        Reveals::default(),
+    )?;
+    assert_eq!(tx.committed_spends.len(), 3);
+    assert!(tx.unsupported_signing_coin_ids.is_empty());
+    assert_eq!(tx.change_coin_ids.len(), 2);
+    assert_eq!(tx.bundle_fee, Some(u128::from(fee)));
+    assert_eq!(tx.reserved_fee, fee);
+    let xch = tx
+        .asset_flows
+        .iter()
+        .find(|f| f.asset == ClearSigningAsset::Xch)
+        .unwrap();
+    assert_eq!(xch.input_amount, 110);
+    assert_eq!(xch.output_amount + xch.melted_amount + u128::from(fee), 110);
+    assert!(tx.asset_flows.iter().all(|f| f.unaccounted_amount == 0));
+    sim.spend_coins(bundle, &[alice.sk, bob.sk])?;
+    Ok(())
+}
+
+#[rstest]
+fn revocable_launch_discloses_revoker_without_authorizing(
+    #[values(false, true)] same_key: bool,
+) -> anyhow::Result<()> {
+    use crate::{Action, Relation, Spends};
+    use indexmap::indexmap;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1000);
+    let change = sim.bls(0);
+    let revoker = if same_key {
+        alice.puzzle_hash
+    } else {
+        change.puzzle_hash
+    };
+    let mut spends = Spends::new(revoker);
+    spends.add(alice.coin);
+    let deltas = spends.apply(
+        ctx,
+        &[Action::fee(7), Action::single_issue_cat(Some(revoker), 100)],
+    )?;
+    spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! { alice.puzzle_hash => alice.pk, change.puzzle_hash => change.pk },
+    )?;
+    let bundle = ctx.take();
+    let tx = parse_wallet_transaction(
+        ctx,
+        &bundle,
+        &sim.agg_sig_constants(),
+        &[alice.pk, change.pk],
+        &[alice.puzzle_hash, change.puzzle_hash],
+        Reveals::default(),
+    )?;
+    assert_eq!(tx.committed_spends.len(), 1);
+    assert_eq!(tx.preview_spends.len(), 1);
+    let preview = &tx.preview_spends[0];
+    let ParsedAsset::Cat(cat) = &preview.asset else {
+        panic!("expected a CAT")
+    };
+    assert_eq!(cat.info.hidden_puzzle_hash, Some(revoker));
+    assert!(preview.signing_message.is_none());
+    assert_eq!(tx.unsupported_signing_coin_ids, [cat.coin.coin_id()]);
+    assert!(tx.asset_flows.iter().all(|f| f.issued_amount == 0));
+    sim.spend_coins(bundle, &[alice.sk, change.sk])?;
+    Ok(())
+}
+
+#[rstest]
+#[case::foreign_asset("unverified launch output")]
+#[case::foreign_change("unverified XCH change")]
+#[case::unlinked("concurrent launch link")]
+#[case::extra_signature("disconnected wallet launch")]
+#[case::unreserved("reserved fee")]
+fn launch_rejects_incomplete_guarantees(
+    #[case] expected: &str,
+    #[values(false, true)] did: bool,
+) -> anyhow::Result<()> {
+    use crate::{Action, FeeAction, Id, Relation, Spends};
+    use indexmap::indexmap;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1000);
+    let bob = sim.bls(0);
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(alice.coin);
+    let mut actions = vec![if did {
+        Action::create_empty_did()
+    } else {
+        Action::single_issue_cat(None, 100)
+    }];
+    let mut relation = Relation::AssertConcurrent;
+    match expected {
+        "unverified launch output" => actions.push(Action::send(
+            Id::New(0),
+            bob.puzzle_hash,
+            if did { 1 } else { 100 },
+            ctx.hint(bob.puzzle_hash)?,
+        )),
+        "unverified XCH change" => {
+            actions.push(Action::send(Id::Xch, bob.puzzle_hash, 20, Memos::None));
+        }
+        "concurrent launch link" => relation = Relation::None,
+        "disconnected wallet launch" => {
+            let other = sim.new_coin(alice.puzzle_hash, 2);
+            StandardLayer::new(alice.pk).spend(
+                ctx,
+                other,
+                Conditions::new().create_coin(alice.puzzle_hash, 2, Memos::None),
+            )?;
+        }
+        "reserved fee" => actions.push(Action::Fee(FeeAction {
+            amount: 7,
+            reserved: false,
+        })),
+        _ => unreachable!(),
+    }
+    let deltas = spends.apply(ctx, &actions)?;
+    spends.finish_with_keys(
+        ctx,
+        &deltas,
+        relation,
+        &indexmap! { alice.puzzle_hash => alice.pk },
+    )?;
+    let bundle = ctx.take();
+    let error = parse(ctx, &bundle, &alice, Reveals::default()).unwrap_err();
+    assert!(error.to_string().contains(expected), "{error}");
+    sim.spend_coins(bundle, &[alice.sk])?;
     Ok(())
 }
