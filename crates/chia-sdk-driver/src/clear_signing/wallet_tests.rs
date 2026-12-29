@@ -1521,3 +1521,57 @@ fn launch_rejects_incomplete_guarantees(
     sim.spend_coins(bundle, &[alice.sk])?;
     Ok(())
 }
+
+#[test]
+fn did_launch_requires_the_funding_announcement() -> anyhow::Result<()> {
+    use crate::{Action, Id, Relation, Spends};
+    use indexmap::indexmap;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(alice.coin);
+    let deltas = spends.apply(ctx, &[Action::create_empty_did()])?;
+    let outputs = spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! { alice.puzzle_hash => alice.pk },
+    )?;
+    let did = outputs.dids[&Id::New(0)];
+    let mut bundle = ctx.take();
+    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
+    assert_eq!(tx.did_launcher_ids, [did.info.launcher_id]);
+
+    // A placeholder prevents measuring a fee. There is no observed mismatch.
+    let payment = NotarizedPayment::new(
+        alice.coin.coin_id(),
+        vec![Payment::new(alice.puzzle_hash, 1, Memos::None)],
+    );
+    let placeholder =
+        SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+    bundle.push(CoinSpend::new(
+        Coin::new(Bytes32::default(), SETTLEMENT_PAYMENT_HASH.into(), 0),
+        ctx.serialize(&placeholder.puzzle)?,
+        ctx.serialize(&placeholder.solution)?,
+    ));
+    assert!(matches!(parse(ctx,&bundle,&alice,Reveals::default()),
+        Err(DriverError::Custom(msg)) if msg.contains("cannot measure")));
+    bundle.pop();
+
+    // Keep the canonical launcher solution and both concurrent assertions.
+    // Only the funding signature's assertion of the launcher announcement is absent.
+    bundle.retain(|s| s.coin != alice.coin);
+    StandardLayer::new(alice.pk).spend(
+        ctx,
+        alice.coin,
+        Conditions::new()
+            .create_coin(chia_puzzles::SINGLETON_LAUNCHER_HASH.into(), 0, Memos::None)
+            .assert_concurrent_spend(did.coin.parent_coin_info),
+    )?;
+    bundle.extend(ctx.take());
+    assert!(matches!(parse(ctx,&bundle,&alice,Reveals::default()),
+        Err(DriverError::Custom(msg)) if msg.contains("launcher announcement")));
+    sim.spend_coins(bundle, &[alice.sk])?;
+    Ok(())
+}

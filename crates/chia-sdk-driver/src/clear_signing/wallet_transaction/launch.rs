@@ -181,11 +181,16 @@ impl Links {
         if id != did.info.launcher_id
             || reveal.coin != launcher
             || ctx.tree_hash(reveal.solution) != hash
-            || !self
-                .announcements
-                .contains(&(launcher.parent_coin_info, announcement_id(id, hash)))
         {
             return Err(invalid());
+        }
+        if !self
+            .announcements
+            .contains(&(launcher.parent_coin_info, announcement_id(id, hash)))
+        {
+            return Err(DriverError::Custom(format!(
+                "funding does not assert the DID launcher announcement for {id:?}"
+            )));
         }
         Ok(launcher)
     }
@@ -229,7 +234,12 @@ impl Links {
                 "disconnected wallet launch inputs".into(),
             ));
         }
-        if tx.bundle_fee != Some(u128::from(tx.reserved_fee)) {
+        let fee = tx.bundle_fee.ok_or_else(|| {
+            DriverError::Custom(
+                "cannot measure the launch fee with an offer placeholder or funding deficit".into(),
+            )
+        })?;
+        if fee != u128::from(tx.reserved_fee) {
             return Err(DriverError::Custom(
                 "launch fee does not match the reserved fee".into(),
             ));
