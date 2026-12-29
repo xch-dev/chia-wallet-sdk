@@ -1115,3 +1115,62 @@ fn signed_launch_blocks_the_exact_eve(#[case] action: crate::Action) -> anyhow::
     sim.spend_coins(bundle, &[alice.sk])?;
     Ok(())
 }
+
+#[test]
+fn pre_split_reveal_does_not_make_a_shared_payment_exclusive() -> anyhow::Result<()> {
+    use crate::{P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion};
+    use clvm_traits::clvm_list;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(12);
+    let settlement = SETTLEMENT_PAYMENT_HASH.into();
+    let payment = NotarizedPayment::new(
+        alice.coin.coin_id(),
+        vec![Payment::new(alice.puzzle_hash, 7, Memos::None)],
+    );
+    let id = announcement_id(settlement, tree_hash_notarized_payment(ctx, &payment));
+    let separate = NotarizedPayment::new(
+        crate::Offer::nonce(vec![alice.coin.coin_id()]),
+        vec![Payment::new(alice.puzzle_hash, 5, Memos::None)],
+    );
+    let separate_id = announcement_id(settlement, tree_hash_notarized_payment(ctx, &separate));
+    let fixed = Conditions::new()
+        .create_coin(settlement, 12, Memos::None)
+        .assert_puzzle_announcement(id);
+    let delegated = ctx.delegated_spend(fixed.clone())?;
+    let p2 = P2ConditionsOrSingleton::from_quoted_conditions_hash(
+        Bytes32::new([42; 32]),
+        0,
+        ctx.tree_hash(delegated.puzzle).into(),
+        P2ConditionsOrSingletonVersion::FixedPuzzleMember,
+    );
+    let memos = ctx.memos(&clvm_list!(alice.puzzle_hash, &fixed))?;
+    let child = Coin::new(alice.coin.coin_id(), p2.tree_hash().into(), 12);
+    StandardLayer::new(alice.pk).spend(
+        ctx,
+        alice.coin,
+        Conditions::new()
+            .create_coin(child.puzzle_hash, 12, memos)
+            .assert_puzzle_announcement(id)
+            .assert_puzzle_announcement(separate_id),
+    )?;
+    let spend = p2.fixed_spend(ctx, delegated)?;
+    ctx.spend(child, spend)?;
+    let spend = SettlementLayer.construct_spend(
+        ctx,
+        SettlementPaymentsSolution::new(vec![payment, separate]),
+    )?;
+    ctx.spend(Coin::new(child.coin_id(), settlement, 12), spend)?;
+    let bundle = ctx.take();
+    sim.spend_coins(bundle.clone(), slice::from_ref(&alice.sk))?;
+    let mut reveals = Reveals::default();
+    reveals.reveal_p2_conditions_or_singleton(p2);
+    for context in [Reveals::default(), reveals] {
+        let tx = parse(ctx, &bundle, &alice, context)?;
+        assert_eq!(tx.received_payments.len(), 2);
+        assert_eq!(tx.received_payments[0].payment.amount, 7);
+        assert!(tx.received_payments[1].nonce_bound);
+        assert!(!tx.received_payments[0].nonce_bound);
+    }
+    Ok(())
+}

@@ -244,6 +244,25 @@ pub fn parse_wallet_transaction(
     tx.expiration_time = checked.facts.actual_expiration_time();
     tx.reserved_fee = checked.reserved_fee;
     let mut assertions = checked.facts.asserted_puzzle_announcements;
+    // A pre-split child can be spent immediately. A single settlement
+    // announcement could then satisfy the parent and any one of the children.
+    let mut shared = HashSet::new();
+    for child in tx.committed_spends.iter().flat_map(|s| &s.children) {
+        if let TransferType::OfferPreSplit(info) = &child.transfer_type {
+            for condition in &info.fixed_conditions {
+                if let Condition::AssertPuzzleAnnouncement(c) = condition
+                    && assertions.contains(&c.announcement_id)
+                {
+                    shared.insert(c.announcement_id);
+                }
+            }
+        }
+    }
+    let mut shared_payments = Vec::new();
+    if !shared.is_empty() {
+        reveals.charge_requested_payments()?;
+        shared_payments = match_requested_payments(&reveals, ctx, |id| shared.contains(&id))?;
+    }
     reveals.charge_requested_payments()?;
     tx.asserted_payments =
         match_requested_payments(&reveals, ctx, |id| assertions.swap_remove(&id))?;
@@ -263,7 +282,7 @@ pub fn parse_wallet_transaction(
     }
     tx.unmatched_assertions = assertions.into_iter().collect();
     tx.check_nft_details()?;
-    tx.account(&destinations);
+    tx.account(&destinations, &shared_payments);
     super::core::check_flows(&tx.asset_flows, tx.reserved_fee)?;
     Ok(tx)
 }
@@ -524,7 +543,11 @@ impl WalletTransaction {
         Ok(())
     }
 
-    fn account(&mut self, destinations: &HashSet<Bytes32>) {
+    fn account(
+        &mut self,
+        destinations: &HashSet<Bytes32>,
+        shared_payments: &[AssertedNotarizedPayment],
+    ) {
         let children: HashSet<_> = self
             .committed_spends
             .iter()
@@ -575,6 +598,9 @@ impl WalletTransaction {
                     trade.add_shared_payment(payment);
                 }
             }
+        }
+        for payment in shared_payments {
+            trade.add_shared_payment(payment);
         }
         let payments = split_asserted_payments(&self.asserted_payments, destinations, &trade);
         self.received_payments = payments.received_payments;
