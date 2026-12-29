@@ -1808,14 +1808,28 @@ fn did_transfer_blocks_unexplained_authority() -> anyhow::Result<()> {
     let ctx = &mut SpendContext::new();
     let alice = sim.bls(1);
     let did = existing_did(&mut sim, ctx, &alice)?;
-    for extra in [
-        Conditions::new().create_puzzle_announcement(vec![1; 32].into()),
-        Conditions::new().create_coin(Bytes32::new([8; 32]), 0, Memos::None),
-        Conditions::new().create_coin(chia_puzzles::SINGLETON_LAUNCHER_HASH.into(), 0, Memos::None),
+    for (extra, expected) in [
+        (
+            Conditions::new().create_puzzle_announcement(vec![1; 32].into()),
+            "unsupported delegated condition",
+        ),
+        (
+            Conditions::new().create_coin(Bytes32::new([8; 32]), 0, Memos::None),
+            "even DID output",
+        ),
+        (
+            Conditions::new().create_coin(
+                chia_puzzles::SINGLETON_LAUNCHER_HASH.into(),
+                0,
+                Memos::None,
+            ),
+            "DID transfer or NFT mint",
+        ),
     ] {
         let _ = did.transfer(ctx, &StandardLayer::new(alice.pk), alice.puzzle_hash, extra)?;
         let bundle = ctx.take();
-        assert!(parse(ctx, &bundle, &alice, Reveals::default()).is_err());
+        let error = parse(ctx, &bundle, &alice, Reveals::default()).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
     }
     Ok(())
 }
@@ -1891,7 +1905,11 @@ fn did_transfer_needs_a_destination_hint_even_for_a_valid_child() -> anyhow::Res
     let alice = sim.bls(1);
     let did = existing_did(&mut sim, ctx, &alice)?;
     let malformed = ctx.alloc(&vec![1_u8, 2])?;
-    for memos in [Memos::None, Memos::Some(malformed)] {
+    for (memos, expected) in [
+        (Memos::None, "32-byte destination hint"),
+        (Memos::Some(malformed), "32-byte destination hint"),
+        (ctx.hint(Bytes32::new([7; 32]))?, "DID child puzzle"),
+    ] {
         let _ = did.spend_with(
             ctx,
             &StandardLayer::new(alice.pk),
@@ -1899,10 +1917,7 @@ fn did_transfer_needs_a_destination_hint_even_for_a_valid_child() -> anyhow::Res
         )?;
         let bundle = ctx.take();
         let err = parse(ctx, &bundle, &alice, Reveals::default()).unwrap_err();
-        assert!(
-            err.to_string().contains("32-byte destination hint"),
-            "{err}"
-        );
+        assert!(err.to_string().contains(expected), "{err}");
         sim.clone()
             .spend_coins(bundle, slice::from_ref(&alice.sk))?;
     }

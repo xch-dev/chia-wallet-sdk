@@ -128,11 +128,16 @@ pub(in crate::clear_signing) fn did_child(
             transfer_type: TransferType::Sent,
         });
     }
-    let invalid_destination = || {
-        DriverError::Custom(
-            "DID output amount or destination does not match the continuing singleton".into(),
-        )
-    };
+    if output.amount % 2 == 0 {
+        return Err(DriverError::Custom(
+            "unsupported even DID output, expected a zero-mojo NFT launcher".into(),
+        ));
+    }
+    if output.amount != did.coin.amount {
+        return Err(DriverError::Custom(
+            "continuing DID amount must equal its input amount".into(),
+        ));
+    }
     let invalid_hint =
         || DriverError::Custom("DID output requires a 32-byte destination hint".into());
     let Memos::Some(memos) = output.memos else {
@@ -140,10 +145,10 @@ pub(in crate::clear_signing) fn did_child(
     };
     let (hint, _) = <(Bytes32, NodePtr)>::from_clvm(ctx, memos).map_err(|_| invalid_hint())?;
     let child = did.child(hint, did.info.metadata, output.amount);
-    if output.amount != did.coin.amount
-        || child.info.inner_puzzle_hash() != output.puzzle_hash.into()
-    {
-        return Err(invalid_destination());
+    if child.info.inner_puzzle_hash() != output.puzzle_hash.into() {
+        return Err(DriverError::Custom(
+            "DID child puzzle does not match the hinted destination and unchanged state".into(),
+        ));
     }
     let memos = charge_and_parse_memos(
         reveals,
