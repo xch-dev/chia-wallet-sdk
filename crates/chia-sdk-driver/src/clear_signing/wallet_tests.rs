@@ -571,6 +571,12 @@ fn clawback_recipient_is_not_change_and_recovery_is_conditional() -> anyhow::Res
     assert!(tx.preview_spends.is_empty());
     let mut reveals = Reveals::default();
     reveals.reveal_clawback(clawback);
+    let mut wrong_amount = spends.clone();
+    wrong_amount[0].coin.amount += 1;
+    assert!(matches!(
+        parse(ctx, &wrong_amount, &alice, reveals.clone()),
+        Err(DriverError::Custom(message)) if message.contains("clawback amount")
+    ));
     let tx = parse(ctx, &spends, &alice, reveals)?;
     assert!(tx.committed_spends.is_empty());
     assert_eq!(tx.unsupported_signing_coin_ids, [coin.coin_id()]);
@@ -579,5 +585,58 @@ fn clawback_recipient_is_not_change_and_recovery_is_conditional() -> anyhow::Res
         Some(ClawbackInfo::new(clawback, ClawbackPath::Sender))
     );
     sim.spend_coins(spends, &[alice.sk])?;
+    Ok(())
+}
+
+#[test]
+fn unsupported_outgoing_authorization_is_a_hard_error() -> anyhow::Result<()> {
+    use chia_sdk_types::{MessageFlags, MessageSide};
+
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let mode = MessageFlags::PUZZLE.encode(MessageSide::Sender)
+        | MessageFlags::COIN.encode(MessageSide::Receiver);
+    let recipient = ctx.alloc(&Bytes32::new([3; 32]))?;
+    StandardLayer::new(alice.pk).spend(
+        ctx,
+        alice.coin,
+        Conditions::new().send_message(mode, vec![1].into(), vec![recipient]),
+    )?;
+    let spends = ctx.take();
+    assert!(matches!(
+        parse(ctx, &spends, &alice, Reveals::default()),
+        Err(DriverError::Custom(message)) if message.contains("SEND_MESSAGE")
+    ));
+    let bob = sim.bls(2);
+    let preview = parse(ctx, &spends, &bob, Reveals::default())?;
+    assert_eq!(preview.preview_spends.len(), 1);
+    assert!(preview.committed_spends.is_empty());
+    Ok(())
+}
+
+#[test]
+fn wide_totals_and_fee_overflow() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(u64::MAX);
+    let p2 = StandardLayer::new(alice.pk);
+    let coins = [alice.coin, sim.new_coin(alice.puzzle_hash, 1)];
+    for coin in coins {
+        p2.spend(ctx, coin, Conditions::new())?;
+    }
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, Reveals::default())?;
+    let total = u128::from(u64::MAX) + 1;
+    assert_eq!(tx.bundle_fee, Some(total));
+    assert_eq!(tx.asset_flows[0].unaccounted_amount, total);
+    for coin in coins {
+        p2.spend(ctx, coin, Conditions::new().reserve_fee(coin.amount))?;
+    }
+    let spends = ctx.take();
+    assert!(matches!(
+        parse(ctx, &spends, &alice, Reveals::default()),
+        Err(DriverError::TryFromInt(_))
+    ));
     Ok(())
 }

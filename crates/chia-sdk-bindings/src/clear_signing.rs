@@ -179,6 +179,7 @@ pub fn parse_wallet_transaction(
     p2_puzzle_hashes: Vec<Bytes32>,
     reveals: Reveals,
 ) -> Result<WalletTransaction> {
+    crate::program::check_context(&reveals.clvm, &clvm.0)?;
     let reveals = reveals.inner.lock().unwrap().clone();
     let mut ctx = clvm.0.lock().unwrap();
     let transaction = sdk::parse_wallet_transaction(

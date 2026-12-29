@@ -360,6 +360,11 @@ fn parse_wallet_spend(
         } else if let Some(&RevealedP2Puzzle::Clawback(clawback)) =
             reveals.p2_puzzle(p2.curried_puzzle_hash())
         {
+            if clawback.amount != coin.amount {
+                return Err(DriverError::Custom(
+                    "revealed clawback amount does not match the input coin".into(),
+                ));
+            }
             let solution = P2OneOfManyLayer::parse_solution(ctx, p2_solution)?;
             let leaf = super::inner_spend::spent_leaf(ctx, &clawback.merkle_tree(), &solution)?;
             let path = if leaf == clawback.sender_path_hash() {

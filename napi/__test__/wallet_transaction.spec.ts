@@ -52,5 +52,6 @@ test("only wallet signatures commit outputs and fees", (t) => {
   t.is(tx.bundleFee, 10n);
   t.deepEqual(tx.unsupportedSigningCoinIds, []);
   t.throws(() => parse(true, Reveals.withLimits(clvm, new ClearSigningLimits(0n, 1n, 10000n))));
+  t.throws(() => parse(true, new Reveals(new Clvm())), { message: /different CLVM context/ });
   sim.newTransaction(new SpendBundle(spends, alice.sk.sign(spend.signingMessage!)));
 });
