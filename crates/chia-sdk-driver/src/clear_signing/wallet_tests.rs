@@ -484,7 +484,7 @@ fn partial_offer_terms_fill_and_cancellation() -> anyhow::Result<()> {
             &[],
             reveals.clone()
         ),
-        Err(DriverError::WrongPartialOfferMaker)
+        Err(DriverError::Custom(message)) if message.contains("trusted wallet destinations")
     ));
     let tx = parse(ctx, &spends, &alice, reveals.clone())?;
     let child = &tx.committed_spends[0].children[0];
@@ -760,5 +760,179 @@ fn pass_through_nft_keeps_both_royalties_and_taker_net_separate() -> anyhow::Res
     assert_eq!(balance(creator.puzzle_hash), 45);
     assert_eq!(balance(seller.puzzle_hash), 500);
     assert_eq!(balance(taker.puzzle_hash), 495);
+    Ok(())
+}
+
+#[test]
+fn unsupported_foreign_input_does_not_request_a_wallet_signature() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(20);
+    let bob = sim.bls(0);
+    StandardLayer::new(alice.pk).spend(ctx, alice.coin, Conditions::new().reserve_fee(1))?;
+    let puzzle = ctx.alloc(&1)?;
+    let foreign = sim.new_coin(ctx.tree_hash(puzzle).into(), 15);
+    let conditions = ctx.alloc(&Conditions::new().agg_sig_parent(bob.pk, vec![1].into()))?;
+    ctx.spend(foreign, Spend::new(puzzle, conditions))?;
+    let spends = ctx.take();
+    for sign_both in [false, true] {
+        let keys = if sign_both {
+            vec![alice.pk, bob.pk]
+        } else {
+            vec![alice.pk]
+        };
+        let tx = parse_wallet_transaction(
+            ctx,
+            &spends,
+            &sim.agg_sig_constants(),
+            &keys,
+            &[],
+            Reveals::default(),
+        )?;
+        assert_eq!(tx.unsupported_coin_ids, [foreign.coin_id()]);
+        assert_eq!(
+            tx.unsupported_signing_coin_ids,
+            if sign_both {
+                vec![foreign.coin_id()]
+            } else {
+                vec![]
+            }
+        );
+        assert_eq!(tx.committed_spends.len(), 1);
+        assert_eq!(tx.committed_spends[0].asset.coin(), alice.coin);
+        assert_eq!(tx.reserved_fee, 1);
+    }
+    sim.spend_coins(spends, &[alice.sk, bob.sk])?;
+    Ok(())
+}
+
+fn cat_payment(
+    ctx: &mut SpendContext,
+    cat: crate::CatInfo,
+    payment: NotarizedPayment,
+) -> anyhow::Result<(Bytes32, CoinSpend)> {
+    let id = announcement_id(
+        cat.puzzle_hash().into(),
+        tree_hash_notarized_payment(ctx, &payment),
+    );
+    let settlement =
+        SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+    let puzzle = cat.construct_puzzle(ctx, settlement.puzzle)?;
+    Ok((
+        id,
+        CoinSpend::new(
+            Coin::new(Bytes32::default(), cat.puzzle_hash().into(), 0),
+            ctx.serialize(&puzzle)?,
+            ctx.serialize(&settlement.solution)?,
+        ),
+    ))
+}
+
+#[rstest]
+fn revocable_settlement_cannot_prove_receipt(
+    #[values(false, true)] revocable: bool,
+) -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(10);
+    let cat = crate::CatInfo::new(
+        Bytes32::new([42; 32]),
+        revocable.then_some(Bytes32::new([3; 32])),
+        SETTLEMENT_PAYMENT_HASH.into(),
+    );
+    let payment = NotarizedPayment::new(
+        alice.coin.coin_id(),
+        vec![Payment::new(alice.puzzle_hash, 10, Memos::None)],
+    );
+    let (id, placeholder) = cat_payment(ctx, cat, payment)?;
+    StandardLayer::new(alice.pk).spend(
+        ctx,
+        alice.coin,
+        Conditions::new().assert_puzzle_announcement(id),
+    )?;
+    let mut spends = ctx.take();
+    spends.push(placeholder);
+    let tx = parse(ctx, &spends, &alice, Reveals::default());
+    if revocable {
+        assert!(matches!(tx, Err(DriverError::Custom(msg)) if msg.contains("revocable CAT")));
+    } else {
+        assert_eq!(tx?.received_payments[0].payment.amount, 10);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "chip-0052")]
+#[test]
+fn partial_offer_creation_checks_shared_payments_and_revocable_terms() -> anyhow::Result<()> {
+    use crate::{PartialOffer, PartialOfferAsset, PartialOfferInfo};
+    use std::num::NonZeroU64;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(60);
+    let p2 = StandardLayer::new(alice.pk);
+    let asset_id = Bytes32::new([7; 32]);
+    let terms = |hidden_puzzle_hash| {
+        PartialOfferInfo::from_amounts(
+            PartialOfferAsset::Xch,
+            PartialOfferAsset::Cat {
+                asset_id,
+                hidden_puzzle_hash,
+            },
+            alice.puzzle_hash,
+            NonZeroU64::new(20).unwrap(),
+            NonZeroU64::new(10).unwrap(),
+        )
+    };
+    let info = terms(None);
+    let mut reveals = Reveals::default();
+    reveals.reveal_partial_offer(info);
+    let memo = info.creation_memos(ctx)?;
+    for (other, other_memo) in [(info, Memos::None), (info.with_required_fee(1), memo)] {
+        p2.spend(
+            ctx,
+            alice.coin,
+            Conditions::new()
+                .create_coin(info.p2_puzzle_hash(), 20, memo)
+                .create_coin(other.p2_puzzle_hash(), 40, other_memo),
+        )?;
+        let spends = ctx.take();
+        let error = parse(ctx, &spends, &alice, reveals.clone()).unwrap_err();
+        if other == info {
+            assert!(matches!(error, DriverError::PartialOfferSiblings));
+        } else {
+            assert!(matches!(error, DriverError::Custom(msg) if msg.contains("sibling output")));
+        }
+    }
+
+    let coin = Coin::new(alice.coin.coin_id(), info.puzzle_hash(), 60);
+    let payment = PartialOffer::new(coin, None, info).notarized_payment(ctx, 10)?;
+    let cat = crate::CatInfo::new(asset_id, None, SETTLEMENT_PAYMENT_HASH.into());
+    let (id, placeholder) = cat_payment(ctx, cat, payment)?;
+    p2.spend(
+        ctx,
+        alice.coin,
+        Conditions::new()
+            .create_coin(info.p2_puzzle_hash(), 60, memo)
+            .assert_puzzle_announcement(id),
+    )?;
+    let mut spends = ctx.take();
+    spends.push(placeholder);
+    for context in [reveals.clone(), Reveals::default()] {
+        let tx = parse(ctx, &spends, &alice, context)?;
+        assert!(!tx.received_payments[0].nonce_bound);
+    }
+
+    let revocable = terms(Some(Bytes32::new([1; 32])));
+    reveals.reveal_partial_offer(revocable);
+    let memo = revocable.creation_memos(ctx)?;
+    p2.spend(
+        ctx,
+        alice.coin,
+        Conditions::new().create_coin(revocable.p2_puzzle_hash(), 60, memo),
+    )?;
+    let spends = ctx.take();
+    assert!(
+        matches!(parse(ctx, &spends, &alice, reveals), Err(DriverError::Custom(msg)) if msg.contains("revocable CAT"))
+    );
     Ok(())
 }

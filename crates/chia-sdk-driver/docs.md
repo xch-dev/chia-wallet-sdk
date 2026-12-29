@@ -84,7 +84,12 @@ produces a preview. Never use the parser to authorize a signature automatically.
   A clawback receiver can still lose the payment. Hints and text memos identify no owner.
 - Show asserted settlement payments once, with a warning for an unbound nonce. An offer
   placeholder or a preview of a settlement spend alone proves no receipt. Missing payment
-  reveals can leave unmatched assertions. A partial offer locks value now, and fills are conditional.
+  reveals can leave unmatched assertions. A revocable CAT announcement cannot prove payment
+  because the issuer can use a different path. The wallet parser rejects such claims.
+- A partial offer locks value now, and fills are conditional. Reveal every sibling offer from
+  the same parent. Only trusted change can accompany those offers. The parser rejects shared
+  maker and settlement pairs under one parent and offers requesting revocable CATs. Treat a
+  payment using the parent's ID as unbound because an immediate fill can share it.
 - Distinguish the reserved minimum from the preview fee and unexplained value. The totals only
   cover supported commitments. Display all unsupported inputs, especially those requiring signatures.
 - Block signing on any error, any entry in `unsupported_signing_coin_ids`, or any wallet

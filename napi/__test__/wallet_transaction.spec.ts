@@ -7,6 +7,7 @@ import {
   parseWalletTransaction,
   Reveals,
   Simulator,
+  Spend,
   SpendBundle,
 } from "../index.js";
 
@@ -54,4 +55,24 @@ test("only wallet signatures commit outputs and fees", (t) => {
   t.throws(() => parse(true, Reveals.withLimits(clvm, new ClearSigningLimits(0n, 1n, 10000n))));
   t.throws(() => parse(true, new Reveals(new Clvm())), { message: /different CLVM context/ });
   sim.newTransaction(new SpendBundle(spends, alice.sk.sign(spend.signingMessage!)));
+});
+
+test("unrecognized inputs only block signing for requested keys", (t) => {
+  const sim = new Simulator();
+  const clvm = new Clvm();
+  const alice = sim.bls(10n);
+  const bob = sim.bls(0n);
+  clvm.spendStandardCoin(alice.coin, alice.pk, clvm.delegatedSpend([]));
+  const puzzle = clvm.int(1n);
+  const coin = sim.newCoin(puzzle.treeHash(), 1n);
+  clvm.spendCoin(coin, new Spend(puzzle, clvm.list([clvm.aggSigParent(bob.pk, Buffer.from([1]))])));
+  const spends = clvm.coinSpends();
+  for (const both of [false, true]) {
+    const tx = parseWalletTransaction(
+      clvm, spends, sim.aggSigConstants(), both ? [alice.pk, bob.pk] : [alice.pk], [], new Reveals(clvm),
+    );
+    t.deepEqual(tx.unsupportedCoinIds, [coin.coinId()]);
+    t.deepEqual(tx.unsupportedSigningCoinIds, both ? [coin.coinId()] : []);
+    t.is(tx.committedSpends.length, 1);
+  }
 });

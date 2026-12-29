@@ -24,7 +24,7 @@ use crate::{
 };
 
 #[cfg(feature = "chip-0052")]
-use crate::{PartialOffer, PartialOfferInfo};
+use crate::{PartialOffer, PartialOfferAsset, PartialOfferInfo};
 
 /// An ordinary wallet's view of the exact spends supplied to [`parse_wallet_transaction`].
 ///
@@ -78,7 +78,7 @@ pub struct WalletSpend {
     pub children: Vec<ParsedChild>,
     /// The signing key for a committed spend, absent for a preview.
     pub signing_key: Option<PublicKey>,
-    /// The exact network-specific AGG_SIG_ME message, absent for a preview.
+    /// The exact network-specific `AGG_SIG_ME` message, absent for a preview.
     pub signing_message: Option<Bytes>,
     /// A revealed clawback and its selected path. Always a preview.
     pub clawback: Option<ClawbackInfo>,
@@ -238,6 +238,20 @@ pub fn parse_wallet_transaction(
     reveals.charge_requested_payments()?;
     tx.asserted_payments =
         match_requested_payments(&reveals, ctx, |id| assertions.swap_remove(&id))?;
+    // A hidden puzzle can make the same announcement without running settlement.
+    if tx.asserted_payments.iter().any(|p| {
+        matches!(
+            p.asset,
+            crate::ClearSigningAsset::Cat {
+                hidden_puzzle_hash: Some(_),
+                ..
+            }
+        )
+    }) {
+        return Err(DriverError::Custom(
+            "a revocable CAT announcement cannot prove a settlement payment".into(),
+        ));
+    }
     tx.unmatched_assertions = assertions.into_iter().collect();
     tx.account(&destinations);
     super::core::check_flows(&tx.asset_flows, tx.reserved_fee)?;
@@ -410,17 +424,65 @@ fn parse_wallet_spend(
     }
     result.children = parse_children(reveals, ctx, &result.asset, spend, &conditions)?;
     #[cfg(feature = "chip-0052")]
-    for child in &result.children {
-        if let TransferType::PartialOffer(info) = &child.transfer_type {
-            if info.puzzle_hash() != child.asset.coin().puzzle_hash {
-                return Err(DriverError::WrongPartialOfferPuzzleHash);
+    check_offer_outputs(&result, _destinations)?;
+    Ok(Some(result))
+}
+
+#[cfg(feature = "chip-0052")]
+fn check_offer_outputs(
+    spend: &WalletSpend,
+    destinations: &HashSet<Bytes32>,
+) -> Result<(), DriverError> {
+    let mut offers = HashSet::new();
+    let mut unknown_sibling = false;
+    for child in &spend.children {
+        let TransferType::PartialOffer(info) = &child.transfer_type else {
+            // An opaque sibling could be another partial offer even with no hint.
+            // Only accept ordinary wallet change alongside a signed creation.
+            if child.transfer_type != TransferType::Sent
+                || child.memos.clawback.is_some()
+                || !destinations.contains(&child.memos.p2_puzzle_hash)
+            {
+                unknown_sibling = true;
             }
-            if result.signing_key.is_some() && !_destinations.contains(&info.maker_puzzle_hash) {
-                return Err(DriverError::WrongPartialOfferMaker);
+            continue;
+        };
+        if info.puzzle_hash() != child.asset.coin().puzzle_hash {
+            return Err(DriverError::WrongPartialOfferPuzzleHash);
+        }
+        if spend.signing_key.is_none() {
+            continue;
+        }
+        if !destinations.contains(&info.maker_puzzle_hash) {
+            return Err(DriverError::Custom(
+                "partial offer maker is missing from the trusted wallet destinations".into(),
+            ));
+        }
+        if matches!(
+            info.requested_asset,
+            PartialOfferAsset::Cat {
+                hidden_puzzle_hash: Some(_),
+                ..
             }
+        ) {
+            return Err(DriverError::Custom(
+                "cannot verify a partial offer requesting a revocable CAT".into(),
+            ));
+        }
+        // The parent coin ID is the fill nonce. One payment must not fill two offers.
+        let settlement = info
+            .requested_asset
+            .puzzle_hash(SETTLEMENT_PAYMENT_HASH.into());
+        if !offers.insert((info.maker_puzzle_hash, settlement)) {
+            return Err(DriverError::PartialOfferSiblings);
         }
     }
-    Ok(Some(result))
+    if !offers.is_empty() && unknown_sibling {
+        return Err(DriverError::Custom(
+            "partial offer has an unverified sibling output that could share its payment".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl WalletTransaction {
@@ -448,6 +510,31 @@ impl WalletTransaction {
                 } else if !inputs.contains(&coin.coin_id()) {
                     let asset = asset_from_parsed(&child.asset);
                     asset_flow_mut(&mut flows, asset).output_amount += u128::from(coin.amount);
+                }
+            }
+        }
+        // A new offer can be filled against this same assertion. An opaque
+        // destination could hide an offer too, even without CHIP-0052 enabled.
+        {
+            let fill_nonces: HashSet<_> = self
+                .committed_spends
+                .iter()
+                .filter(|s| {
+                    s.children.iter().any(|c| match &c.transfer_type {
+                        #[cfg(feature = "chip-0052")]
+                        TransferType::PartialOffer(_) => true,
+                        TransferType::Sent => {
+                            c.memos.clawback.is_none()
+                                && !destinations.contains(&c.memos.p2_puzzle_hash)
+                        }
+                        _ => false,
+                    })
+                })
+                .map(|s| s.asset.coin().coin_id())
+                .collect();
+            for payment in &self.asserted_payments {
+                if fill_nonces.contains(&payment.notarized_payment.nonce) {
+                    trade.add_shared_payment(payment);
                 }
             }
         }
