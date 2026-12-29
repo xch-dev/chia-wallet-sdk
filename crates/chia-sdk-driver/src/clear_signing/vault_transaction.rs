@@ -1611,13 +1611,13 @@ fn record_facts(
 
 #[derive(Debug, Clone)]
 pub(super) struct AssetFlowTotals {
-    asset: ClearSigningAsset,
-    input_amount: u128,
-    output_amount: u128,
-    issued_amount: u128,
-    melted_amount: u128,
-    received_amount: u128,
-    paid_amount: u128,
+    pub(super) asset: ClearSigningAsset,
+    pub(super) input_amount: u128,
+    pub(super) output_amount: u128,
+    pub(super) issued_amount: u128,
+    pub(super) melted_amount: u128,
+    pub(super) received_amount: u128,
+    pub(super) paid_amount: u128,
 }
 
 fn build_asset_flows(
@@ -1725,8 +1725,14 @@ fn build_asset_flows(
         }
     }
 
+    finish_flows(flows.into_values(), reserved_fee)
+}
+
+pub(super) fn finish_flows(
+    flows: impl Iterator<Item = AssetFlowTotals>,
+    reserved_fee: u64,
+) -> Vec<AssetFlow> {
     flows
-        .into_values()
         .filter_map(|flow| {
             // Payments and fees may be covered by other parties, so this is floored at zero.
             let unaccounted_amount = (flow.input_amount + flow.issued_amount).saturating_sub(
@@ -1768,7 +1774,12 @@ pub(super) fn asset_flow_mut(
 ) -> &mut AssetFlowTotals {
     flows
         .entry(asset_flow_key(asset))
-        .or_insert_with(|| AssetFlowTotals {
+        .or_insert_with(|| AssetFlowTotals::new(asset))
+}
+
+impl AssetFlowTotals {
+    pub(super) fn new(asset: ClearSigningAsset) -> Self {
+        Self {
             asset,
             input_amount: 0,
             output_amount: 0,
@@ -1776,7 +1787,8 @@ pub(super) fn asset_flow_mut(
             melted_amount: 0,
             received_amount: 0,
             paid_amount: 0,
-        })
+        }
+    }
 }
 
 #[cfg(not(feature = "clear-signing-core"))]

@@ -68,6 +68,30 @@ assert!(cats.iter().any(|cat| cat.info.p2_puzzle_hash == alice.puzzle_hash && ca
 # Ok::<(), anyhow::Error>(())
 ```
 
+# Clear signing
+
+Use [`parse_wallet_transaction`] to review ordinary BLS spends. Supply trusted signing keys and
+wallet destination hashes separately. A hash match can identify a change destination but cannot
+establish that the wallet authorizes a spend. Use [`parse_vault_transaction`] for vaults.
+
+Only show [`WalletTransaction::committed_spends`] as fixed after matching the actual signing
+requests. Compare the exact coin, key and network-specific message for every wallet signature.
+Keep wallet checks for prior signatures, spent coins and shared custody. An empty set of keys
+produces a preview. Never use the parser to authorize a signature automatically.
+
+- Show change and external outputs separately, and omit ephemeral coins from final balances.
+  A clawback receiver can still lose the payment. Hints and text memos identify no owner.
+- Show asserted settlement payments once, with a warning for an unbound nonce. An offer
+  placeholder or a preview of a settlement spend alone proves no receipt. Missing payment
+  reveals can leave unmatched assertions. A partial offer locks value now, and fills are conditional.
+- Distinguish the reserved minimum from the preview fee and unexplained value. The totals only
+  cover supported commitments. Display all unsupported inputs, especially those requiring signatures.
+- A caller such as Sage can independently interpret unsupported IDs, including DIDs, options,
+  issuance, NFT mint provenance or metadata updates, custom custody, recovery and authority
+  changes. Pre-split outputs alone cannot establish future offer terms. Keep the uncertainty
+  visible whenever independent verification is incomplete. On any error, stop the review.
+  Never retry with fewer spends, no keys or relaxed limits.
+
 # Spend context
 
 Puzzles and solutions are CLVM values, which are allocated in an [`Allocator`](clvmr::Allocator).

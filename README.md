@@ -18,6 +18,7 @@ The Wallet SDK handles the low-level details of Chia's coin set model so you can
 - **Offers** - create, inspect, and take Chia offer files
 - **Action system** for describing high-level operations (sends, issuance, minting, etc) and letting the SDK assemble the spends
 - **Signing** - compute the BLS and secp signatures required by a set of coin spends
+- **[Clear signing](crates/chia-sdk-driver/docs.md#clear-signing)** for ordinary BLS wallets and vaults
 - **Networking** - connect to full node peers over the light wallet protocol, query the [coinset.org](https://coinset.org) API, or talk to a local Chia daemon via RPC
 - **Testing** - an in-memory blockchain simulator for exercising spends without a real network
 - **Typed conditions and puzzle info** shared across the whole stack

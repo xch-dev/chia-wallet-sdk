@@ -138,13 +138,22 @@ impl TradeContext {
     ///
     /// The context has no offered coins yet. Add what the trade offers with [`Self::add_offered`].
     pub fn new(spends: &[VerifiedSpend], issuances: &[Issuance]) -> Self {
-        let child_coin_ids = child_coin_ids(spends);
+        Self::from_exclusive_coins(
+            exclusive_spends(spends, issuances)
+                .into_iter()
+                .map(|spend| spend.asset.coin()),
+            &child_coin_ids(spends),
+        )
+    }
+
+    pub(super) fn from_exclusive_coins(
+        coins: impl Iterator<Item = Coin>,
+        child_coin_ids: &HashSet<Bytes32>,
+    ) -> Self {
         let mut input_coins = Vec::new();
         let mut bound_nonces = HashSet::new();
 
-        for spend in exclusive_spends(spends, issuances) {
-            let coin = spend.asset.coin();
-
+        for coin in coins {
             if !child_coin_ids.contains(&coin.coin_id()) {
                 input_coins.push(coin);
             }
@@ -463,6 +472,17 @@ pub fn parse_asserted_requested_payments(
     facts: &Facts,
     allocator: &Allocator,
 ) -> Result<Vec<AssertedNotarizedPayment>, DriverError> {
+    match_requested_payments(reveals, allocator, |id| {
+        facts.is_puzzle_announcement_asserted(id)
+    })
+}
+
+// The wallet parser also tracks which assertions had no matching payment reveal.
+pub(super) fn match_requested_payments(
+    reveals: &Reveals,
+    allocator: &Allocator,
+    mut asserted: impl FnMut(Bytes32) -> bool,
+) -> Result<Vec<AssertedNotarizedPayment>, DriverError> {
     let mut payments = Vec::new();
     let mut seen_announcements = HashSet::new();
 
@@ -473,9 +493,7 @@ pub fn parse_asserted_requested_payments(
         let hash = tree_hash_notarized_payment(allocator, notarized_payment);
         let announcement_id = announcement_id(SETTLEMENT_PAYMENT_HASH.into(), hash);
 
-        if facts.is_puzzle_announcement_asserted(announcement_id)
-            && seen_announcements.insert(announcement_id)
-        {
+        if asserted(announcement_id) && seen_announcements.insert(announcement_id) {
             payments.push(AssertedNotarizedPayment {
                 asset: ClearSigningAsset::Xch,
                 notarized_payment: notarized_payment.clone(),
@@ -499,9 +517,7 @@ pub fn parse_asserted_requested_payments(
             let hash = tree_hash_notarized_payment(allocator, notarized_payment);
             let announcement_id = announcement_id(puzzle_hash.into(), hash);
 
-            if facts.is_puzzle_announcement_asserted(announcement_id)
-                && seen_announcements.insert(announcement_id)
-            {
+            if asserted(announcement_id) && seen_announcements.insert(announcement_id) {
                 payments.push(AssertedNotarizedPayment {
                     asset: ClearSigningAsset::Cat {
                         asset_id,
@@ -547,7 +563,7 @@ pub fn parse_asserted_requested_payments(
 
             let is_asserted = settlement_puzzle_hashes.iter().any(|&puzzle_hash| {
                 let announcement_id = announcement_id(puzzle_hash, hash);
-                facts.is_puzzle_announcement_asserted(announcement_id)
+                asserted(announcement_id)
             });
 
             if is_asserted && seen_payments.insert(hash) {
@@ -590,14 +606,14 @@ pub fn parse_asserted_requested_payments(
             let hash = tree_hash_notarized_payment(allocator, notarized_payment);
             let announcement_id = announcement_id(puzzle_hash.into(), hash);
 
-            if facts.is_puzzle_announcement_asserted(announcement_id) {
+            if asserted(announcement_id) {
                 return Err(DriverError::UnsupportedAssertedOptionPayment);
             }
         }
     }
 
     for &id in &reveals.metadata_singleton_announcements {
-        if facts.is_puzzle_announcement_asserted(id) {
+        if asserted(id) {
             return Err(DriverError::UnsupportedAssertedMetadataSingletonPayment);
         }
     }

@@ -1,0 +1,443 @@
+use std::collections::HashSet;
+
+use chia_bls::PublicKey;
+use chia_protocol::{Bytes, Bytes32, CoinSpend};
+use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
+use chia_sdk_signer::{AggSigConstants, RequiredBlsSignature, SignerError};
+use chia_sdk_types::{Condition, conditions::AggSigKind, tree_hash_ptr};
+use clvm_traits::{FromClvm, match_quote};
+use clvm_utils::ToTreeHash;
+use clvmr::NodePtr;
+use indexmap::{IndexMap, IndexSet};
+
+use super::{
+    delegated_spend::parse_conditions,
+    requested_payments::match_requested_payments,
+    revocable::is_revocable,
+    vault_transaction::{AssetFlowTotals, asset_from_parsed, finish_flows},
+};
+use crate::{
+    AssertedNotarizedPayment, AssertedPayment, AssetFlow, Cat, DriverError, Layer, Nft,
+    P2DelegatedConditionsLayer, ParsedAsset, ParsedChild, RevealedCoinSpend, Reveals,
+    SingletonInfo, SpendContext, StandardLayer, TradeContext, TransferType, parse_children,
+    split_asserted_payments,
+};
+
+#[cfg(feature = "chip-0052")]
+use crate::{P2OneOfManyLayer, PartialOffer, PartialOfferInfo, RevealedP2Puzzle};
+
+/// An ordinary wallet's view of the exact spends supplied to [`parse_wallet_transaction`].
+///
+/// Only the committed spends contribute to assertions, change, reserved fee and flows. Never
+/// present these as a complete account if a wallet signature is unsupported. Previews (including
+/// actual settlement spends) overlap asserted payments and must not be added to them.
+#[derive(Debug, Clone, Default)]
+pub struct WalletTransaction {
+    /// Fixed spends, in input order, conditional on the transaction using all the wallet signatures.
+    pub committed_spends: Vec<WalletSpend>,
+    /// Recognized but replaceable spends, including those signed by other wallets.
+    pub preview_spends: Vec<WalletSpend>,
+    /// Unknown or unsupported spends. Shared custody can also have a preview.
+    pub unsupported_coin_ids: Vec<Bytes32>,
+    /// Subset of unsupported spends requesting a wallet BLS signature. Their value and any
+    /// other authority granted are unknown and are **not** included in the totals.
+    pub unsupported_signing_coin_ids: Vec<Bytes32>,
+    /// Final direct outputs at trusted wallet destinations. Excludes clawbacks and outputs
+    /// spent again in the supplied bundle. A self-payment is indistinguishable from change.
+    pub change_coin_ids: Vec<Bytes32>,
+    /// Committed puzzle announcement assertions without a matching settlement reveal. These
+    /// can also be unrelated to settlement. Do not infer missing payments from hints.
+    pub unmatched_assertions: Vec<Bytes32>,
+    /// Deduplicated settlement groups required by committed spends.
+    pub asserted_payments: Vec<AssertedNotarizedPayment>,
+    /// Asserted payments to trusted destinations. Warn when [`AssertedPayment::nonce_bound`] is false.
+    pub received_payments: Vec<AssertedPayment>,
+    /// Other required payments. The payer is unknown.
+    pub external_payments: Vec<AssertedPayment>,
+    /// Committed flows by full asset identity. As for vaults, settlement outputs are excluded,
+    /// payments to others and the minimum fee reduce unexplained value, and previews never do.
+    pub asset_flows: Vec<AssetFlow>,
+    /// Minimum fee required by the committed spends, whoever funds it.
+    pub reserved_fee: u64,
+    /// Preview of total removals less additions, including external spends. Absent for an
+    /// offer with placeholders, an empty slice, or a deficit. Never a signature guarantee.
+    pub bundle_fee: Option<u128>,
+}
+
+/// One recognized ordinary wallet spend and the children of the supplied solution.
+#[derive(Debug, Clone)]
+pub struct WalletSpend {
+    /// The input coin and asset.
+    pub asset: ParsedAsset,
+    /// All direct children, including ephemeral coins.
+    pub children: Vec<ParsedChild>,
+    /// The signing key for a committed spend, absent for a preview.
+    pub signing_key: Option<PublicKey>,
+    /// The exact network-specific AGG_SIG_ME message, absent for a preview.
+    pub signing_message: Option<Bytes>,
+    /// Revealed terms of a partial offer being filled or cancelled.
+    #[cfg(feature = "chip-0052")]
+    pub partial_offer: Option<PartialOfferInfo>,
+    /// Requested amount in a conditional fill. Absent for maker cancellation.
+    #[cfg(feature = "chip-0052")]
+    pub fill_requested_amount: Option<u64>,
+}
+
+/// Summarizes ordinary BLS wallet spends before signing. Never use this to verify a vault.
+///
+/// Supply the exact spends to sign, including any zero-parent offer placeholders, the network's
+/// signature constants, the trusted public keys whose signatures the wallet will contribute
+/// (synthetic keys for standard puzzles), and independently known wallet destination hashes.
+/// Use fresh [`Reveals`] with the desired [`crate::ClearSigningLimits`] and optional bags,
+/// p2 reveals or partial offers. Supply spends only through `coin_spends`.
+///
+/// A commitment assumes a valid transaction using **all** the wallet's requested signatures
+/// together. Check the returned keys and messages against the actual signing requests. Callers
+/// must enforce this assumption, including checking for previously issued or separately
+/// available signatures, and verify coin provenance and chain state. This does not authorize
+/// signing, check inclusion, or prove that all asserted payments accrue exclusively to you.
+///
+/// Standard quoted and p2 delegated conditions spends of XCH, ordinary CATs and standard NFTs
+/// are supported. With CHIP-0052, revealed maker cancellations use the same custody checks and
+/// fills are previews. Revocable custody, other clawback paths, DIDs, options, issuance, custom
+/// programs and mint provenance require independent review. See [`WalletTransaction::unsupported_coin_ids`].
+/// Missing output context leaves an ordinary send to a hash, never inferred ownership.
+///
+/// # Errors
+///
+/// A puzzle mismatch, malformed spend, ambiguous wallet authorization, failed execution or
+/// exhausted limit is a hard error. Never retry as a preview or silently drop a failing spend.
+pub fn parse_wallet_transaction(
+    ctx: &mut SpendContext,
+    coin_spends: &[CoinSpend],
+    constants: &AggSigConstants,
+    signing_keys: &[PublicKey],
+    p2_puzzle_hashes: &[Bytes32],
+    mut reveals: Reveals,
+) -> Result<WalletTransaction, DriverError> {
+    if reveals.has_revealed_spends() {
+        return Err(DriverError::Custom(
+            "provide wallet spends only in the transaction slice".into(),
+        ));
+    }
+    let keys: HashSet<_> = signing_keys.iter().copied().collect();
+    let destinations: HashSet<_> = p2_puzzle_hashes.iter().copied().collect();
+    let mut spent = HashSet::new();
+    let mut placeholders = false;
+    for cs in coin_spends {
+        reveals.reveal_coin_spend(ctx, cs)?;
+        if cs.coin.parent_coin_info == Bytes32::default() {
+            placeholders = true;
+        } else if !spent.insert(cs.coin.coin_id()) {
+            return Err(DriverError::Custom(
+                "duplicate wallet transaction input".into(),
+            ));
+        }
+    }
+
+    let mut tx = WalletTransaction::default();
+    let mut assertions = IndexSet::new();
+    let mut removals = 0_u128;
+    let mut additions = 0_u128;
+    for spend in reveals.coin_spends().copied().collect::<Vec<_>>() {
+        let coin = spend.coin;
+        let output = reveals
+            .budget_mut()
+            .run(ctx, spend.puzzle.ptr(), spend.solution)?;
+        let conditions = read_conditions(ctx, &mut reveals, output)?;
+        let mut signatures = Vec::new();
+        let mut outputs = HashSet::new();
+        removals += u128::from(coin.amount);
+        for condition in &conditions {
+            if let Condition::CreateCoin(c) = condition {
+                if !outputs.insert((c.puzzle_hash, c.amount)) {
+                    return Err(DriverError::Custom(
+                        "duplicate wallet transaction output".into(),
+                    ));
+                }
+                additions += u128::from(c.amount);
+            } else if let Some(sig) = condition.clone().into_agg_sig() {
+                if sig.public_key.is_inf() {
+                    return Err(SignerError::InfinityPublicKey.into());
+                }
+                let kind = sig.kind;
+                let required = RequiredBlsSignature::try_from_condition(&coin, sig, constants)?;
+                if keys.contains(&required.public_key) {
+                    signatures.push((kind, required));
+                }
+            } else if matches!(
+                condition,
+                Condition::MeltSingleton(_) | Condition::RunCatTail(_)
+            ) {
+                return Err(DriverError::InvalidDelegatedSpendFormat);
+            }
+        }
+
+        let parsed = parse_wallet_spend(ctx, &mut reveals, spend, &signatures, &destinations)?;
+        if parsed
+            .as_ref()
+            .is_none_or(|s| s.signing_key.is_none() && !signatures.is_empty())
+        {
+            tx.unsupported_coin_ids.push(coin.coin_id());
+            if !signatures.is_empty() {
+                tx.unsupported_signing_coin_ids.push(coin.coin_id());
+            }
+        }
+        let Some(parsed) = parsed else { continue };
+        // Reject any discrepancy between the asset parser and the actual outer puzzle.
+        for child in &parsed.children {
+            let output = child.asset.coin();
+            if !outputs.remove(&(output.puzzle_hash, output.amount)) {
+                return Err(DriverError::MissingChild);
+            }
+        }
+        if !outputs.is_empty() {
+            return Err(DriverError::MissingChild);
+        }
+        if parsed.signing_key.is_none() {
+            tx.preview_spends.push(parsed);
+            continue;
+        }
+
+        for condition in conditions {
+            match condition {
+                Condition::AssertPuzzleAnnouncement(c) => {
+                    assertions.insert(c.announcement_id);
+                }
+                Condition::ReserveFee(c) => {
+                    tx.reserved_fee = tx
+                        .reserved_fee
+                        .checked_add(c.amount)
+                        .ok_or(DriverError::FeeOverflow)?;
+                }
+                _ => {}
+            }
+        }
+        for child in &parsed.children {
+            let id = child.asset.coin().coin_id();
+            if matches!(child.transfer_type, TransferType::Sent)
+                && child.memos.clawback.is_none()
+                && destinations.contains(&child.memos.p2_puzzle_hash)
+                && !spent.contains(&id)
+            {
+                tx.change_coin_ids.push(id);
+            }
+        }
+        tx.committed_spends.push(parsed);
+    }
+    if !placeholders && !spent.is_empty() {
+        tx.bundle_fee = removals.checked_sub(additions);
+    }
+    reveals.charge_requested_payments()?;
+    tx.asserted_payments =
+        match_requested_payments(&reveals, ctx, |id| assertions.swap_remove(&id))?;
+    tx.unmatched_assertions = assertions.into_iter().collect();
+    tx.account(&destinations);
+    Ok(tx)
+}
+
+fn read_conditions(
+    ctx: &SpendContext,
+    reveals: &mut Reveals,
+    ptr: NodePtr,
+) -> Result<Vec<Condition>, DriverError> {
+    reveals.budget_mut().charge_conditions(ctx, ptr)?;
+    parse_conditions(ctx, ptr).ok_or(DriverError::InvalidDelegatedSpendFormat)
+}
+
+fn parse_wallet_spend(
+    ctx: &mut SpendContext,
+    reveals: &mut Reveals,
+    spend: RevealedCoinSpend,
+    signatures: &[(AggSigKind, RequiredBlsSignature)],
+    _destinations: &HashSet<Bytes32>,
+) -> Result<Option<WalletSpend>, DriverError> {
+    let RevealedCoinSpend {
+        coin,
+        puzzle,
+        solution,
+    } = spend;
+    let (asset, p2, p2_solution) = if let Some(parsed) = Cat::parse(ctx, coin, puzzle, solution)? {
+        if parsed.revoked || parsed.cat.info.puzzle_hash() != coin.puzzle_hash.into() {
+            return Ok(None);
+        }
+        (
+            ParsedAsset::Cat(parsed.cat),
+            parsed.p2_puzzle,
+            parsed.p2_solution,
+        )
+    } else if let Some((nft, p2, solution)) = Nft::parse(ctx, coin, puzzle, solution)? {
+        if nft.info.puzzle_hash() != coin.puzzle_hash.into() {
+            return Err(DriverError::WrongPuzzleHash);
+        }
+        (ParsedAsset::Nft(nft), p2, solution)
+    } else {
+        (ParsedAsset::Xch(coin), puzzle, solution)
+    };
+
+    let mut result = WalletSpend {
+        asset,
+        children: Vec::new(),
+        signing_key: None,
+        signing_message: None,
+        #[cfg(feature = "chip-0052")]
+        partial_offer: None,
+        #[cfg(feature = "chip-0052")]
+        fill_requested_amount: None,
+    };
+    #[cfg(feature = "chip-0052")]
+    let (p2, p2_solution) = if let Some(&RevealedP2Puzzle::PartialOffer(info)) =
+        reveals.p2_puzzle(p2.curried_puzzle_hash())
+    {
+        if info.puzzle_hash() != coin.puzzle_hash {
+            return Err(DriverError::WrongPartialOfferPuzzleHash);
+        }
+        let path = P2OneOfManyLayer::parse_solution(ctx, p2_solution)?;
+        let leaf = super::inner_spend::spent_leaf(ctx, &info.merkle_tree(), &path)?;
+        result.partial_offer = Some(info);
+        if leaf == info.maker_puzzle_hash {
+            (crate::Puzzle::parse(ctx, path.puzzle), path.solution)
+        } else {
+            let Some((offer, amount)) =
+                PartialOffer::parse(ctx, coin, puzzle, solution, Some(info.requested_asset))?
+            else {
+                return Err(DriverError::InvalidPartialOffer);
+            };
+            offer.offered_amount(amount)?;
+            result.fill_requested_amount = Some(amount);
+            (p2, p2_solution)
+        }
+    } else {
+        (p2, p2_solution)
+    };
+
+    let mut authorization = None;
+    let conditions = if let Some(standard) = StandardLayer::parse_puzzle(ctx, p2)? {
+        let sol = StandardLayer::parse_solution(ctx, p2_solution)?;
+        if sol.original_public_key.is_some() || standard.tree_hash() != p2.curried_puzzle_hash() {
+            return Ok(None);
+        }
+        let Ok((_, list)) = <match_quote!(NodePtr)>::from_clvm(&**ctx, sol.delegated_puzzle) else {
+            if signatures.is_empty() {
+                return Ok(None);
+            }
+            return Err(DriverError::InvalidDelegatedSpendFormat);
+        };
+        authorization = Some((standard.synthetic_key, sol.delegated_puzzle));
+        read_conditions(ctx, reveals, list)?
+    } else if let Some(layer) = P2DelegatedConditionsLayer::parse_puzzle(ctx, p2)? {
+        if layer.tree_hash() != p2.curried_puzzle_hash() {
+            return Err(DriverError::WrongPuzzleHash);
+        }
+        let [list] = <[NodePtr; 1]>::from_clvm(&**ctx, p2_solution)?;
+        authorization = Some((layer.public_key, list));
+        read_conditions(ctx, reveals, list)?
+    } else if let Ok((_, list)) = <match_quote!(NodePtr)>::from_clvm(&**ctx, p2.ptr()) {
+        read_conditions(ctx, reveals, list)?
+    } else {
+        let settlement = p2.curried_puzzle_hash() == SETTLEMENT_PAYMENT_HASH.into();
+        #[cfg(feature = "chip-0052")]
+        let fill = result.fill_requested_amount.is_some();
+        #[cfg(not(feature = "chip-0052"))]
+        let fill = false;
+        if settlement {
+            reveals.record_settlement_payment(ctx, puzzle, p2_solution)?;
+        } else if !fill {
+            return Ok(None);
+        }
+        let list = reveals.budget_mut().run(ctx, p2.ptr(), p2_solution)?;
+        read_conditions(ctx, reveals, list)?
+    };
+    if conditions.iter().any(|c| {
+        matches!(
+            c,
+            Condition::RunCatTail(_)
+                | Condition::MeltSingleton(_)
+                | Condition::UpdateNftMetadata(_)
+                | Condition::Other(_)
+                | Condition::Softfork(_)
+        )
+    }) {
+        return Ok(None);
+    }
+    if let Some((key, signed)) = authorization
+        && !signatures.is_empty()
+    {
+        let [(AggSigKind::Me, sig)] = signatures else {
+            return Err(DriverError::InvalidDelegatedSpendFormat);
+        };
+        if sig.public_key != key || sig.raw_message.as_ref() != tree_hash_ptr(ctx, signed).as_ref()
+        {
+            return Err(DriverError::InvalidDelegatedSpendFormat);
+        }
+        if !is_revocable(&result.asset) {
+            result.signing_key = Some(key);
+            result.signing_message = Some(sig.message().into());
+        }
+    }
+    result.children = parse_children(reveals, ctx, &result.asset, spend, &conditions)?;
+    #[cfg(feature = "chip-0052")]
+    for child in &result.children {
+        if let TransferType::PartialOffer(info) = &child.transfer_type {
+            if info.puzzle_hash() != child.asset.coin().puzzle_hash {
+                return Err(DriverError::WrongPartialOfferPuzzleHash);
+            }
+            if result.signing_key.is_some() && !_destinations.contains(&info.maker_puzzle_hash) {
+                return Err(DriverError::WrongPartialOfferMaker);
+            }
+        }
+    }
+    Ok(Some(result))
+}
+
+impl WalletTransaction {
+    fn account(&mut self, destinations: &HashSet<Bytes32>) {
+        let children: HashSet<_> = self
+            .committed_spends
+            .iter()
+            .flat_map(|s| &s.children)
+            .map(|c| c.asset.coin().coin_id())
+            .collect();
+        let coins = self.committed_spends.iter().map(|s| s.asset.coin());
+        let inputs: HashSet<_> = coins.clone().map(|coin| coin.coin_id()).collect();
+        let mut trade = TradeContext::from_exclusive_coins(coins, &children);
+        let mut flows = IndexMap::new();
+        for spend in &self.committed_spends {
+            if !children.contains(&spend.asset.coin().coin_id()) {
+                let asset = asset_from_parsed(&spend.asset);
+                flows
+                    .entry(asset)
+                    .or_insert_with(|| AssetFlowTotals::new(asset))
+                    .input_amount += u128::from(spend.asset.coin().amount);
+            }
+            for child in &spend.children {
+                let coin = child.asset.coin();
+                if child.transfer_type == TransferType::Offered {
+                    trade.add_offered(&child.asset, coin.amount);
+                } else if !inputs.contains(&coin.coin_id()) {
+                    let asset = asset_from_parsed(&child.asset);
+                    flows
+                        .entry(asset)
+                        .or_insert_with(|| AssetFlowTotals::new(asset))
+                        .output_amount += u128::from(coin.amount);
+                }
+            }
+        }
+        let payments = split_asserted_payments(&self.asserted_payments, destinations, &trade);
+        self.received_payments = payments.received_payments;
+        self.external_payments = payments.external_payments;
+        for payment in &self.received_payments {
+            flows
+                .entry(payment.asset)
+                .or_insert_with(|| AssetFlowTotals::new(payment.asset))
+                .received_amount += u128::from(payment.payment.amount);
+        }
+        for payment in &self.external_payments {
+            flows
+                .entry(payment.asset)
+                .or_insert_with(|| AssetFlowTotals::new(payment.asset))
+                .paid_amount += u128::from(payment.payment.amount);
+        }
+        self.asset_flows = finish_flows(flows.into_values(), self.reserved_fee);
+    }
+}

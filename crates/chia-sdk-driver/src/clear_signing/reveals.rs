@@ -523,6 +523,10 @@ impl Reveals {
         self.limits
     }
 
+    pub(super) fn has_revealed_spends(&self) -> bool {
+        self.reveal_count != 0
+    }
+
     /// The cost budget that every puzzle run while parsing draws from.
     pub(crate) fn budget_mut(&mut self) -> &mut CostBudget {
         &mut self.budget

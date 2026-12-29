@@ -1,0 +1,499 @@
+use std::slice;
+
+use chia_protocol::{Bytes32, Coin, CoinSpend};
+use chia_puzzle_types::{
+    Memos,
+    nft::NftMetadata,
+    offer::{NotarizedPayment, Payment, SettlementPaymentsSolution},
+};
+use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
+use chia_sdk_signer::{AggSigConstants, RequiredSignature};
+use chia_sdk_test::{BlsPairWithCoin, Simulator};
+use chia_sdk_types::{
+    Conditions, MAINNET_CONSTANTS, TESTNET11_CONSTANTS, announcement_id,
+    tree_hash_notarized_payment,
+};
+use clvm_traits::clvm_quote;
+use clvm_utils::ToTreeHash;
+use clvmr::NodePtr;
+use rstest::rstest;
+
+use crate::{
+    BURN_PUZZLE_HASH, Cat, CatSpend, ClearSigningAsset, ClearSigningLimits, DriverError, Launcher,
+    Layer, NftMint, P2DelegatedConditionsLayer, ParsedAsset, Reveals, SettlementLayer, Spend,
+    SpendContext, SpendWithConditions, StandardLayer, TransferType, WalletTransaction,
+    parse_wallet_transaction,
+};
+
+fn parse(
+    ctx: &mut SpendContext,
+    spends: &[CoinSpend],
+    alice: &BlsPairWithCoin,
+    reveals: Reveals,
+) -> Result<WalletTransaction, DriverError> {
+    parse_wallet_transaction(
+        ctx,
+        spends,
+        &AggSigConstants::from(&*TESTNET11_CONSTANTS),
+        &[alice.pk],
+        &[alice.puzzle_hash],
+        reveals,
+    )
+}
+
+#[test]
+fn transfer_change_and_foreign_preview() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(100);
+    let bob = sim.bls(50);
+    let hint = ctx.hint(alice.puzzle_hash)?;
+    StandardLayer::new(alice.pk).spend(
+        ctx,
+        alice.coin,
+        Conditions::new()
+            .create_coin(bob.puzzle_hash, 75, hint)
+            .create_coin(alice.puzzle_hash, 15, Memos::None)
+            .reserve_fee(4),
+    )?;
+    StandardLayer::new(bob.pk).spend(
+        ctx,
+        bob.coin,
+        Conditions::new()
+            .create_coin(alice.puzzle_hash, 48, Memos::None)
+            .reserve_fee(2),
+    )?;
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, Reveals::default())?;
+    assert_eq!(tx.committed_spends.len(), 1);
+    assert_eq!(tx.preview_spends.len(), 1);
+    assert_eq!(tx.preview_spends[0].asset.coin(), bob.coin);
+    assert_eq!(tx.preview_spends[0].signing_message, None);
+    let spend = &tx.committed_spends[0];
+    assert_eq!(spend.asset.coin(), alice.coin);
+    assert_eq!(spend.signing_key, Some(alice.pk));
+    let signatures = RequiredSignature::from_coin_spends(ctx, &spends, &sim.agg_sig_constants())?;
+    let RequiredSignature::Bls(required) = &signatures[0] else {
+        panic!()
+    };
+    assert_eq!(spend.signing_message, Some(required.message().into()));
+    let mainnet = parse_wallet_transaction(
+        ctx,
+        &spends,
+        &AggSigConstants::from(&*MAINNET_CONSTANTS),
+        &[alice.pk],
+        &[],
+        Reveals::default(),
+    )?;
+    assert_ne!(
+        mainnet.committed_spends[0].signing_message,
+        spend.signing_message
+    );
+    assert_eq!(
+        tx.change_coin_ids,
+        [spend.children[1].asset.coin().coin_id()]
+    );
+    assert_eq!(tx.reserved_fee, 4);
+    assert_eq!(tx.bundle_fee, Some(12));
+    assert_eq!(tx.asset_flows[0].input_amount, 100);
+    assert_eq!(tx.asset_flows[0].output_amount, 90);
+    assert_eq!(tx.asset_flows[0].unaccounted_amount, 6);
+    let preview = parse_wallet_transaction(
+        ctx,
+        &spends,
+        &sim.agg_sig_constants(),
+        &[],
+        &[alice.puzzle_hash],
+        Reveals::default(),
+    )?;
+    assert_eq!(preview.preview_spends.len(), 2);
+    assert!(preview.committed_spends.is_empty() && preview.asset_flows.is_empty());
+    assert!(preview.change_coin_ids.is_empty());
+    assert_eq!(preview.reserved_fee, 0);
+    assert!(
+        sim.spend_coins(spends.clone(), slice::from_ref(&bob.sk))
+            .is_err()
+    );
+    sim.spend_coins(spends, &[alice.sk, bob.sk])?;
+    for child in &spend.children {
+        assert_eq!(
+            sim.coin_state(child.asset.coin().coin_id()).unwrap().coin,
+            child.asset.coin()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn zero_fee_split_combine_and_burn() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(100);
+    let p2 = StandardLayer::new(alice.pk);
+    p2.spend(
+        ctx,
+        alice.coin,
+        Conditions::new()
+            .create_coin(alice.puzzle_hash, 60, Memos::None)
+            .create_coin(alice.puzzle_hash, 40, Memos::None),
+    )?;
+    for amount in [60, 40] {
+        let coin = Coin::new(alice.coin.coin_id(), alice.puzzle_hash, amount);
+        p2.spend(
+            ctx,
+            coin,
+            if amount == 60 {
+                Conditions::new().create_coin(BURN_PUZZLE_HASH, 100, Memos::None)
+            } else {
+                Conditions::new()
+            },
+        )?;
+    }
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, Reveals::default())?;
+    assert_eq!(tx.bundle_fee, Some(0));
+    assert_eq!(tx.asset_flows[0].input_amount, 100);
+    assert_eq!(tx.asset_flows[0].output_amount, 100);
+    assert!(tx.change_coin_ids.is_empty());
+    assert_eq!(
+        tx.committed_spends[1].children[0].transfer_type,
+        TransferType::Burned
+    );
+    sim.spend_coins(spends, &[alice.sk])?;
+    Ok(())
+}
+
+#[rstest]
+fn settlement_requires_a_signed_assertion(
+    #[values(true, false)] bound: bool,
+) -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(12);
+    let bob = sim.bls(0);
+    let puzzle_hash = SETTLEMENT_PAYMENT_HASH.into();
+    let nonce = if bound {
+        alice.coin.coin_id()
+    } else {
+        Bytes32::default()
+    };
+    let payment = NotarizedPayment::new(
+        nonce,
+        vec![
+            Payment::new(alice.puzzle_hash, 5, Memos::None),
+            Payment::new(bob.puzzle_hash, 7, Memos::None),
+        ],
+    );
+    let id = announcement_id(puzzle_hash, tree_hash_notarized_payment(ctx, &payment));
+    StandardLayer::new(alice.pk).spend(
+        ctx,
+        alice.coin,
+        Conditions::new()
+            .create_coin(puzzle_hash, 12, Memos::None)
+            .assert_puzzle_announcement(id)
+            .assert_puzzle_announcement(id),
+    )?;
+    let settlement =
+        SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+    ctx.spend(Coin::new(alice.coin.coin_id(), puzzle_hash, 12), settlement)?;
+    let spends = ctx.take();
+    let missing = parse(ctx, &spends[..1], &alice, Reveals::default())?;
+    assert_eq!(missing.unmatched_assertions, [id]);
+    assert!(missing.asserted_payments.is_empty());
+    let mut offer = spends.clone();
+    offer[1].coin = Coin::new(Bytes32::default(), puzzle_hash, 0);
+    let terms = parse(ctx, &offer, &alice, Reveals::default())?;
+    assert_eq!(terms.bundle_fee, None);
+    assert!(terms.preview_spends.is_empty());
+    let tx = parse(ctx, &spends, &alice, Reveals::default())?;
+    assert_eq!(tx.bundle_fee, Some(0));
+    assert_eq!(tx.preview_spends.len(), 1);
+    assert!(tx.unmatched_assertions.is_empty());
+    assert_eq!(tx.asserted_payments, terms.asserted_payments);
+    assert_eq!(tx.asserted_payments.len(), 1);
+    assert_eq!(tx.received_payments[0].nonce_bound, bound);
+    assert_eq!(tx.received_payments[0].payment.amount, 5);
+    assert_eq!(tx.external_payments[0].payment.amount, 7);
+    assert_eq!(tx.asset_flows[0].unaccounted_amount, 5);
+    let unasserted = parse(ctx, &spends[1..], &alice, Reveals::default())?;
+    assert!(unasserted.asserted_payments.is_empty());
+    sim.spend_coins(spends, &[alice.sk])?;
+    Ok(())
+}
+
+#[rstest]
+fn cat_custody(#[values(false, true)] revocable: bool) -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(100);
+    let bob = sim.bls(0);
+    let p2 = StandardLayer::new(alice.pk);
+    let memo = ctx.hint(alice.puzzle_hash)?;
+    let (issue, cats) = Cat::single_issuance(
+        ctx,
+        alice.coin.coin_id(),
+        revocable.then_some(bob.puzzle_hash),
+        100,
+        Conditions::new().create_coin(alice.puzzle_hash, 100, memo),
+    )?;
+    p2.spend(ctx, alice.coin, issue)?;
+    let issuance = ctx.take();
+    let tx = parse(ctx, &issuance, &alice, Reveals::default())?;
+    assert!(!tx.unsupported_coin_ids.is_empty());
+    sim.spend_coins(issuance, slice::from_ref(&alice.sk))?;
+    let memo = ctx.hint(bob.puzzle_hash)?;
+    let inner = p2.spend_with_conditions(
+        ctx,
+        Conditions::new().create_coin(bob.puzzle_hash, 100, memo),
+    )?;
+    let expected = Cat::spend_all(ctx, &[CatSpend::new(cats[0], inner)])?;
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, Reveals::default())?;
+    let parsed = if revocable {
+        assert!(tx.committed_spends.is_empty() && tx.asset_flows.is_empty());
+        assert_eq!(tx.unsupported_signing_coin_ids, [cats[0].coin.coin_id()]);
+        &tx.preview_spends[0]
+    } else {
+        assert!(tx.unsupported_coin_ids.is_empty());
+        assert_eq!(
+            tx.asset_flows[0].asset,
+            ClearSigningAsset::Cat {
+                asset_id: cats[0].info.asset_id,
+                hidden_puzzle_hash: None
+            }
+        );
+        &tx.committed_spends[0]
+    };
+    assert_eq!(parsed.children[0].asset, ParsedAsset::Cat(expected[0]));
+    sim.spend_coins(spends, &[alice.sk])?;
+    Ok(())
+}
+
+#[test]
+fn nft_transfer_preserves_identity() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let bob = sim.bls(0);
+    let p2 = StandardLayer::new(alice.pk);
+    let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+    let (mint, nft) = Launcher::new(alice.coin.coin_id(), 1)
+        .mint_nft(ctx, &NftMint::new(metadata, alice.puzzle_hash, 300, None))?;
+    p2.spend(ctx, alice.coin, mint)?;
+    sim.spend_coins(ctx.take(), slice::from_ref(&alice.sk))?;
+    let next = nft.transfer(ctx, &p2, bob.puzzle_hash, Conditions::new())?;
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, Reveals::default())?;
+    assert_eq!(
+        tx.committed_spends[0].children[0].asset,
+        ParsedAsset::Nft(next)
+    );
+    assert_eq!(tx.asset_flows.len(), 1);
+    assert_eq!(tx.asset_flows[0].unaccounted_amount, 0);
+    assert!(
+        matches!(tx.asset_flows[0].asset, ClearSigningAsset::Nft { launcher_id, royalty_basis_points: 300, .. } if launcher_id == nft.info.launcher_id)
+    );
+    sim.spend_coins(spends, &[alice.sk])?;
+    Ok(())
+}
+
+#[test]
+fn unsupported_signatures_are_never_wallet_commitments() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(15);
+    let puzzle = ctx.alloc(&1)?;
+    let unknown = sim.new_coin(ctx.tree_hash(puzzle).into(), 15);
+    let solution = ctx.alloc(
+        &Conditions::new()
+            .agg_sig_parent(alice.pk, vec![1].into())
+            .create_coin(alice.puzzle_hash, 12, Memos::None)
+            .reserve_fee(3),
+    )?;
+    ctx.spend(unknown, Spend::new(puzzle, solution))?;
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, Reveals::default())?;
+    assert_eq!(tx.unsupported_signing_coin_ids, [unknown.coin_id()]);
+    assert_eq!(tx.unsupported_coin_ids, tx.unsupported_signing_coin_ids);
+    assert!(tx.committed_spends.is_empty() && tx.preview_spends.is_empty());
+    assert!(tx.change_coin_ids.is_empty() && tx.asset_flows.is_empty());
+    assert_eq!(tx.bundle_fee, Some(3));
+    assert_eq!(tx.reserved_fee, 0);
+    sim.spend_coins(spends, slice::from_ref(&alice.sk))?;
+
+    let dynamic = StandardLayer::new(alice.pk)
+        .delegated_inner_spend(ctx, Spend::new(puzzle, NodePtr::NIL))?;
+    ctx.spend(alice.coin, dynamic)?;
+    let spends = ctx.take();
+    assert!(matches!(
+        parse(ctx, &spends, &alice, Reveals::default()),
+        Err(DriverError::InvalidDelegatedSpendFormat)
+    ));
+    let p2 = StandardLayer::new(alice.pk);
+    p2.spend(
+        ctx,
+        alice.coin,
+        Conditions::new().agg_sig_me(alice.pk, vec![0; 32].into()),
+    )?;
+    let spends = ctx.take();
+    assert!(matches!(
+        parse(ctx, &spends, &alice, Reveals::default()),
+        Err(DriverError::InvalidDelegatedSpendFormat)
+    ));
+    Ok(())
+}
+
+#[test]
+fn delegated_conditions_key_is_checked() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(0);
+    let p2 = P2DelegatedConditionsLayer::new(alice.pk);
+    let coin = sim.new_coin(p2.tree_hash().into(), 15);
+    let spend = p2.construct_spend(
+        ctx,
+        chia_sdk_types::puzzles::P2DelegatedConditionsSolution::new(vec![
+            chia_sdk_types::Condition::create_coin(alice.puzzle_hash, 15, Memos::None),
+        ]),
+    )?;
+    ctx.spend(coin, spend)?;
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, Reveals::default())?;
+    assert_eq!(tx.committed_spends[0].asset.coin(), coin);
+    assert_eq!(tx.change_coin_ids.len(), 1);
+    sim.spend_coins(spends, &[alice.sk])?;
+    Ok(())
+}
+
+#[test]
+fn limits_and_validation_are_hard_failures() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(9);
+    let p2 = StandardLayer::new(alice.pk);
+    for coin in [alice.coin, sim.new_coin(alice.puzzle_hash, 10)] {
+        p2.spend(
+            ctx,
+            coin,
+            Conditions::new().create_coin(alice.puzzle_hash, coin.amount, Memos::None),
+        )?;
+    }
+    let mut spends = ctx.take();
+    let limits =
+        |cost, count, bytes| Reveals::with_limits(ClearSigningLimits::new(cost, count, bytes));
+    assert!(matches!(
+        parse(ctx, &spends, &alice, limits(0, 2, 10000)),
+        Err(DriverError::CostBudgetExceeded)
+    ));
+    assert!(matches!(
+        parse(ctx, &spends, &alice, limits(u64::MAX, 1, 10000)),
+        Err(DriverError::TooManyReveals)
+    ));
+    assert!(matches!(
+        parse(ctx, &spends, &alice, limits(u64::MAX, 2, 2)),
+        Err(DriverError::RevealsTooLarge)
+    ));
+    let shared = limits(2_000_000, 2, 10000);
+    parse(ctx, &spends[..1], &alice, shared.clone())?;
+    assert!(matches!(
+        parse(ctx, &spends, &alice, shared),
+        Err(DriverError::CostBudgetExceeded)
+    ));
+    let preloaded = Reveals::from_coin_spends(ctx, &spends)?;
+    assert!(parse(ctx, &[], &alice, preloaded).is_err());
+    spends[1] = spends[0].clone();
+    assert!(parse(ctx, &spends, &alice, Reveals::default()).is_err());
+    spends[1].coin.puzzle_hash = Bytes32::default();
+    assert!(matches!(
+        parse(ctx, &spends, &alice, Reveals::default()),
+        Err(DriverError::WrongPuzzleHash)
+    ));
+    let malformed = ctx.alloc(&clvm_quote!([(51, ())]))?;
+    let coin = sim.new_coin(ctx.tree_hash(malformed).into(), 1);
+    ctx.spend(coin, Spend::new(malformed, NodePtr::NIL))?;
+    let spends = ctx.take();
+    assert!(matches!(
+        parse(ctx, &spends, &alice, Reveals::default()),
+        Err(DriverError::InvalidDelegatedSpendFormat)
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "chip-0052")]
+#[test]
+fn partial_offer_terms_fill_and_cancellation() -> anyhow::Result<()> {
+    use crate::{PartialOffer, PartialOfferAsset, PartialOfferInfo};
+    use std::num::NonZeroU64;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(20);
+    let p2 = StandardLayer::new(alice.pk);
+    let info = PartialOfferInfo::from_amounts(
+        PartialOfferAsset::Xch,
+        PartialOfferAsset::Cat {
+            asset_id: Bytes32::new([42; 32]),
+            hidden_puzzle_hash: None,
+        },
+        alice.puzzle_hash,
+        NonZeroU64::new(20).unwrap(),
+        NonZeroU64::new(10).unwrap(),
+    )
+    .with_required_fee(1);
+    let mut reveals = Reveals::default();
+    reveals.reveal_partial_offer(info);
+    let memos = info.creation_memos(ctx)?;
+    p2.spend(
+        ctx,
+        alice.coin,
+        Conditions::new().create_coin(info.p2_puzzle_hash(), 20, memos),
+    )?;
+    let spends = ctx.take();
+    let missing = parse(ctx, &spends, &alice, Reveals::default())?;
+    assert_eq!(
+        missing.committed_spends[0].children[0].transfer_type,
+        TransferType::Sent
+    );
+    assert!(matches!(
+        parse_wallet_transaction(
+            ctx,
+            &spends,
+            &sim.agg_sig_constants(),
+            &[alice.pk],
+            &[],
+            reveals.clone()
+        ),
+        Err(DriverError::WrongPartialOfferMaker)
+    ));
+    let tx = parse(ctx, &spends, &alice, reveals.clone())?;
+    let child = &tx.committed_spends[0].children[0];
+    assert_eq!(child.transfer_type, TransferType::PartialOffer(info));
+    assert!(tx.received_payments.is_empty());
+    sim.spend_coins(spends, slice::from_ref(&alice.sk))?;
+
+    let offer = PartialOffer::new(child.asset.coin(), None, info);
+    let fill = offer.fill_spend(ctx, 1)?;
+    ctx.spend(offer.coin, fill)?;
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, reveals.clone())?;
+    assert!(tx.committed_spends.is_empty() && tx.asserted_payments.is_empty());
+    assert_eq!(tx.reserved_fee, 0);
+    assert_eq!(tx.preview_spends[0].fill_requested_amount, Some(1));
+    assert!(
+        tx.preview_spends[0]
+            .children
+            .iter()
+            .any(|c| c.asset.coin() == offer.child(1).unwrap().coin)
+    );
+
+    let cancel = p2.spend_with_conditions(
+        ctx,
+        Conditions::new().create_coin(alice.puzzle_hash, 20, Memos::None),
+    )?;
+    offer.claw_back(ctx, cancel)?;
+    let spends = ctx.take();
+    let tx = parse(ctx, &spends, &alice, reveals)?;
+    assert_eq!(tx.committed_spends[0].partial_offer, Some(info));
+    assert_eq!(tx.committed_spends[0].fill_requested_amount, None);
+    sim.spend_coins(spends, &[alice.sk])?;
+    Ok(())
+}
