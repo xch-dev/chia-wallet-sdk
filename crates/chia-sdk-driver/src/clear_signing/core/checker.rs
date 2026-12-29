@@ -11,7 +11,6 @@ pub(super) fn check(graph: &SpendGraph, proof: &[Step]) -> Result<Checked, Drive
     let mut facts = graph.root.clone();
     let mut order = IndexSet::new();
     let mut created = HashSet::new();
-    let mut announcements = IndexSet::new();
     let mut timed = false;
     for step in proof {
         let id = step.id;
@@ -62,7 +61,7 @@ pub(super) fn check(graph: &SpendGraph, proof: &[Step]) -> Result<Checked, Drive
             facts.assert_spend(id);
         }
         for &payment in &node.payments {
-            announcements.insert(payment);
+            facts.assert_puzzle_announcement(payment);
         }
         for &amount in &node.fees {
             facts.add_reserved_fees(amount);
@@ -111,7 +110,6 @@ pub(super) fn check(graph: &SpendGraph, proof: &[Step]) -> Result<Checked, Drive
     Ok(Checked {
         facts,
         order,
-        announcements,
         reserved_fee,
     })
 }

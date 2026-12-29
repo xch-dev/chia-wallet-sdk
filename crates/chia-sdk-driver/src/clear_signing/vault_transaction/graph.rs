@@ -140,10 +140,7 @@ pub(super) fn resolve(
     }
 
     let checked = graph.verify(reveals)?;
-    let mut facts = checked.facts;
-    for announcement in checked.announcements {
-        facts.assert_puzzle_announcement(announcement);
-    }
+    let facts = checked.facts;
     debug_assert_eq!(facts.reserved_fees(), u128::from(checked.reserved_fee));
     let mut verified_spends = Vec::with_capacity(checked.order.len());
     let mut issuances = Vec::new();

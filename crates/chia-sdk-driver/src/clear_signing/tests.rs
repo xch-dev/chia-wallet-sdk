@@ -3455,7 +3455,16 @@ fn test_clear_signing_revocable_cat_asserts_expiry(#[case] vault_issuer: bool) -
     };
     spend.add_conditions(Conditions::new().assert_seconds_absolute(clawback.seconds));
 
-    let vault_conditions = Conditions::new().assert_concurrent_spend(clawback_coin.coin_id());
+    // Require the receiver coin independently so only the issuer's
+    // authority to establish the deadline varies between the two cases.
+    let receiver = Coin::new(
+        clawback_coin.coin_id(),
+        clawback.receiver_puzzle_hash,
+        clawback.amount,
+    );
+    let vault_conditions = Conditions::new()
+        .assert_concurrent_spend(clawback_coin.coin_id())
+        .assert_concurrent_spend(receiver.coin_id());
 
     let mut result =
         alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
@@ -3477,7 +3486,7 @@ fn test_clear_signing_revocable_cat_asserts_expiry(#[case] vault_issuer: bool) -
         tx.spends
             .iter()
             .any(|spend| spend.asset.coin() == clawback_coin),
-        vault_issuer && !cfg!(feature = "clear-signing-core")
+        vault_issuer
     );
 
     Ok(())

@@ -18,6 +18,9 @@ use indexmap::IndexSet;
 #[cfg(feature = "clear-signing-core")]
 mod graph;
 
+#[cfg(feature = "clear-signing-core")]
+use super::core::{FlowKey, asset_flow_key};
+
 use super::revocable::{is_replaceable_revocable, must_run_tail};
 #[cfg(feature = "chip-0052")]
 use crate::PartialOfferInfo;
@@ -70,11 +73,9 @@ pub struct VaultTransaction {
     /// The vault's own amount is [`VAULT_AMOUNT`], so their value comes from other coins in the transaction, and is
     /// counted as an XCH output in the [`asset_flows`](Self::asset_flows).
     pub drop_coins: Vec<DropCoin>,
-    /// The spends whose output is guaranteed by the vault (see [`VerifiedSpend`]), and their children. This includes
-    /// clawback push-throughs that the vault asserts, which don't need its authorization, and whose coins aren't
-    /// necessarily owned by the vault. It also includes [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton)
-    /// spends that aren't [`is_message_bound`](CustodyInfo::is_message_bound), if they're allowed, whose children aren't
-    /// guaranteed.
+    /// Coins that must be spent, with their revealed paths. They can include coins owned by others.
+    /// Revocable CATs and unbound custody can produce different children. With `clear-signing-core`,
+    /// use [`iter_final_children`] to exclude conditional and intermediate outputs.
     pub spends: Vec<VerifiedSpend>,
     /// The CAT TAILs run by verified spends, which issue or melt CATs. Each issuance records the coin id of the
     /// spend that output the `RUN_CAT_TAIL` condition, so callers can match it back to the corresponding
@@ -1775,26 +1776,6 @@ pub(super) fn asset_flow_mut(
             received_amount: 0,
             paid_amount: 0,
         })
-}
-
-#[cfg(feature = "clear-signing-core")]
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-pub(super) enum FlowKey {
-    Xch,
-    Cat(Bytes32, Option<Bytes32>),
-    Nft(Bytes32),
-}
-
-#[cfg(feature = "clear-signing-core")]
-fn asset_flow_key(asset: ClearSigningAsset) -> FlowKey {
-    match asset {
-        ClearSigningAsset::Xch => FlowKey::Xch,
-        ClearSigningAsset::Cat {
-            asset_id,
-            hidden_puzzle_hash,
-        } => FlowKey::Cat(asset_id, hidden_puzzle_hash),
-        ClearSigningAsset::Nft { launcher_id, .. } => FlowKey::Nft(launcher_id),
-    }
 }
 
 #[cfg(not(feature = "clear-signing-core"))]

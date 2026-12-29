@@ -49,7 +49,10 @@ fn fixed_spend_requires_both_edges_in_any_order() -> Result<()> {
             }
             let checked = graph.verify(&mut Reveals::default())?;
             assert_eq!(checked.order.contains(&coin), omit == 0);
-            assert_eq!(checked.announcements.contains(&id(8)), omit == 0);
+            assert_eq!(
+                checked.facts.is_puzzle_announcement_asserted(id(8)),
+                omit == 0
+            );
             assert_eq!(checked.reserved_fee, if omit == 0 { 4 } else { 0 });
         }
     }
@@ -141,6 +144,25 @@ fn ledger_separates_possible_external_funding_from_wallet_value() -> Result<()> 
         unaccounted_amount: 20,
     };
     check_flows(&[flow], 5)?;
+    assert!(check_flows(&[flow, flow], 5).is_err());
+    let mut cat = AssetFlow {
+        asset: ClearSigningAsset::Cat {
+            asset_id: id(1),
+            hidden_puzzle_hash: None,
+        },
+        input_amount: 0,
+        issued_amount: 10,
+        melted_amount: 0,
+        output_amount: 10,
+        received_amount: 0,
+        paid_amount: 0,
+        unaccounted_amount: 0,
+    };
+    check_flows(&[flow, cat], 5)?;
+    assert!(check_flows(&[cat], 5).is_err());
+    cat.melted_amount = 1;
+    cat.output_amount = 9;
+    assert!(check_flows(&[flow, cat], 5).is_err());
     flow.unaccounted_amount = 0;
     assert!(check_flows(&[flow], 5).is_err());
     flow.paid_amount = 200;

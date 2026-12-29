@@ -14,7 +14,7 @@ use indexmap::{IndexMap, IndexSet};
 
 use crate::{DriverError, Facts, ParsedChild, Reveals, STEP_COST};
 
-pub(super) use ledger::check_flows;
+pub(super) use ledger::{FlowKey, asset_flow_key, check_flows};
 
 /// Authorizations are assigned by the recognizer. In particular, a concurrency
 /// edge cannot turn an arbitrary revealed solution into a signed one.
@@ -62,7 +62,6 @@ pub(super) struct SpendGraph {
 #[derive(Debug)]
 pub(super) struct Checked {
     pub(super) order: IndexSet<Bytes32>,
-    pub(super) announcements: IndexSet<Bytes32>,
     pub(super) reserved_fee: u64,
     pub(super) facts: Facts,
 }
