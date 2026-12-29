@@ -33,11 +33,12 @@ where
 
     let decoder = LimitedDecoder {
         allocator: ctx,
-        remaining: Cell::new(Some(MAX_DECODED_SIZE)),
+        remaining: Cell::new(MAX_DECODED_SIZE),
+        refused: Cell::new(false),
     };
     let is_match = T::from_clvm(&decoder, LimitedNode(node)).is_ok();
 
-    if is_match || decoder.remaining.get().is_none() {
+    if is_match || decoder.refused.get() {
         Err(too_large_error(subject))
     } else {
         Ok(false)
@@ -47,26 +48,27 @@ where
 /// How much of a value that's too large is decoded to find out whether it's something else.
 const MAX_DECODED_SIZE: usize = 2_000_000;
 
-/// Decodes values until they add up to a limit, and fails after that.
+/// Decodes values until they add up to a limit, and refuses to decode more after that.
+///
+/// The atom that reaches the limit is still decoded, since its length alone can show that it's the wrong type.
 pub(crate) struct LimitedDecoder<'a> {
     allocator: &'a Allocator,
-    /// How many more bytes and pairs can be decoded, or [`None`] once the limit has been reached.
-    remaining: Cell<Option<usize>>,
+    /// How many more bytes and pairs can be decoded.
+    remaining: Cell<usize>,
+    /// Whether something wasn't decoded because of the limit.
+    refused: Cell<bool>,
 }
 
 impl LimitedDecoder<'_> {
     fn use_up(&self, size: usize) -> std::result::Result<(), FromClvmError> {
-        let remaining = self
-            .remaining
-            .get()
-            .and_then(|remaining| remaining.checked_sub(size));
-        self.remaining.set(remaining);
-
-        if remaining.is_some() {
-            Ok(())
-        } else {
-            Err(FromClvmError::Custom("the value is too large".to_string()))
+        if self.remaining.get() == 0 {
+            self.refused.set(true);
+            return Err(FromClvmError::Custom("the value is too large".to_string()));
         }
+
+        self.remaining
+            .set(self.remaining.get().saturating_sub(size));
+        Ok(())
     }
 }
 

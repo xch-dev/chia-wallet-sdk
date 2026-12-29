@@ -556,6 +556,18 @@ test("only parse values that can be serialized", (t) => {
   const unknownKey = clvm.list([clvm.pair(clvm.string("other"), repeat(1000))]);
   t.throws(() => unknownKey.parseNftMetadata(), { message: /too large/ });
   t.throws(() => unknownKey.parseHandleNftMetadata(), { message: /too large/ });
+
+  // The last memo isn't an atom, but finding that out would take copying more than the limit
+  const lateMismatch = clvm.pair(
+    clvm.int(-13n),
+    clvm.pair(
+      clvm.atom(new Uint8Array(32)),
+      clvm.list([...Array(1000).fill(value), clvm.pair(value, value)]),
+    ),
+  );
+  t.throws(() => lateMismatch.parseUpdateDatastoreMerkleRoot(), {
+    message: /too large/,
+  });
 });
 
 test("a large value of another type isn't an error", (t) => {
@@ -593,6 +605,24 @@ test("a large value of another type isn't an error", (t) => {
       t.is(other.parseUpdateDatastoreMerkleRoot(), null);
     }
   }
+});
+
+test("a single large atom of another type isn't an error", (t) => {
+  const clvm = new Clvm();
+  const large = clvm.atom(new Uint8Array(3_000_000));
+
+  t.is(large.parseNftMetadata(), null);
+  t.is(large.parseHandleNftMetadata(), null);
+  t.is(large.parseUpdateDatastoreMerkleRoot(), null);
+
+  // The hash of a handle's metadata, an opcode, and a merkle root all have a fixed size
+  const hash = clvm.list([clvm.pair(clvm.string("h"), large)]);
+  t.is(hash.parseHandleNftMetadata(), null);
+  t.is(clvm.list([large]).parseUpdateDatastoreMerkleRoot(), null);
+  t.is(
+    clvm.list([clvm.int(-13n), large]).parseUpdateDatastoreMerkleRoot(),
+    null,
+  );
 });
 
 test("parse a value that's just small enough to be serialized", (t) => {
