@@ -19,7 +19,7 @@ use indexmap::IndexSet;
 mod graph;
 
 #[cfg(feature = "clear-signing-core")]
-use super::core::{FlowKey, asset_flow_key};
+use typed_asset_flow_mut as asset_flow_mut;
 
 use super::revocable::{is_replaceable_revocable, must_run_tail};
 #[cfg(feature = "chip-0052")]
@@ -1611,11 +1611,11 @@ fn record_facts(
 
 #[derive(Debug, Clone)]
 pub(super) struct AssetFlowTotals {
-    pub(super) asset: ClearSigningAsset,
+    asset: ClearSigningAsset,
     pub(super) input_amount: u128,
     pub(super) output_amount: u128,
-    pub(super) issued_amount: u128,
-    pub(super) melted_amount: u128,
+    issued_amount: u128,
+    melted_amount: u128,
     pub(super) received_amount: u128,
     pub(super) paid_amount: u128,
 }
@@ -1768,7 +1768,18 @@ pub(super) fn finish_flows(
         .collect()
 }
 
-pub(super) fn asset_flow_mut(
+#[cfg(feature = "wallet-clear-signing")]
+pub(super) fn typed_asset_flow_mut(
+    flows: &mut IndexMap<super::core::FlowKey, AssetFlowTotals>,
+    asset: ClearSigningAsset,
+) -> &mut AssetFlowTotals {
+    flows
+        .entry(super::core::asset_flow_key(asset))
+        .or_insert_with(|| AssetFlowTotals::new(asset))
+}
+
+#[cfg(not(feature = "clear-signing-core"))]
+fn asset_flow_mut(
     flows: &mut IndexMap<FlowKey, AssetFlowTotals>,
     asset: ClearSigningAsset,
 ) -> &mut AssetFlowTotals {
@@ -1778,7 +1789,7 @@ pub(super) fn asset_flow_mut(
 }
 
 impl AssetFlowTotals {
-    pub(super) fn new(asset: ClearSigningAsset) -> Self {
+    fn new(asset: ClearSigningAsset) -> Self {
         Self {
             asset,
             input_amount: 0,

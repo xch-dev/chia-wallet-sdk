@@ -14,7 +14,7 @@ use super::{
     delegated_spend::parse_conditions,
     requested_payments::match_requested_payments,
     revocable::is_revocable,
-    vault_transaction::{AssetFlowTotals, asset_from_parsed, finish_flows},
+    vault_transaction::{asset_from_parsed, finish_flows, typed_asset_flow_mut as asset_flow_mut},
 };
 use crate::{
     AssertedNotarizedPayment, AssertedPayment, AssetFlow, Cat, ClawbackInfo, ClawbackPath,
@@ -234,7 +234,7 @@ pub fn parse_wallet_transaction(
     tx.earliest_time = checked.facts.actual_earliest_time();
     tx.expiration_time = checked.facts.actual_expiration_time();
     tx.reserved_fee = checked.reserved_fee;
-    let mut assertions = checked.announcements;
+    let mut assertions = checked.facts.asserted_puzzle_announcements;
     reveals.charge_requested_payments()?;
     tx.asserted_payments =
         match_requested_payments(&reveals, ctx, |id| assertions.swap_remove(&id))?;
@@ -433,9 +433,7 @@ impl WalletTransaction {
         for spend in &self.committed_spends {
             if !children.contains(&spend.asset.coin().coin_id()) {
                 let asset = asset_from_parsed(&spend.asset);
-                flows
-                    .entry(asset)
-                    .or_insert_with(|| AssetFlowTotals::new(asset))
+                asset_flow_mut(&mut flows, asset)
                     .input_amount += u128::from(spend.asset.coin().amount);
             }
             for child in &spend.children {
@@ -444,9 +442,7 @@ impl WalletTransaction {
                     trade.add_offered(&child.asset, coin.amount);
                 } else if !inputs.contains(&coin.coin_id()) {
                     let asset = asset_from_parsed(&child.asset);
-                    flows
-                        .entry(asset)
-                        .or_insert_with(|| AssetFlowTotals::new(asset))
+                    asset_flow_mut(&mut flows, asset)
                         .output_amount += u128::from(coin.amount);
                 }
             }
@@ -455,15 +451,11 @@ impl WalletTransaction {
         self.received_payments = payments.received_payments;
         self.external_payments = payments.external_payments;
         for payment in &self.received_payments {
-            flows
-                .entry(payment.asset)
-                .or_insert_with(|| AssetFlowTotals::new(payment.asset))
+            asset_flow_mut(&mut flows, payment.asset)
                 .received_amount += u128::from(payment.payment.amount);
         }
         for payment in &self.external_payments {
-            flows
-                .entry(payment.asset)
-                .or_insert_with(|| AssetFlowTotals::new(payment.asset))
+            asset_flow_mut(&mut flows, payment.asset)
                 .paid_amount += u128::from(payment.payment.amount);
         }
         self.asset_flows = finish_flows(flows.into_values(), self.reserved_fee);
