@@ -442,6 +442,7 @@
     "type": "class",
     "new": true,
     "remote": true,
+    "boxed_fields": ["foliage_transaction_block", "transactions_info"],
     "fields": {
       "finished_sub_slots": "Vec<EndOfSubSlotBundle>",
       "reward_chain_block": "RewardChainBlock",
@@ -583,6 +584,7 @@
     "type": "class",
     "new": true,
     "remote": true,
+    "boxed_fields": ["pool_signature"],
     "fields": {
       "unfinished_reward_block_hash": "Bytes32",
       "pool_target": "PoolTarget",
@@ -595,6 +597,7 @@
     "type": "class",
     "new": true,
     "remote": true,
+    "boxed_fields": ["foliage_transaction_block_signature"],
     "fields": {
       "prev_block_hash": "Bytes32",
       "reward_block_hash": "Bytes32",
@@ -617,6 +620,7 @@
     "type": "class",
     "new": true,
     "remote": true,
+    "boxed_fields": ["sub_epoch_summary_included"],
     "fields": {
       "header_hash": "Bytes32",
       "prev_hash": "Bytes32",
@@ -649,6 +653,7 @@
     "type": "class",
     "new": true,
     "remote": true,
+    "boxed_fields": ["pool_public_key"],
     "fields": {
       "challenge": "Bytes32",
       "pool_public_key": "Option<PublicKey>",
