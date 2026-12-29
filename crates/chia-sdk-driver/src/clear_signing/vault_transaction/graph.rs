@@ -8,7 +8,7 @@ use chia_puzzle_types::singleton::SingletonStruct;
 use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
 
-use super::{Candidates, Resolution, VaultMessages, recognize_spend};
+use super::{Candidates, Resolution, VaultMessages, has_bound_children, recognize_spend};
 use crate::clear_signing::{
     core::{Authorization, Guard, SpendGraph},
     revocable::is_replaceable_revocable,
@@ -121,10 +121,15 @@ pub(super) fn resolve(
                 &verified.custody,
                 p2_puzzle_hashes,
             );
-        let (conditions, children) = if conditional {
-            (&[][..], &[][..])
+        let conditions = if conditional || authorization == Authorization::PushThrough {
+            &[][..]
         } else {
-            (verified.custody.conditions(), verified.children.as_slice())
+            verified.custody.conditions()
+        };
+        let children = if has_bound_children(&verified) {
+            verified.children.as_slice()
+        } else {
+            &[][..]
         };
         if authorization == Authorization::Signed && guard == Guard::Always {
             graph.signed(id, conditions, children)?;
@@ -159,4 +164,43 @@ pub(super) fn resolve(
         issuances,
         facts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use chia_protocol::Bytes32;
+    use chia_puzzle_types::{Memos, offer::Payment};
+
+    use super::super::build_asset_flows;
+    use crate::{AssertedPayment, ClearSigningAsset};
+
+    #[test]
+    fn different_revocation_terms_cannot_cancel_each_other() {
+        let payment = |hidden_puzzle_hash| AssertedPayment {
+            asset: ClearSigningAsset::Cat {
+                asset_id: Bytes32::new([1; 32]),
+                hidden_puzzle_hash,
+            },
+            nonce: Bytes32::default(),
+            payment: Payment::new(Bytes32::new([2; 32]), 1, Memos::None),
+            royalty_basis_points: None,
+            nonce_bound: true,
+        };
+        let flows = build_asset_flows(
+            &[],
+            &[payment(None)],
+            &[
+                payment(Some(Bytes32::default())),
+                payment(Some(Bytes32::new([3; 32]))),
+            ],
+            &[],
+            &[],
+            0,
+        );
+        assert_eq!(flows.len(), 3);
+        assert_eq!((flows[0].received_amount, flows[0].paid_amount), (1, 0));
+        for flow in &flows[1..] {
+            assert_eq!((flow.received_amount, flow.paid_amount), (0, 1));
+        }
+    }
 }

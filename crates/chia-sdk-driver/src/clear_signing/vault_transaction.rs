@@ -48,8 +48,8 @@ pub const VAULT_AMOUNT: u64 = 1;
 /// conservative: anything that the transaction could do without the vault's signature (such as spends that aren't
 /// linked to the vault, or unasserted settlement payments) is left out rather than reported.
 ///
-/// Every fact here holds *if the transaction is included in a block*. Clear signing can't tell you whether the
-/// transaction is valid, only what it does if it is.
+/// Guarantees assume a valid transaction using this authorization. See [`VerifiedSpend`] for fields
+/// that describe only a revealed path and [`Issuance::verified`] for the status of each CAT delta.
 #[derive(Debug, Clone)]
 pub struct VaultTransaction {
     /// The launcher id of the vault whose transaction it is. That's the vault being signed for, unless it authorizes the
@@ -220,21 +220,21 @@ pub struct AssetFlow {
     /// valid, but may be paid by another party.
     pub paid_amount: u128,
     /// The amount that is spent but not accounted for by outputs, melts, payments, or (for XCH) the reserved fee,
-    /// floored at zero. Value that isn't accounted for is implicitly left as a fee, so a nonzero amount should be
-    /// treated as a warning. This is conservative, since `paid_amount` and the reserved fee may be covered by other
-    /// parties, but they're still subtracted here.
+    /// floored at zero. This can include value sent to settlement or conditional outputs. It does
+    /// not establish a fee. Even a zero balance does not identify who funds payments or fees.
     pub unaccounted_amount: u128,
 }
 
-/// A coin spend whose output is guaranteed by the vault being signed for.
+/// A coin that must be spent, with the details of the revealed spend path.
 ///
 /// A spend is verified if the vault sends it a message that commits to its exact conditions (or, for a spend whose
 /// conditions are fixed by its puzzle, to its CAT issuance), or if it's asserted with `ASSERT_CONCURRENT_SPEND` and
-/// its conditions are fixed by its puzzle (a child of a verified spend, or a clawback push-through). Either way, if
-/// the transaction is valid, this coin is spent and outputs exactly the conditions in
-/// [`custody`](VerifiedSpend::custody). See [`parse_vault_transaction`] for the details.
+/// its conditions are fixed by its puzzle. A clawback push-through describes a possible path. With
+/// `clear-signing-core`, its receiver coin must also be independently asserted. Revocable CAT children
+/// are conditional even when both paths require the same delegated puzzle. Use [`iter_final_children`]
+/// for verified final outputs with that feature.
 ///
-/// The exception is a [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) spend that isn't
+/// A [`P2ConditionsOrSingleton`](crate::P2ConditionsOrSingleton) spend that isn't
 /// [`is_message_bound`](CustodyInfo::is_message_bound), which is only verified if
 /// [`ClearSigningOptions::allow_unbound_p2_conditions_or_singleton_spends`] is set. Its fixed path could receive the
 /// vault's message instead, so its conditions and children aren't guaranteed. Nothing its conditions assert or reserve
@@ -248,7 +248,7 @@ pub struct VerifiedSpend {
     pub clawback: Option<ClawbackInfo>,
     /// The p2 puzzle that controls the coin, and the conditions it outputs.
     pub custody: CustodyInfo,
-    /// The coins created by the conditions, in order.
+    /// The children of the revealed path in order. Other paths can create different children.
     pub children: Vec<ParsedChild>,
     /// Whether the coin is a revocable CAT being spent with its hidden puzzle (revoked by the issuer), rather than
     /// its p2 puzzle.
@@ -381,7 +381,8 @@ pub fn parse_vault_transaction(
 /// verified this way, since it could be replaced with the sender path before the clawback expires, and with the
 /// push-through path after, which anyone can spend and which creates a different coin. Any revealed clawback spent with
 /// its push-through path is verified if its spend is asserted, its amount matches the clawback, and the clawback has
-/// expired, with the conditions that the clawback commits to rather than the revealed solution. A spend that's asserted
+/// expired, using the conditions the clawback commits to. With `clear-signing-core`, the exact receiver coin
+/// must also be independently asserted, since expiry still permits the receiver path. A spend that's asserted
 /// but can't be parsed returns the error from parsing it.
 ///
 /// *Clawbacks.* If a verified spend claws a coin back with the sender path of a clawback, the transaction must also
@@ -851,12 +852,13 @@ fn parse_vault(
         return Err(DriverError::MissingSpend);
     }
 
+    let p2_puzzle_hash_set = p2_puzzle_hashes.iter().copied().collect();
     let inputs = Candidates {
         parsed_spends,
         messages_by_coin,
         launcher_id,
         options,
-        p2_puzzle_hashes: &p2_puzzle_hashes,
+        p2_puzzle_hashes: &p2_puzzle_hash_set,
     };
     #[cfg(feature = "clear-signing-core")]
     let resolution = graph::resolve(&mut reveals, ctx, inputs, &mut parse_errors, facts)?;
@@ -894,7 +896,6 @@ fn parse_vault(
 
     let delegated_puzzle_hash = ctx.tree_hash(delegated_spend.puzzle).into();
 
-    let p2_puzzle_hash_set = p2_puzzle_hashes.iter().copied().collect();
     let reserved_fee = facts.reserved_fees().try_into()?;
 
     // Every revealed notarized payment is hashed and matched against the asserted announcements, both here and when
@@ -996,7 +997,7 @@ struct Candidates<'a> {
     messages_by_coin: IndexMap<Bytes32, Vec<VaultMessage>>,
     launcher_id: Bytes32,
     options: ClearSigningOptions,
-    p2_puzzle_hashes: &'a [Bytes32],
+    p2_puzzle_hashes: &'a HashSet<Bytes32>,
 }
 
 struct Resolution {
@@ -1104,7 +1105,7 @@ fn resolve_legacy(
             VaultMessages {
                 messages: &messages,
                 singleton_struct_hash: vault_singleton_struct_hash,
-                p2_puzzle_hashes: p2_puzzle_hashes,
+                p2_puzzle_hashes,
             },
             &mut issuances,
         )?
@@ -1177,7 +1178,11 @@ fn resolve_legacy(
                 ctx,
                 spend,
                 parsed_spend,
-                VaultMessages::default(),
+                VaultMessages {
+                    messages: &[],
+                    singleton_struct_hash: Bytes32::default(),
+                    p2_puzzle_hashes,
+                },
                 &mut issuances,
             )?
             else {
@@ -1281,7 +1286,11 @@ fn resolve_legacy(
                 ctx,
                 spend,
                 parsed_spend,
-                VaultMessages::default(),
+                VaultMessages {
+                    messages: &[],
+                    singleton_struct_hash: Bytes32::default(),
+                    p2_puzzle_hashes,
+                },
                 &mut issuances,
             )?
             else {
@@ -1362,11 +1371,11 @@ fn is_untrusted_sender(facts: &Facts, spend: &VerifiedSpend) -> bool {
 /// path, if there is one), so they can only authorize the extra delta of a TAIL that requires a message from it.
 /// Otherwise the coin's p2 puzzle could receive the message instead, and the extra delta would be authorized by another
 /// singleton.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct VaultMessages<'a> {
     messages: &'a [VaultMessage],
     singleton_struct_hash: Bytes32,
-    p2_puzzle_hashes: &'a [Bytes32],
+    p2_puzzle_hashes: &'a HashSet<Bytes32>,
 }
 
 #[cfg(not(feature = "clear-signing-core"))]
@@ -1558,7 +1567,7 @@ fn record_facts(
     asset: &ParsedAsset,
     custody: &CustodyInfo,
     clawback: Option<ClawbackInfo>,
-    p2_puzzle_hashes: &[Bytes32],
+    p2_puzzle_hashes: &HashSet<Bytes32>,
 ) {
     let is_message_bound = custody.is_message_bound();
 
@@ -1599,7 +1608,7 @@ fn record_facts(
 }
 
 #[derive(Debug, Clone)]
-struct AssetFlowTotals {
+pub(super) struct AssetFlowTotals {
     asset: ClearSigningAsset,
     input_amount: u128,
     output_amount: u128,
@@ -1630,7 +1639,7 @@ fn build_asset_flows(
         .map(|child| child.asset.coin().coin_id())
         .collect();
 
-    let mut flows = IndexMap::<Option<Bytes32>, AssetFlowTotals>::new();
+    let mut flows = IndexMap::new();
 
     for spend in spends {
         if !child_coin_ids.contains(&spend.asset.coin().coin_id()) {
@@ -1638,7 +1647,7 @@ fn build_asset_flows(
                 u128::from(spend.asset.coin().amount);
         }
 
-        if spend.custody.is_unbound() {
+        if !has_bound_children(spend) {
             continue;
         }
 
@@ -1751,8 +1760,8 @@ fn build_asset_flows(
         .collect()
 }
 
-fn asset_flow_mut(
-    flows: &mut IndexMap<Option<Bytes32>, AssetFlowTotals>,
+pub(super) fn asset_flow_mut(
+    flows: &mut IndexMap<FlowKey, AssetFlowTotals>,
     asset: ClearSigningAsset,
 ) -> &mut AssetFlowTotals {
     flows
@@ -1768,7 +1777,31 @@ fn asset_flow_mut(
         })
 }
 
-fn asset_flow_key(asset: ClearSigningAsset) -> Option<Bytes32> {
+#[cfg(feature = "clear-signing-core")]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub(super) enum FlowKey {
+    Xch,
+    Cat(Bytes32, Option<Bytes32>),
+    Nft(Bytes32),
+}
+
+#[cfg(feature = "clear-signing-core")]
+fn asset_flow_key(asset: ClearSigningAsset) -> FlowKey {
+    match asset {
+        ClearSigningAsset::Xch => FlowKey::Xch,
+        ClearSigningAsset::Cat {
+            asset_id,
+            hidden_puzzle_hash,
+        } => FlowKey::Cat(asset_id, hidden_puzzle_hash),
+        ClearSigningAsset::Nft { launcher_id, .. } => FlowKey::Nft(launcher_id),
+    }
+}
+
+#[cfg(not(feature = "clear-signing-core"))]
+type FlowKey = Option<Bytes32>;
+
+#[cfg(not(feature = "clear-signing-core"))]
+fn asset_flow_key(asset: ClearSigningAsset) -> FlowKey {
     match asset {
         ClearSigningAsset::Xch => None,
         ClearSigningAsset::Cat { asset_id, .. }
@@ -1819,21 +1852,46 @@ fn calculate_p2_puzzle_hashes(reveals: &Reveals, launcher_id: Bytes32) -> Vec<By
 /// its children may not be created. They aren't counted as outputs, offered value, part of a linked offer, or the
 /// coins that remain at the end of the transaction, and a verified spend of one of them is an input.
 pub(super) fn bound_spends(spends: &[VerifiedSpend]) -> impl Iterator<Item = &VerifiedSpend> {
-    spends.iter().filter(|spend| !spend.custody.is_unbound())
+    spends.iter().filter(|spend| has_bound_children(spend))
+}
+
+fn has_bound_children(spend: &VerifiedSpend) -> bool {
+    // Even two vault-controlled paths can wrap CREATE_COIN differently.
+    if cfg!(feature = "clear-signing-core") && super::revocable::is_revocable(&spend.asset) {
+        return false;
+    }
+    !spend.custody.is_unbound()
 }
 
 /// The coin ids of the children of the [`bound_spends`]. A spend whose coin isn't one of them is an input of the
 /// transaction.
 pub(super) fn child_coin_ids(spends: &[VerifiedSpend]) -> HashSet<Bytes32> {
-    bound_spends(spends)
+    let mut children: HashSet<_> = bound_spends(spends)
         .flat_map(|spend| &spend.children)
         .map(|child| child.asset.coin().coin_id())
-        .collect()
+        .collect();
+    // An independently authorized child proves its own existence. Its parent
+    // link keeps the same value from being counted as a second input.
+    if cfg!(feature = "clear-signing-core") {
+        let revocable: HashSet<_> = spends
+            .iter()
+            .filter(|s| super::revocable::is_revocable(&s.asset))
+            .map(|s| s.asset.coin().coin_id())
+            .collect();
+        for spend in spends {
+            let coin = spend.asset.coin();
+            if revocable.contains(&coin.parent_coin_info) {
+                children.insert(coin.coin_id());
+            }
+        }
+    }
+    children
 }
 
 /// The children of the spends that aren't spent again by another spend in the list, which are the coins that remain
 /// at the end of the transaction (as far as the verified spends are concerned). The children of a spend that isn't
 /// bound to the vault's message (see [`CustodyInfo::is_unbound`]) are left out, since they may not be created.
+/// With `clear-signing-core` this also excludes children of revocable CATs.
 pub fn iter_final_children(spends: &[VerifiedSpend]) -> impl Iterator<Item = &ParsedChild> {
     let spent_coin_ids: HashSet<Bytes32> = spends
         .iter()

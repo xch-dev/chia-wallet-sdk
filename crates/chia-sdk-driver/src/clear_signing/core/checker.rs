@@ -40,7 +40,10 @@ pub(super) fn check(graph: &SpendGraph, proof: &[Step]) -> Result<Checked, Drive
         }
         match node.authorization {
             Authorization::FixedChild if !created.contains(&id) => return Err(invalid()),
-            Authorization::PushThrough if !matches!(node.guard, Guard::After(_)) => {
+            Authorization::PushThrough
+                if !matches!(node.guard, Guard::After(_))
+                    || !matches!(node.creates.as_slice(), [child] if facts.is_spend_asserted(*child)) =>
+            {
                 return Err(invalid());
             }
             _ => {}
@@ -49,7 +52,9 @@ pub(super) fn check(graph: &SpendGraph, proof: &[Step]) -> Result<Checked, Drive
             return Err(DriverError::InvalidDelegatedSpendFormat);
         }
         if node.unresolved_message {
-            return Err(DriverError::UnmatchedVaultMessage);
+            return Err(DriverError::Custom(format!(
+                "cannot verify outgoing SEND_MESSAGE from coin {id:?}"
+            )));
         }
 
         created.extend(node.creates.iter().copied());
@@ -81,6 +86,11 @@ pub(super) fn check(graph: &SpendGraph, proof: &[Step]) -> Result<Checked, Drive
         if node.authorization != Authorization::Signed
             && (!facts.is_spend_asserted(id)
                 || (node.authorization == Authorization::FixedChild && !created.contains(&id)))
+        {
+            continue;
+        }
+        if node.authorization == Authorization::PushThrough
+            && !matches!(node.creates.as_slice(), [child] if facts.is_spend_asserted(*child))
         {
             continue;
         }

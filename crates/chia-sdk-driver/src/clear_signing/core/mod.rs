@@ -25,7 +25,7 @@ pub(super) enum Authorization {
     Signed,
     /// Fixed by the child's puzzle, with an independent spend assertion.
     FixedChild,
-    /// A revealed clawback with a fixed post-expiry push-through.
+    /// An expired clawback with an independently required receiver coin.
     PushThrough,
 }
 

@@ -67,6 +67,7 @@
 //! * `chip-0035`: Enables the data layer store primitives from CHIP-0035, such as `Datastore`.
 //! * `chip-0037`: Enables the `P2ControllerPuzzleLayer` and `P2Eip712MessageLayer` puzzle layers
 //!   from CHIP-0037.
+//! * `clear-signing-core` enables the experimental graph verifier for vault clear signing.
 //! * `chip-0052`: Enables partial offers from CHIP-0052, such as `PartialOfferBundle`, which can
 //!   be filled in parts at a fixed price.
 //! * `pooling`: Enables plot NFTs for pooling, with the `PlotNft` primitive, which can self pool,

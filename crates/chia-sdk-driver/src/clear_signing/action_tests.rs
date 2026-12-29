@@ -503,7 +503,12 @@ fn test_clear_signing_revoke_cat() -> Result<()> {
         asset_id: cat.info.asset_id,
         hidden_puzzle_hash: Some(alice.p2_puzzle_hash),
     };
-    assert_eq!(flow(&tx, &cat_asset), (1000, 1000, 0, 0, 0));
+    let expected = if cfg!(feature = "clear-signing-core") {
+        (1000, 0, 0, 0, 1000)
+    } else {
+        (1000, 1000, 0, 0, 0)
+    };
+    assert_eq!(flow(&tx, &cat_asset), expected);
 
     Ok(())
 }

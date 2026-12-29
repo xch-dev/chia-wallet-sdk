@@ -1533,3 +1533,37 @@ fn conflicting_reveals_fail_in_either_order() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(feature = "clear-signing-core")]
+#[test]
+fn unsupported_outgoing_message_only_blocks_a_linked_spend() -> Result<()> {
+    let mut ctx = SpendContext::new();
+    let mut sim = Simulator::new();
+    let vault = TestVault::mint(&mut sim, &mut ctx, 0)?;
+    let mode = MessageFlags::PUZZLE.encode(MessageSide::Sender)
+        | MessageFlags::COIN.encode(MessageSide::Receiver);
+    let target = ctx.alloc(&Bytes32::new([43; 32]))?;
+    let conditions = Conditions::new().send_message(mode, Bytes::default(), vec![target]);
+    let error = parse_with_conditions(
+        &mut ctx,
+        &vault,
+        conditions.clone(),
+        &[],
+        ClearSigningLimits::default(),
+    )?
+    .unwrap_err();
+    assert!(matches!(error, DriverError::Custom(s) if s.contains("SEND_MESSAGE")));
+
+    let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+    let coin = Coin::new(Bytes32::new([42; 32]), ctx.tree_hash(puzzle).into(), 10);
+    let unrelated = CoinSpend::new(coin, ctx.serialize(&puzzle)?, ctx.serialize(&())?);
+    let tx = parse_with_conditions(
+        &mut ctx,
+        &vault,
+        Conditions::new(),
+        &[unrelated],
+        ClearSigningLimits::default(),
+    )??;
+    assert_eq!(tx.spends.len(), 1);
+    Ok(())
+}

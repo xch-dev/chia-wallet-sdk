@@ -149,3 +149,37 @@ fn ledger_separates_possible_external_funding_from_wallet_value() -> Result<()> 
     assert!(check_flows(&[flow], 5).is_err());
     Ok(())
 }
+
+#[test]
+fn expiry_alone_cannot_prove_the_receiver_coin() -> Result<()> {
+    let mut graph = SpendGraph::default();
+    let output = child(id(1), id(3));
+    let coin = output.asset.coin().coin_id();
+    graph.insert(
+        id(1),
+        Authorization::PushThrough,
+        Guard::After(10),
+        &[],
+        &[output],
+    )?;
+    graph.signed(
+        id(2),
+        &[
+            Condition::assert_seconds_absolute(10),
+            Condition::assert_concurrent_spend(id(1)),
+        ],
+        &[],
+    )?;
+    let mut proof = solver::solve(&graph);
+    assert_eq!(proof.len(), 1);
+    checker::check(&graph, &proof)?;
+    proof.push(Step {
+        id: id(1),
+        authorization: Authorization::PushThrough,
+        depends_on_time: true,
+    });
+    assert!(checker::check(&graph, &proof).is_err());
+    graph.signed(id(4), &[Condition::assert_concurrent_spend(coin)], &[])?;
+    assert_eq!(graph.verify(&mut Reveals::default())?.order.len(), 3);
+    Ok(())
+}

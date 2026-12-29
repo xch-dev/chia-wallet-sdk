@@ -218,8 +218,6 @@ mod tests {
 
     #[rstest]
     #[case::recreated("(51 PH 1)", true)]
-    #[case::non_canonical_opcode_is_ignored("(0x0033 OTHER_PH 1) (51 PH 1)", true)]
-    #[case::two_byte_opcode_is_ignored("(0x0100 1) (51 PH 1)", true)]
     #[case::melt("(51 () -113)", false)]
     #[case::tail_reveal_melts("(51 () -113 () ())", false)]
     #[case::melt_with_puzzle_hash("(51 PH -113)", false)]
@@ -235,6 +233,25 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[rstest]
+    #[case("(0x0033 OTHER_PH 1) (51 PH 1)")]
+    #[case("(0x0100 1) (51 PH 1)")]
+    #[case("(90 1) (51 PH 1)")]
+    fn unknown_vault_conditions(#[case] conditions: &str) {
+        let result = parse(conditions);
+        if cfg!(feature = "clear-signing-core") {
+            assert!(matches!(
+                result,
+                Err(DriverError::InvalidDelegatedSpendFormat)
+            ));
+        } else {
+            assert_eq!(
+                result.unwrap().child,
+                Some(VaultOutput::new(Bytes32::new([1; 32]), 1))
+            );
+        }
     }
 
     #[rstest]

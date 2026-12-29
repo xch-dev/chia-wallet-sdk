@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::{Authorization, Guard, SpendGraph, Step};
 
@@ -12,6 +12,16 @@ pub(super) fn solve(graph: &SpendGraph) -> Vec<Step> {
     let mut asserted = HashSet::new();
     let mut pending = VecDeque::new();
 
+    // Expiry still permits a receiver spend. Only an independent demand
+    // for the exact output fixes that coin, regardless of the path used.
+    let mut push_parents = HashMap::new();
+    for (&id, node) in &graph.nodes {
+        if node.authorization == Authorization::PushThrough
+            && let [child] = node.creates.as_slice()
+        {
+            push_parents.insert(*child, id);
+        }
+    }
     for timed in [false, true] {
         pending.extend(graph.nodes.keys().copied());
         while let Some(id) = pending.pop_front() {
@@ -25,7 +35,11 @@ pub(super) fn solve(graph: &SpendGraph) -> Vec<Step> {
             let eligible = match node.authorization {
                 Authorization::Signed => true,
                 Authorization::FixedChild => required && created.contains(&id),
-                Authorization::PushThrough => required,
+                Authorization::PushThrough => {
+                    required
+                        && matches!(node.creates.as_slice(),
+                    [child] if graph.root.is_spend_asserted(*child) || asserted.contains(child))
+                }
             };
             let open = match node.guard {
                 Guard::Always => true,
@@ -59,6 +73,9 @@ pub(super) fn solve(graph: &SpendGraph) -> Vec<Step> {
             for &other in &node.requires {
                 if asserted.insert(other) {
                     pending.push_back(other);
+                    if let Some(parent) = push_parents.get(&other) {
+                        pending.push_back(*parent);
+                    }
                 }
             }
         }
