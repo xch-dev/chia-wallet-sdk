@@ -18,14 +18,14 @@ pub enum SignerError {
     /// CLVM returns the same error for a `softfork` whose cost is 0 or lower than what it runs, so
     /// that's also reported as this.
     #[error(
-        "the total cost of the coin spends is over the limit (what fits in a block, unless another one was given), or the cost of a `softfork` in a puzzle is too low"
+        "the total cost of the coin spends is over the limit (by default, what fits in a block), or the cost of a `softfork` in a puzzle is too low"
     )]
     CostExceeded,
 
-    /// There's no cost left to run the coin spend with, because the ones before it used exactly all
-    /// of the limit, or because one of them failed or went over it.
+    /// There's no cost left to run the coin spend with. Either the limit was 0, or the coin spends
+    /// before it used exactly all of it, or one of them failed or went over it.
     #[error(
-        "there's no cost left to run the coin spend, because the ones before it used up the limit or one of them failed"
+        "there's no cost left to run the coin spend: the limit was 0, or the coin spends before it used it up or failed"
     )]
     NoCostLeft,
 

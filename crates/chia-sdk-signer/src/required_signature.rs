@@ -112,6 +112,9 @@ impl RequiredSignature {
     /// [`from_coin_spends`](Self::from_coin_spends) does, but calling this directly shows which coin spend needs each
     /// signature. Fails with [`SignerError::CostExceeded`] if there isn't enough cost left.
     ///
+    /// Unlike the maximum cost of [`run_puzzle_with_cost`](chia_sdk_types::run_puzzle_with_cost), a `remaining_cost` of 0
+    /// doesn't mean that there's no limit.
+    ///
     /// If running the puzzle fails or there isn't enough cost left, `remaining_cost` is set to 0, since it isn't known how
     /// much was used. The transaction isn't valid in that case, so there's no need to look at its other coin spends, which
     /// fail with [`SignerError::NoCostLeft`].

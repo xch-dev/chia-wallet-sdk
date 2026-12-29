@@ -442,7 +442,7 @@ pub(crate) fn shared_tree(allocator: &mut Allocator, levels: usize) -> NodePtr {
     node
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "action-layer", feature = "chip-0052"))]
 mod parsing_tests;
 
 #[cfg(test)]
