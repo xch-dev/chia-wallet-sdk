@@ -97,7 +97,9 @@ produces a preview. Never use the parser to authorize a signature automatically.
   retry with fewer spends, no keys, relaxed limits or a blind signing prompt.
 - A caller such as Sage can show additional context for unsupported inputs, including DIDs,
   options, issuance, NFT mint provenance or metadata updates, custom custody, recovery and
-  authority changes. Pre-split outputs alone cannot establish future offer terms. Keep these
+  authority changes. Delegated puzzle announcements may authorize other coins and are
+  unsupported, as are nonstandard short NFT ownership conditions. Pre-split outputs alone
+  cannot establish future offer terms. Keep these
   explanations separate from verified effects. An unrelated unsigned input by itself does
   not imply an unsupported signing request.
 

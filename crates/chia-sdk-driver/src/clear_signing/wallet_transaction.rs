@@ -183,7 +183,7 @@ pub fn parse_wallet_transaction(
             }
         }
 
-        let parsed = parse_wallet_spend(ctx, &mut reveals, spend, &signatures, &destinations)?;
+        let parsed = parse_wallet_spend(ctx, &mut reveals, spend, &signatures)?;
         if parsed
             .as_ref()
             .is_none_or(|s| s.signing_key.is_none() && !signatures.is_empty())
@@ -194,6 +194,8 @@ pub fn parse_wallet_transaction(
             }
         }
         let Some(parsed) = parsed else { continue };
+        #[cfg(feature = "chip-0052")]
+        check_offer_outputs(&parsed, &destinations)?;
         // Reject any discrepancy between the asset parser and the actual outer puzzle.
         for child in &parsed.children {
             let output = child.asset.coin();
@@ -272,7 +274,6 @@ fn parse_wallet_spend(
     reveals: &mut Reveals,
     spend: RevealedCoinSpend,
     signatures: &[(AggSigKind, RequiredBlsSignature)],
-    _destinations: &HashSet<Bytes32>,
 ) -> Result<Option<WalletSpend>, DriverError> {
     let RevealedCoinSpend {
         coin,
@@ -399,16 +400,32 @@ fn parse_wallet_spend(
         && !signatures.is_empty()
     {
         let [(AggSigKind::Me, sig)] = signatures else {
-            return Err(DriverError::InvalidDelegatedSpendFormat);
+            return Err(DriverError::Custom(format!(
+                "expected exactly one AGG_SIG_ME wallet signature for coin {:?}",
+                coin.coin_id()
+            )));
         };
         if sig.public_key != key || sig.raw_message.as_ref() != tree_hash_ptr(ctx, signed).as_ref()
         {
-            return Err(DriverError::InvalidDelegatedSpendFormat);
+            return Err(DriverError::Custom(format!(
+                "AGG_SIG_ME wallet key or message does not match the authorization for coin {:?}",
+                coin.coin_id()
+            )));
         }
         if !is_revocable(&result.asset) {
             result.signing_key = Some(key);
             result.signing_message = Some(sig.message().into());
         }
+    }
+    // A delegated announcement can authorize an additional coin, such as a
+    // P2Singleton deposit, even if its spend was withheld. Inspect the inner
+    // conditions so the NFT layer's own transfer announcement is unaffected.
+    if result.signing_key.is_some()
+        && conditions
+            .iter()
+            .any(|c| matches!(c, Condition::CreatePuzzleAnnouncement(_)))
+    {
+        return Ok(None);
     }
     if conditions.iter().any(|c| {
         matches!(
@@ -423,8 +440,6 @@ fn parse_wallet_spend(
         return Ok(None);
     }
     result.children = parse_children(reveals, ctx, &result.asset, spend, &conditions)?;
-    #[cfg(feature = "chip-0052")]
-    check_offer_outputs(&result, _destinations)?;
     Ok(Some(result))
 }
 

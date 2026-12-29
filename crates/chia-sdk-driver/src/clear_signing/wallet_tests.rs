@@ -344,7 +344,7 @@ fn unsupported_signatures_are_never_wallet_commitments() -> anyhow::Result<()> {
     let spends = ctx.take();
     assert!(matches!(
         parse(ctx, &spends, &alice, Reveals::default()),
-        Err(DriverError::InvalidDelegatedSpendFormat)
+        Err(DriverError::Custom(msg)) if msg.contains("one AGG_SIG_ME") && msg.contains(&format!("{:?}", alice.coin.coin_id()))
     ));
     Ok(())
 }
@@ -514,6 +514,26 @@ fn partial_offer_terms_fill_and_cancellation() -> anyhow::Result<()> {
     assert!(tx.unsupported_signing_coin_ids.is_empty());
     assert_eq!(tx.reserved_fee, 0);
     assert_eq!(tx.bundle_fee, Some(1));
+    assert!(tx.unmatched_assertions.is_empty());
+    assert_eq!(tx.external_payments.len(), 1);
+    let paid = &tx.external_payments[0];
+    assert_eq!(paid.payment.amount, 1);
+    assert_eq!(paid.payment.puzzle_hash, alice.puzzle_hash);
+    assert_eq!(
+        paid.asset,
+        ClearSigningAsset::Cat {
+            asset_id: cats[0].info.asset_id,
+            hidden_puzzle_hash: None
+        }
+    );
+    assert_eq!(
+        tx.asset_flows
+            .iter()
+            .find(|flow| flow.asset == paid.asset)
+            .unwrap()
+            .paid_amount,
+        1
+    );
     let preview = tx
         .preview_spends
         .iter()
@@ -934,5 +954,36 @@ fn partial_offer_creation_checks_shared_payments_and_revocable_terms() -> anyhow
     assert!(
         matches!(parse(ctx, &spends, &alice, reveals), Err(DriverError::Custom(msg)) if msg.contains("revocable CAT"))
     );
+    Ok(())
+}
+
+#[test]
+fn signed_nft_announcement_can_authorize_an_unrevealed_deposit() -> anyhow::Result<()> {
+    use crate::{P2SingletonLayer, SingletonInfo};
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let p2 = StandardLayer::new(alice.pk);
+    let metadata = ctx.alloc_hashed(&NftMetadata::default())?;
+    let (mint, nft) = Launcher::new(alice.coin.coin_id(), 1)
+        .mint_nft(ctx, &NftMint::new(metadata, alice.puzzle_hash, 300, None))?;
+    p2.spend(ctx, alice.coin, mint)?;
+    sim.spend_coins(ctx.take(), slice::from_ref(&alice.sk))?;
+    let deposit = P2SingletonLayer::new(nft.info.launcher_id);
+    let coin = sim.new_coin(deposit.tree_hash().into(), 99);
+    nft.transfer(
+        ctx,
+        &p2,
+        alice.puzzle_hash,
+        Conditions::new().create_puzzle_announcement(coin.coin_id().into()),
+    )?;
+    deposit.spend_coin(ctx, coin, nft.info.inner_puzzle_hash().into())?;
+    let spends = ctx.take();
+    for slice in [&spends[..1], &spends[..]] {
+        let tx = parse(ctx, slice, &alice, Reveals::default())?;
+        assert!(tx.committed_spends.is_empty());
+        assert_eq!(tx.unsupported_signing_coin_ids, [nft.coin.coin_id()]);
+    }
+    sim.spend_coins(spends, &[alice.sk])?;
     Ok(())
 }
