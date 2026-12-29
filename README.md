@@ -51,6 +51,7 @@ The Rust crate re-exports a set of smaller crates, which can also be used indivi
 
 | Feature                 | Description                                                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `wallet-clear-signing` | Review ordinary BLS wallet spends with `parse_wallet_transaction` |
 | `chip-0008`             | Splitter puzzle ([CHIP-0008](https://github.com/Chia-Network/chips/blob/main/CHIPs/chip-0008.md))         |
 | `chip-0021`             | NFT fusion puzzle ([CHIP-0021](https://github.com/Chia-Network/chips/blob/main/CHIPs/chip-0021.md))       |
 | `chip-0035`             | DataLayer store support ([CHIP-0035](https://github.com/Chia-Network/chips/blob/main/CHIPs/chip-0035.md)) |

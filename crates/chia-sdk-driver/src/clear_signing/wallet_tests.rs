@@ -54,6 +54,9 @@ fn transfer_change_and_foreign_preview() -> anyhow::Result<()> {
         Conditions::new()
             .create_coin(bob.puzzle_hash, 75, hint)
             .create_coin(alice.puzzle_hash, 15, Memos::None)
+            .assert_concurrent_spend(bob.coin.coin_id())
+            .assert_seconds_absolute(0)
+            .assert_before_seconds_absolute(100)
             .reserve_fee(4),
     )?;
     StandardLayer::new(bob.pk).spend(
@@ -61,6 +64,7 @@ fn transfer_change_and_foreign_preview() -> anyhow::Result<()> {
         bob.coin,
         Conditions::new()
             .create_coin(alice.puzzle_hash, 48, Memos::None)
+            .assert_before_seconds_absolute(50)
             .reserve_fee(2),
     )?;
     let spends = ctx.take();
@@ -93,6 +97,8 @@ fn transfer_change_and_foreign_preview() -> anyhow::Result<()> {
         tx.change_coin_ids,
         [spend.children[1].asset.coin().coin_id()]
     );
+    assert_eq!(tx.earliest_time, Some(0));
+    assert_eq!(tx.expiration_time, Some(100));
     assert_eq!(tx.reserved_fee, 4);
     assert_eq!(tx.bundle_fee, Some(12));
     assert_eq!(tx.asset_flows[0].input_amount, 100);

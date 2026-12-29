@@ -101,6 +101,8 @@
       "external_payments": "Vec<AssertedPayment>",
       "asset_flows": "Vec<AssetFlow>",
       "reserved_fee": "u64",
+      "earliest_time": "Option<u64>",
+      "expiration_time": "Option<u64>",
       "bundle_fee": "Option<u128>"
     }
   },

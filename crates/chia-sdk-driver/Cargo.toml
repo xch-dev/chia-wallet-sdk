@@ -19,7 +19,8 @@ workspace = true
 
 [features]
 # Opt in to graph-based clear signing while the original verifier remains the default.
-clear-signing-core = []
+clear-signing-core = ["wallet-clear-signing"]
+wallet-clear-signing = []
 chip-0008 = ["chia-sdk-types/chip-0008"]
 chip-0021 = ["chia-sdk-types/chip-0021"]
 pooling = ["chia-sdk-types/pooling"]

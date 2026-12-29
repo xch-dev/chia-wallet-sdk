@@ -523,6 +523,7 @@ impl Reveals {
         self.limits
     }
 
+    #[cfg(feature = "wallet-clear-signing")]
     pub(super) fn has_revealed_spends(&self) -> bool {
         self.reveal_count != 0
     }

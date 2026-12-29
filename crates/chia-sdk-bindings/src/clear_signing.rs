@@ -155,6 +155,8 @@ pub struct WalletTransaction {
     pub external_payments: Vec<AssertedPayment>,
     pub asset_flows: Vec<AssetFlow>,
     pub reserved_fee: u64,
+    pub earliest_time: Option<u64>,
+    pub expiration_time: Option<u64>,
     pub bundle_fee: Option<u128>,
 }
 
@@ -235,6 +237,8 @@ pub fn parse_wallet_transaction(
             .map(|flow| AssetFlow::from_sdk(&clvm.0, flow))
             .collect(),
         reserved_fee: transaction.reserved_fee,
+        earliest_time: transaction.earliest_time,
+        expiration_time: transaction.expiration_time,
         bundle_fee: transaction.bundle_fee,
     })
 }

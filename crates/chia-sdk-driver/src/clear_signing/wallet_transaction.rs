@@ -8,7 +8,7 @@ use chia_sdk_types::{Condition, conditions::AggSigKind, tree_hash_ptr};
 use clvm_traits::{FromClvm, match_quote};
 use clvm_utils::ToTreeHash;
 use clvmr::NodePtr;
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 
 use super::{
     delegated_spend::parse_conditions,
@@ -58,6 +58,10 @@ pub struct WalletTransaction {
     /// Committed flows by full asset identity. As for vaults, settlement outputs are excluded,
     /// payments to others and the minimum fee reduce unexplained value, and previews never do.
     pub asset_flows: Vec<AssetFlow>,
+    /// Latest absolute lower time bound from committed spends, in seconds.
+    pub earliest_time: Option<u64>,
+    /// Earliest absolute expiration from committed spends, in seconds.
+    pub expiration_time: Option<u64>,
     /// Minimum fee required by the committed spends, whoever funds it.
     pub reserved_fee: u64,
     /// Preview of total removals less additions, including external spends. Absent for an
@@ -142,7 +146,7 @@ pub fn parse_wallet_transaction(
     }
 
     let mut tx = WalletTransaction::default();
-    let mut assertions = IndexSet::new();
+    let mut graph = super::core::SpendGraph::new(crate::Facts::default());
     let mut removals = 0_u128;
     let mut additions = 0_u128;
     for spend in reveals.coin_spends().copied().collect::<Vec<_>>() {
@@ -205,20 +209,7 @@ pub fn parse_wallet_transaction(
             continue;
         }
 
-        for condition in conditions {
-            match condition {
-                Condition::AssertPuzzleAnnouncement(c) => {
-                    assertions.insert(c.announcement_id);
-                }
-                Condition::ReserveFee(c) => {
-                    tx.reserved_fee = tx
-                        .reserved_fee
-                        .checked_add(c.amount)
-                        .ok_or(DriverError::FeeOverflow)?;
-                }
-                _ => {}
-            }
-        }
+        graph.signed(coin.coin_id(), &conditions, &parsed.children)?;
         for child in &parsed.children {
             let id = child.asset.coin().coin_id();
             if matches!(child.transfer_type, TransferType::Sent)
@@ -234,11 +225,22 @@ pub fn parse_wallet_transaction(
     if !placeholders && !spent.is_empty() {
         tx.bundle_fee = removals.checked_sub(additions);
     }
+    let checked = graph.verify(&mut reveals)?;
+    if checked.order.len() != tx.committed_spends.len() {
+        return Err(DriverError::Custom(
+            "incomplete wallet authorization proof".into(),
+        ));
+    }
+    tx.earliest_time = checked.facts.actual_earliest_time();
+    tx.expiration_time = checked.facts.actual_expiration_time();
+    tx.reserved_fee = checked.reserved_fee;
+    let mut assertions = checked.announcements;
     reveals.charge_requested_payments()?;
     tx.asserted_payments =
         match_requested_payments(&reveals, ctx, |id| assertions.swap_remove(&id))?;
     tx.unmatched_assertions = assertions.into_iter().collect();
     tx.account(&destinations);
+    super::core::check_flows(&tx.asset_flows, tx.reserved_fee)?;
     Ok(tx)
 }
 

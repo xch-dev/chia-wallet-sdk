@@ -70,11 +70,12 @@ assert!(cats.iter().any(|cat| cat.info.p2_puzzle_hash == alice.puzzle_hash && ca
 
 # Clear signing
 
-Use [`parse_wallet_transaction`] to review ordinary BLS spends. Supply trusted signing keys and
+Enable `wallet-clear-signing` and use `parse_wallet_transaction` to review ordinary BLS spends.
+Supply trusted signing keys and
 wallet destination hashes separately. A hash match can identify a change destination but cannot
 establish that the wallet authorizes a spend. Use [`parse_vault_transaction`] for vaults.
 
-Only show [`WalletTransaction::committed_spends`] as fixed after matching the actual signing
+Only show `WalletTransaction::committed_spends` as fixed after matching the actual signing
 requests. Compare the exact coin, key and network-specific message for every wallet signature.
 Keep wallet checks for prior signatures, spent coins and shared custody. An empty set of keys
 produces a preview. Never use the parser to authorize a signature automatically.
@@ -192,7 +193,8 @@ many spends can be revealed, how large they can be, and the total CLVM cost of p
 
 # Feature flags
 
-- `clear-signing-core` selects the experimental spend graph behind [`parse_vault_transaction`].
+- `wallet-clear-signing` enables ordinary BLS summaries using the shared graph. It leaves vault verification unchanged.
+- `clear-signing-core` includes `wallet-clear-signing` and selects the experimental spend graph behind [`parse_vault_transaction`].
   It checks spend dependencies before counting assertions or fees. The default verifier remains
   available during review. A concurrent spend assertion alone never establishes a destination.
   Treat unbound custody and replaceable revocable spends as conditional in either implementation.
