@@ -174,6 +174,7 @@ pub fn verify_legacy_vault_recovery_start(
         Spend::new(quoted, clvmr::NodePtr::NIL),
         &mut budget,
     )?;
+    let coin_id = coin.coin_id();
     let mut recreated = false;
     for condition in conditions {
         match condition {
@@ -185,7 +186,7 @@ pub fn verify_legacy_vault_recovery_start(
                 recreated = true;
             }
             Condition::AssertMyAmount(assertion) if assertion.amount == coin.amount => {}
-            Condition::AssertMyCoinId(assertion) if assertion.coin_id == coin.coin_id() => {}
+            Condition::AssertMyCoinId(assertion) if assertion.coin_id == coin_id => {}
             Condition::AssertBeforeSecondsAbsolute(_) => {}
             _ => return Err(DriverError::InvalidLegacyRecoveryStart),
         }
@@ -197,7 +198,7 @@ pub fn verify_legacy_vault_recovery_start(
                 tree_hash_ptr(allocator, quoted).into(),
                 recovery.left_side_subtree_hash,
                 recovery.recovery_timelock,
-                coin.coin_id(),
+                coin_id,
                 genesis_challenge,
                 recovery.version,
             )

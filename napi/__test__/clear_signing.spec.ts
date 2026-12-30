@@ -44,6 +44,7 @@ import {
   Signature,
   Simulator,
   singletonMemberHash,
+  Spend,
   SpendBundle,
   timelockRestriction,
   treeHashPair,
@@ -62,38 +63,6 @@ import {
 const GENESIS_CHALLENGE = fromHex(
   "37a90eb5185a9c4439a91ddc98bbadce7b4feba060d50116a067de66bf236615",
 );
-
-test("legacy recovery preserves three mojos and loses two only at finish", (t) => {
-  const clvm = new Clvm();
-  const vault = new VaultInfo(Buffer.alloc(32, 1), Buffer.alloc(32, 2));
-  const coin = new Coin(Buffer.alloc(32, 3), vault.puzzleHash(), 3n);
-  const target = Buffer.alloc(32, 4);
-  const recovery = new ControlledVaultRecovery(Buffer.alloc(32, 5), 100n, VaultVersion.Legacy);
-  const { puzzle } = clvm.delegatedSpend([
-    clvm.createCoin(target, 3n, null),
-    clvm.assertMyAmount(3n),
-    clvm.assertBeforeSecondsAbsolute(1000n),
-  ]);
-  const verify = (id: Uint8Array) =>
-    verifyLegacyVaultRecoveryStart(
-      puzzle,
-      vault,
-      coin,
-      target,
-      recovery,
-      calculateVaultStartRecoveryMessage(
-        puzzle.treeHash(),
-        recovery.leftSideSubtreeHash,
-        recovery.recoveryTimelock,
-        id,
-        GENESIS_CHALLENGE,
-        recovery.version,
-      ),
-      GENESIS_CHALLENGE,
-    );
-  t.is(verify(coin.coinId()), 2n);
-  t.throws(() => verify(coin.puzzleHash));
-});
 
 test("parses a vault transaction and signs the coin message", (t) => {
   const sim = new Simulator();
@@ -576,7 +545,71 @@ test("start recovery messages differ by vault version", (t) => {
   );
 });
 
+test("legacy recovery preserves three mojos and loses two only at finish", (t) => {
+  const sim = new Simulator();
+  const clvm = new Clvm();
+  const key = sim.bls(0n);
+  const version = VaultVersion.Legacy;
+  const recovery = startRecovery(
+    sim,
+    clvm,
+    version,
+    (config) => blsMemberHash(config, key.pk, false),
+    (mips, config) => mips.blsMember(config, key.pk, false),
+    3n,
+  );
+  const { vault, custodyHash, leftSideSubtreeHash, recoveryTimelock } = recovery;
+  const message = calculateVaultStartRecoveryMessage(
+    recovery.delegatedPuzzleHash,
+    leftSideSubtreeHash,
+    recoveryTimelock,
+    vault.coin.coinId(),
+    GENESIS_CHALLENGE,
+    version,
+  );
+  const verify = (msg: Uint8Array) =>
+    verifyLegacyVaultRecoveryStart(
+      recovery.delegatedSpend.puzzle,
+      vault.info,
+      vault.coin,
+      custodyHash,
+      new ControlledVaultRecovery(leftSideSubtreeHash, recoveryTimelock, version),
+      msg,
+      GENESIS_CHALLENGE,
+    );
+  t.throws(() => verify(message.subarray(0, 32)));
+  const finishFee = verify(message);
+  t.is(finishFee, 2n);
+
+  sim.newTransaction(new SpendBundle(clvm.coinSpends(), key.sk.sign(message)));
+  const child = vault.child(custodyHash, 3n);
+  t.is(sim.coinState(child.coin.coinId())?.coin.amount, 3n);
+  sim.passTime(recoveryTimelock * 2n);
+  const config = new MemberConfig();
+  const finish = clvm.mipsSpend(child.coin, new Spend(clvm.nil(), clvm.nil()));
+  finish.mOfN(config.withTopLevel(true), 1, [
+    leftSideSubtreeHash,
+    recovery.recoveryFinishMemberHash,
+  ]);
+  finish.customMember(
+    config.withRestrictions([timelockRestriction(recoveryTimelock)]),
+    recovery.recoveryFinishMemberSpend,
+  );
+  finish.timelock(recoveryTimelock);
+  finish.spendVault(child);
+  sim.spendCoins(clvm.coinSpends(), []);
+  const outputs = sim.children(child.coin.coinId());
+  t.is(outputs.length, 1);
+  t.deepEqual(outputs[0].coin.puzzleHash, vault.coin.puzzleHash);
+  t.is(outputs[0].coin.amount, 1n);
+  t.is(child.coin.amount - outputs[0].coin.amount, finishFee);
+});
+
 interface StartedRecovery {
+  custodyHash: Uint8Array;
+  delegatedSpend: Spend;
+  recoveryFinishMemberHash: Uint8Array;
+  recoveryFinishMemberSpend: Spend;
   vault: Vault;
   delegatedPuzzleHash: Uint8Array;
   leftSideSubtreeHash: Uint8Array;
@@ -595,6 +628,7 @@ function startRecovery(
     config: MemberConfig,
     recovery: StartedRecovery,
   ) => void,
+  importedAmount?: bigint,
 ): StartedRecovery {
   const custodyKey = K1Pair.fromSeed(1n);
 
@@ -617,14 +651,19 @@ function startRecovery(
   ]);
   const recoveryHash = recoveryMemberHash(recoveryConfig);
 
-  const vault = mintVault(
+  let vault = mintVault(
     sim,
     clvm,
     mOfNHash(config.withTopLevel(true), 1, [memberHash, recoveryHash]),
   );
 
+  if (importedAmount !== undefined) {
+    vault = vault.child(vault.info.custodyHash, importedAmount);
+    sim.insertCoin(vault.coin);
+  }
+
   const recoveryFinishMemberSpend = clvm.delegatedSpend([
-    clvm.createCoin(vault.info.custodyHash, vault.coin.amount, null),
+    clvm.createCoin(vault.info.custodyHash, 1n, null),
     clvm.assertSecondsRelative(recoveryTimelock),
   ]);
   const recoveryFinishMemberHash = customMemberHash(
@@ -642,6 +681,10 @@ function startRecovery(
   ]);
 
   const recovery = {
+    custodyHash,
+    delegatedSpend,
+    recoveryFinishMemberHash,
+    recoveryFinishMemberSpend,
     vault,
     delegatedPuzzleHash: delegatedSpend.puzzle.treeHash(),
     leftSideSubtreeHash: memberHash,
