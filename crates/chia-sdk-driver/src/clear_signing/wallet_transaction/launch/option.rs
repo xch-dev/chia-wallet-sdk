@@ -18,11 +18,11 @@ impl Links {
         &self,
         ctx: &mut SpendContext,
         reveals: &mut Reveals,
-        tx: &mut WalletTransaction,
+        tx: &WalletTransaction,
         destinations: &HashSet<Bytes32>,
         removals: &HashSet<Bytes32>,
-        option: OptionContract,
-    ) -> Result<(), DriverError> {
+        option: &OptionContract,
+    ) -> Result<OptionBacking, DriverError> {
         let invalid = || {
             DriverError::Custom(
                 "cannot verify option launch funding, creator, lock or change".into(),
@@ -39,13 +39,22 @@ impl Links {
         let launcher = self.launcher(ctx, reveals, option.coin, id, option.proof, encoded)?;
         let mut creator = None;
         let mut lock = None;
-        if removals.len() != tx.committed_spends.len() + 1 || self.announcements.len() != 1 {
+        // The CAT ring creates its own coin announcements. Only the
+        // XCH launcher parent can supply the delegated launcher assertion.
+        if removals.len() != tx.committed_spends.len() + 1
+            || self
+                .announcements
+                .iter()
+                .filter(|(parent, _)| *parent == launcher.parent_coin_info)
+                .count()
+                != 1
+        {
             return Err(invalid());
         }
         for spend in &tx.committed_spends {
             let coin = spend.asset.coin();
             let funding_p2 = match &spend.asset {
-                ParsedAsset::Option(eve) if *eve == option => {
+                ParsedAsset::Option(eve) if eve == option => {
                     let [child] = spend.children.as_slice() else {
                         return Err(invalid());
                     };
@@ -133,14 +142,12 @@ impl Links {
             coin.amount,
             metadata.strike_type,
         );
-        tx.option_backings.push(OptionBacking {
+        Ok(OptionBacking {
             terms,
             coin,
             asset_id,
             hidden_puzzle_hash: None,
             minted: true,
-        });
-        tx.unsupported_coin_ids.retain(|x| *x != id);
-        Ok(())
+        })
     }
 }

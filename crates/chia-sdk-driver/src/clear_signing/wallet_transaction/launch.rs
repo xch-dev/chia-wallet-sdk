@@ -328,7 +328,12 @@ impl Links {
             return self.verify_did_action(ctx, reveals, tx, destinations, removals, assertions);
         }
         if let ParsedAsset::Option(option) = &first.asset {
-            return self.verify_option_launch(ctx, reveals, tx, destinations, removals, *option);
+            let backing =
+                self.verify_option_launch(ctx, reveals, tx, destinations, removals, option)?;
+            tx.unsupported_coin_ids
+                .retain(|id| *id != backing.terms.launcher_id);
+            tx.option_backings.push(backing);
+            return Ok(());
         }
         let mut funding = HashMap::new();
         let mut launchers = HashSet::new();

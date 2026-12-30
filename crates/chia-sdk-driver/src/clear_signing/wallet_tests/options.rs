@@ -236,3 +236,135 @@ fn requested_option_requires_exact_terms(#[case] revoker: Option<Bytes32>) -> an
     }
     Ok(())
 }
+
+#[test]
+fn cat_backed_mint_separates_fee_lock_and_change() -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(500);
+    let hint = ctx.hint(alice.puzzle_hash)?;
+    let (issue, cats) = Cat::single_issuance(
+        ctx,
+        alice.coin.coin_id(),
+        None,
+        500,
+        Conditions::new().create_coin(alice.puzzle_hash, 500, hint),
+    )?;
+    StandardLayer::new(alice.pk).spend(ctx, alice.coin, issue)?;
+    sim.spend_coins(ctx.take(), slice::from_ref(&alice.sk))?;
+    let asset_id = cats[0].info.asset_id;
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(sim.new_coin(alice.puzzle_hash, 10));
+    spends.add(cats[0]);
+    let actions = [
+        Action::fee(7),
+        Action::mint_option(
+            alice.puzzle_hash,
+            1 << 40,
+            Id::Existing(asset_id),
+            300,
+            OptionType::Xch { amount: 10 },
+            1,
+        ),
+    ];
+    let deltas = spends.apply(ctx, &actions)?;
+    spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! {alice.puzzle_hash=>alice.pk},
+    )?;
+    let bundle = ctx.take();
+    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
+    assert_eq!(tx.committed_spends.len(), 3);
+    assert_eq!(tx.reserved_fee, 7);
+    assert_eq!(tx.change_coin_ids.len(), 3);
+    assert!(tx.unsupported_coin_ids.is_empty());
+    let backing = tx.option_backings[0];
+    assert_eq!(backing.asset_id, Some(asset_id));
+    assert_eq!(backing.coin.amount, 300);
+    assert!(!tx.change_coin_ids.contains(&backing.coin.coin_id()));
+    assert!(tx.asset_flows.iter().all(|f| f.unaccounted_amount == 0));
+    let cat = tx
+        .asset_flows
+        .iter()
+        .find(|f| matches!(f.asset, ClearSigningAsset::Cat { .. }))
+        .unwrap();
+    assert_eq!((cat.input_amount, cat.output_amount), (500, 500));
+    sim.spend_coins(bundle, &[alice.sk])?;
+    Ok(())
+}
+
+#[rstest]
+#[case::external_creator(0)]
+#[case::unreserved_fee(1)]
+#[case::redirected_option(2)]
+#[case::invalid_strike(3)]
+#[case::disconnected(4)]
+fn refuse_unverified_option_launch(#[case] variant: u8) -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(500);
+    let bob = sim.bls(1);
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(alice.coin);
+    let creator = if variant == 0 {
+        bob.puzzle_hash
+    } else {
+        alice.puzzle_hash
+    };
+    let strike = if variant == 3 {
+        OptionType::Cat {
+            asset_id: Bytes32::default(),
+            amount: 10,
+        }
+    } else {
+        OptionType::Xch { amount: 10 }
+    };
+    let mut actions = vec![Action::mint_option(
+        creator,
+        1 << 40,
+        Id::Xch,
+        100,
+        strike,
+        1,
+    )];
+    if variant == 1 {
+        actions.push(Action::Fee(crate::FeeAction {
+            amount: 7,
+            reserved: false,
+        }));
+    }
+    if variant == 2 {
+        actions.push(Action::send(
+            Id::New(0),
+            bob.puzzle_hash,
+            1,
+            ctx.hint(bob.puzzle_hash)?,
+        ));
+    }
+    let relation = if variant == 4 {
+        Relation::None
+    } else {
+        Relation::AssertConcurrent
+    };
+    let deltas = spends.apply(ctx, &actions)?;
+    spends.finish_with_keys(
+        ctx,
+        &deltas,
+        relation,
+        &indexmap! {alice.puzzle_hash=>alice.pk},
+    )?;
+    let bundle = ctx.take();
+    let error = parse(ctx, &bundle, &alice, Reveals::default()).unwrap_err();
+    let expected = match variant {
+        0 | 2 => "option launch",
+        1 => "reserved fee",
+        3 => "strike",
+        4 => "concurrent",
+        _ => unreachable!(),
+    };
+    assert!(error.to_string().contains(expected), "{error}");
+    sim.spend_coins(bundle, &[alice.sk])?;
+    Ok(())
+}

@@ -178,7 +178,7 @@ pub fn parse_children(
                 ParsedAsset::Option(option) => {
                     if condition.amount != 1 || !children.is_empty() {
                         return Err(DriverError::Custom(
-                            "expected one one-mojo option output".into(),
+                            "expected a single option output worth one mojo".into(),
                         ));
                     }
                     let memos = charge_and_parse_memos(reveals, ctx, *condition, true)?;

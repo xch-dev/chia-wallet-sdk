@@ -327,6 +327,18 @@ pub fn parse_wallet_transaction(
     tx.check_options(&reveals, &spent, &destinations)?;
     tx.check_nft_details()?;
     tx.account(&destinations, &shared_payments)?;
+    // Launch inputs are fully linked and have no external funders. A CAT
+    // surplus must not pay for an XCH deficit, or vice versa.
+    if tx.option_backings.iter().any(|backing| backing.minted)
+        && tx
+            .asset_flows
+            .iter()
+            .any(|flow| flow.unaccounted_amount != 0)
+    {
+        return Err(DriverError::Custom(
+            "unbalanced option funding or change".into(),
+        ));
+    }
     Ok(tx)
 }
 
