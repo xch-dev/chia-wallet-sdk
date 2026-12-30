@@ -413,6 +413,7 @@ fn trusted_output(
     let owner = match &child.asset {
         ParsedAsset::Cat(cat) => cat.info.p2_puzzle_hash,
         ParsedAsset::Did(did) => did.info.p2_puzzle_hash,
+        ParsedAsset::Option(option) => option.info.p2_puzzle_hash,
         _ => return false,
     };
     coin.amount == spend.asset.coin().amount

@@ -601,7 +601,6 @@ impl Reveals {
         self.budget.charge(STEP_COST.saturating_mul(steps))
     }
 
-    /// Counts a reveal, or returns [`DriverError::TooManyReveals`] if there are already as many as the limit allows.
     /// Supplies an existing option’s underlying coin and terms. For XCH both CAT
     /// fields must be absent. The ordinary verifier checks the commitments, but
     /// the caller must check that the backing is still unspent and unexpired.
@@ -644,6 +643,7 @@ impl Reveals {
         Ok(())
     }
 
+    /// Counts a reveal, or returns [`DriverError::TooManyReveals`] if there are already as many as the limit allows.
     fn count_reveal(&mut self) -> Result<(), DriverError> {
         self.check_reveal_limit()?;
         self.reveal_count += 1;

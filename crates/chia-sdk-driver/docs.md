@@ -114,11 +114,16 @@ produces a preview. Never use the parser to authorize a signature automatically.
   launcher and lock. Exclude the consumed launcher in each minted `option_backings` entry.
   Count the locked XCH or CAT as an output, separately from the one XCH mojo converted to the option.
   Use the option child's p2 hash for custody. A creator can reclaim the underlying after expiry.
+  Launches require signed funding linked in a single ring. Fragmented CAT funding that links
+  only the first CAT is unsupported, as are revocable backing and revocable strikes at launch.
+  A revocable strike can announce settlement without paying the creator.
 - Before signing an existing option transfer or request, call `Reveals::reveal_option_backing`
   with the underlying coin, terms and exact CAT and revocation identifiers, if any.
   Check chain provenance, unspent status, expiry and compatibility with held CATs independently.
   Show the revoker of a revocable backing even when it is still unspent, since its issuer can
-  take it back before expiry. Show strike revocation separately. An asserted option payment
+  take it back before expiry. Show strike revocation separately. If the signed
+  `expiration_time` is absent or later than the option expiry, block the trade or explicitly
+  warn that settlement can deliver an expired option. An asserted option payment
   proves a settlement requirement. Never add a delivery preview to that amount.
 - A caller such as Sage can show additional context for unsupported inputs, including DID state
   configuration changes, option exercise or cancellation, revocable or repeat issuance, other NFT mints or metadata updates,

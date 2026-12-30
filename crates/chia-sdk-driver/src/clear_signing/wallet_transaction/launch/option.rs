@@ -55,12 +55,7 @@ impl Links {
             let coin = spend.asset.coin();
             let funding_p2 = match &spend.asset {
                 ParsedAsset::Option(eve) if eve == option => {
-                    let [child] = spend.children.as_slice() else {
-                        return Err(invalid());
-                    };
-                    if !destinations.contains(&child.memos.p2_puzzle_hash)
-                        || child.transfer_type != TransferType::Sent
-                    {
+                    if !super::trusted_output(spend, destinations, removals) {
                         return Err(invalid());
                     }
                     continue;

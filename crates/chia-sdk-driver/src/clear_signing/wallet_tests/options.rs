@@ -110,6 +110,31 @@ fn mint_and_transfer_option(#[case] fee: u64, #[case] strike: OptionType) -> any
     assert!(parse(ctx, &transfer, &alice, Reveals::default()).is_err());
     let mut reveals = Reveals::default();
     reveals.reveal_option_backing(backing.terms, backing.coin, None, None)?;
+    let mut limited = Reveals::with_limits(ClearSigningLimits::new(u64::MAX, 1, usize::MAX));
+    limited.reveal_option_backing(backing.terms, backing.coin, None, None)?;
+    assert!(matches!(
+        parse(ctx, &transfer, &alice, limited),
+        Err(DriverError::TooManyReveals)
+    ));
+    let mut wrong = Reveals::default();
+    let substitute = Coin::new(
+        [9; 32].into(),
+        backing.coin.puzzle_hash,
+        backing.coin.amount,
+    );
+    wrong.reveal_option_backing(backing.terms, substitute, None, None)?;
+    assert!(parse(ctx, &transfer, &alice, wrong).is_err());
+    let reclaim = StandardLayer::new(alice.pk).spend_with_conditions(
+        ctx,
+        Conditions::new().create_coin(alice.puzzle_hash, 100, Memos::None),
+    )?;
+    backing
+        .terms
+        .clawback_coin_spend(ctx, backing.coin, reclaim)?;
+    let mut spent = transfer.clone();
+    spent.extend(ctx.take());
+    let error = parse(ctx, &spent, &alice, reveals.clone()).unwrap_err();
+    assert!(error.to_string().contains("spent option"), "{error}");
     let sent = parse(ctx, &transfer, &alice, reveals.clone())?;
     assert!(!sent.option_backings[0].minted);
     assert_eq!(
@@ -160,7 +185,7 @@ fn requested_option_requires_exact_terms(#[case] revoker: Option<Bytes32>) -> an
         SETTLEMENT_PAYMENT_HASH.into(),
     );
     let hash = info.puzzle_hash().into();
-    for amount in [1, 2, 3] {
+    for (amount, start) in [(1, 0), (2, 0), (3, 0), (1, terms.seconds)] {
         let payment = NotarizedPayment::new(
             alice.coin.coin_id(),
             vec![Payment::new(alice.puzzle_hash, amount, Memos::None)],
@@ -171,6 +196,7 @@ fn requested_option_requires_exact_terms(#[case] revoker: Option<Bytes32>) -> an
             alice.coin,
             Conditions::new()
                 .create_coin(SETTLEMENT_PAYMENT_HASH.into(), 100, Memos::None)
+                .assert_seconds_absolute(start)
                 .assert_puzzle_announcement(assertion),
         )?;
         let settlement =
@@ -184,6 +210,10 @@ fn requested_option_requires_exact_terms(#[case] revoker: Option<Bytes32>) -> an
         let mut reveals = Reveals::default();
         reveals.reveal_option_backing(terms, backing, Some(asset_id), revoker)?;
         let parsed = parse(ctx, &bundle, &alice, reveals.clone());
+        if start == terms.seconds {
+            assert!(parsed.unwrap_err().to_string().contains("expires"));
+            continue;
+        }
         if amount != 1 {
             assert!(parsed.is_err());
             continue;
@@ -237,8 +267,10 @@ fn requested_option_requires_exact_terms(#[case] revoker: Option<Bytes32>) -> an
     Ok(())
 }
 
-#[test]
-fn cat_backed_mint_separates_fee_lock_and_change() -> anyhow::Result<()> {
+#[rstest]
+fn cat_backed_mint_separates_fee_lock_and_change(
+    #[values(false, true)] fragmented: bool,
+) -> anyhow::Result<()> {
     let mut sim = Simulator::new();
     let ctx = &mut SpendContext::new();
     let alice = sim.bls(500);
@@ -248,14 +280,22 @@ fn cat_backed_mint_separates_fee_lock_and_change() -> anyhow::Result<()> {
         alice.coin.coin_id(),
         None,
         500,
-        Conditions::new().create_coin(alice.puzzle_hash, 500, hint),
+        if fragmented {
+            Conditions::new()
+                .create_coin(alice.puzzle_hash, 200, hint)
+                .create_coin(alice.puzzle_hash, 300, hint)
+        } else {
+            Conditions::new().create_coin(alice.puzzle_hash, 500, hint)
+        },
     )?;
     StandardLayer::new(alice.pk).spend(ctx, alice.coin, issue)?;
     sim.spend_coins(ctx.take(), slice::from_ref(&alice.sk))?;
     let asset_id = cats[0].info.asset_id;
     let mut spends = Spends::new(alice.puzzle_hash);
     spends.add(sim.new_coin(alice.puzzle_hash, 10));
-    spends.add(cats[0]);
+    for cat in cats {
+        spends.add(cat);
+    }
     let actions = [
         Action::fee(7),
         Action::mint_option(
@@ -275,7 +315,14 @@ fn cat_backed_mint_separates_fee_lock_and_change() -> anyhow::Result<()> {
         &indexmap! {alice.puzzle_hash=>alice.pk},
     )?;
     let bundle = ctx.take();
-    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
+    let parsed = parse(ctx, &bundle, &alice, Reveals::default());
+    if fragmented {
+        let error = parsed.unwrap_err();
+        assert!(error.to_string().contains("disconnected"), "{error}");
+        sim.spend_coins(bundle, &[alice.sk])?;
+        return Ok(());
+    }
+    let tx = parsed?;
     assert_eq!(tx.committed_spends.len(), 3);
     assert_eq!(tx.reserved_fee, 7);
     assert_eq!(tx.change_coin_ids.len(), 3);
@@ -301,6 +348,7 @@ fn cat_backed_mint_separates_fee_lock_and_change() -> anyhow::Result<()> {
 #[case::redirected_option(2)]
 #[case::invalid_strike(3)]
 #[case::disconnected(4)]
+#[case::revocable_strike(5)]
 fn refuse_unverified_option_launch(#[case] variant: u8) -> anyhow::Result<()> {
     let mut sim = Simulator::new();
     let ctx = &mut SpendContext::new();
@@ -313,7 +361,13 @@ fn refuse_unverified_option_launch(#[case] variant: u8) -> anyhow::Result<()> {
     } else {
         alice.puzzle_hash
     };
-    let strike = if variant == 3 {
+    let strike = if variant == 5 {
+        OptionType::RevocableCat {
+            asset_id: [7; 32].into(),
+            hidden_puzzle_hash: bob.puzzle_hash,
+            amount: 10,
+        }
+    } else if variant == 3 {
         OptionType::Cat {
             asset_id: Bytes32::default(),
             amount: 10,
@@ -360,11 +414,133 @@ fn refuse_unverified_option_launch(#[case] variant: u8) -> anyhow::Result<()> {
     let expected = match variant {
         0 | 2 => "option launch",
         1 => "reserved fee",
-        3 => "strike",
+        3 | 5 => "strike",
         4 => "concurrent",
         _ => unreachable!(),
     };
     assert!(error.to_string().contains(expected), "{error}");
     sim.spend_coins(bundle, &[alice.sk])?;
+    Ok(())
+}
+
+// The taker who owns the option can also assert delivery to the maker.
+// That is one settlement, even though each leg can assert its announcement.
+#[rstest]
+fn option_trade(#[values(false, true)] seller_asserts_delivery: bool) -> anyhow::Result<()> {
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let seller = sim.bls(501);
+    let buyer = sim.bls(107);
+    let mut mint = Spends::new(seller.puzzle_hash);
+    mint.add(seller.coin);
+    let deltas = mint.apply(
+        ctx,
+        &[Action::mint_option(
+            seller.puzzle_hash,
+            1 << 40,
+            Id::Xch,
+            500,
+            OptionType::Xch { amount: 10 },
+            1,
+        )],
+    )?;
+    let minted = mint.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! {seller.puzzle_hash=>seller.pk},
+    )?;
+    let option = minted.options[&Id::New(0)];
+    let issued = ctx.take();
+    let backing = parse(ctx, &issued, &seller, Reveals::default())?.option_backings[0];
+    sim.spend_coins(issued, slice::from_ref(&seller.sk))?;
+    let mut reveals = Reveals::default();
+    reveals.reveal_option_backing(backing.terms, backing.coin, None, None)?;
+
+    let settlement = SETTLEMENT_PAYMENT_HASH.into();
+    let offer = option.child(settlement, 1);
+    let price = NotarizedPayment::new(
+        option.coin.coin_id(),
+        vec![Payment::new(seller.puzzle_hash, 100, Memos::None)],
+    );
+    let delivery = NotarizedPayment::new(
+        buyer.coin.coin_id(),
+        vec![Payment::new(
+            buyer.puzzle_hash,
+            1,
+            ctx.hint(buyer.puzzle_hash)?,
+        )],
+    );
+    let paid = announcement_id(settlement, tree_hash_notarized_payment(ctx, &price));
+    let delivered = announcement_id(
+        offer.coin.puzzle_hash,
+        tree_hash_notarized_payment(ctx, &delivery),
+    );
+    let mut conditions = Conditions::new().assert_puzzle_announcement(paid);
+    if seller_asserts_delivery {
+        conditions = conditions.assert_puzzle_announcement(delivered);
+    }
+    assert_eq!(
+        option.transfer(ctx, &StandardLayer::new(seller.pk), settlement, conditions)?,
+        offer
+    );
+    StandardLayer::new(buyer.pk).spend(
+        ctx,
+        buyer.coin,
+        Conditions::new()
+            .create_coin(settlement, 100, Memos::None)
+            .assert_puzzle_announcement(delivered)
+            .assert_before_seconds_absolute(1 << 40)
+            .reserve_fee(7),
+    )?;
+    let payment =
+        SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(vec![price]))?;
+    ctx.spend(Coin::new(buyer.coin.coin_id(), settlement, 100), payment)?;
+    let receive =
+        SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(vec![delivery]))?;
+    let output = offer.spend(ctx, receive)?.unwrap();
+    let bundle = ctx.take();
+    let sale = parse(ctx, &bundle, &seller, reveals.clone())?;
+    let purchase = parse(ctx, &bundle, &buyer, reveals)?;
+    assert_eq!(sale.option_backings.len(), 1);
+    assert_eq!(
+        sale.committed_spends[0].children[0].transfer_type,
+        TransferType::Offered
+    );
+    assert_eq!(sale.received_payments[0].payment.amount, 100);
+    assert_eq!(
+        sale.external_payments.len(),
+        usize::from(seller_asserts_delivery)
+    );
+    assert_eq!(purchase.reserved_fee, 7);
+    assert_eq!(purchase.bundle_fee, Some(7));
+    assert_eq!(purchase.option_backings.len(), 1);
+    assert_eq!(purchase.received_payments.len(), 1);
+    assert_eq!(
+        purchase.received_payments[0].payment.puzzle_hash,
+        buyer.puzzle_hash
+    );
+    assert_eq!(
+        purchase.received_payments[0].nonce_bound,
+        !seller_asserts_delivery
+    );
+    let flow = purchase
+        .asset_flows
+        .iter()
+        .find(|f| matches!(f.asset, ClearSigningAsset::Option { .. }))
+        .unwrap();
+    assert_eq!(
+        (flow.input_amount, flow.received_amount, flow.output_amount),
+        (0, 1, 0)
+    );
+    assert!(
+        purchase
+            .preview_spends
+            .iter()
+            .flat_map(|s| &s.children)
+            .any(|c| c.asset == ParsedAsset::Option(output))
+    );
+    sim.spend_coins(bundle, &[seller.sk, buyer.sk])?;
+    assert!(sim.coin_state(output.coin.coin_id()).is_some());
     Ok(())
 }
