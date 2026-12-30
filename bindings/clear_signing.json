@@ -35,6 +35,14 @@
           "coin_spend": "CoinSpend"
         }
       },
+      "reveal_option_backing": {
+        "args": {
+          "terms": "OptionUnderlying",
+          "coin": "Coin",
+          "asset_id": "Option<Bytes32>",
+          "hidden_puzzle_hash": "Option<Bytes32>"
+        }
+      },
       "reveal_clawback": {
         "args": {
           "clawback": "ClawbackV2"
@@ -86,6 +94,17 @@
       }
     }
   },
+  "OptionBacking": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "terms": "OptionUnderlying",
+      "coin": "Coin",
+      "minted": "bool",
+      "asset_id": "Option<Bytes32>",
+      "hidden_puzzle_hash": "Option<Bytes32>"
+    }
+  },
   "DidNftMint": {
     "type": "class",
     "new": true,
@@ -104,6 +123,7 @@
       "unsupported_signing_coin_ids": "Vec<Bytes32>",
       "did_launcher_ids": "Vec<Bytes32>",
       "did_nft_mints": "Vec<DidNftMint>",
+      "option_backings": "Vec<OptionBacking>",
       "change_coin_ids": "Vec<Bytes32>",
       "unmatched_assertions": "Vec<Bytes32>",
       "asserted_payments": "Vec<AssertedNotarizedPayment>",
@@ -451,6 +471,9 @@
       "as_cat": {
         "return": "Option<Cat>"
       },
+      "as_option": {
+        "return": "Option<OptionContract>"
+      },
       "as_did": {
         "return": "Option<Did>"
       },
@@ -624,12 +647,24 @@
       "as_cat": {
         "return": "Option<ClearSigningCat>"
       },
+      "as_option": {
+        "return": "Option<ClearSigningOption>"
+      },
       "as_did": {
         "return": "Option<Bytes32>"
       },
       "as_nft": {
         "return": "Option<ClearSigningNft>"
       }
+    }
+  },
+  "ClearSigningOption": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "launcher_id": "Bytes32",
+      "underlying_coin_id": "Bytes32",
+      "underlying_delegated_puzzle_hash": "Bytes32"
     }
   },
   "ClearSigningCat": {

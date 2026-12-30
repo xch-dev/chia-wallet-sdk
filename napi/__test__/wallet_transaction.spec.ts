@@ -2,7 +2,7 @@ import test from "ava";
 
 import {
   AggSigConstants,
-  Action, Constants, Id, Relation, Spends, TransferNftById,
+  Action, Constants, Id, OptionType, Relation, Spends, TransferNftById,
   ClearSigningLimits,
   Clvm,
   parseWalletTransaction,
@@ -167,5 +167,45 @@ test("a DID mint identifies the issuer and consumed NFT launcher", (t) => {
   t.deepEqual(parsed.coin.coinId(), nft.coin.coinId());
   t.is(tx.reservedFee, 7n);
   t.throws(() => parse(bundle.filter((s) => !s.coin.coinId().equals(nft.info.launcherId))));
+  sim.spendCoins(bundle, [alice.sk]);
+});
+
+test("an option launch binds its creator, exact strike and backing coin", (t) => {
+  const sim = new Simulator();
+  const clvm = new Clvm();
+  const alice = sim.bls(108n);
+  const spends = new Spends(clvm, alice.puzzleHash);
+  spends.addXch(alice.coin);
+  const strike = OptionType.cat(Buffer.alloc(32, 7), 10n);
+  const prepared = spends.prepare(
+    spends.apply([Action.fee(7n), Action.mintOption(alice.puzzleHash, 1000n, Id.xch(), 100n, strike, 1n)]),
+    Relation.AssertConcurrent,
+  );
+  for (const spend of prepared.pendingSpends()) {
+    prepared.insert(spend.coin().coinId(), clvm.standardSpend(alice.pk, clvm.delegatedSpend(spend.conditions())));
+  }
+  const outputs = prepared.spend();
+  const option = outputs.option(outputs.options()[0]);
+  const bundle = clvm.coinSpends();
+  const tx = parseWalletTransaction(clvm, bundle, sim.aggSigConstants(), [alice.pk], [alice.puzzleHash], new Reveals(clvm));
+  t.is(tx.reservedFee, 7n);
+  t.deepEqual(tx.changeCoinIds, [option.coin.coinId()]);
+  t.is(tx.optionBackings.length, 1);
+  const [backing] = tx.optionBackings;
+  t.true(backing.minted);
+  t.deepEqual(backing.terms.launcherId, option.info.launcherId);
+  t.deepEqual(backing.terms.creatorPuzzleHash, alice.puzzleHash);
+  t.deepEqual(backing.coin.coinId(), option.info.underlyingCoinId);
+  t.deepEqual(backing.coin.puzzleHash, backing.terms.puzzleHash());
+  t.is(backing.terms.seconds, 1000n);
+  t.is(backing.terms.strikeType.toCat()?.amount, 10n);
+  t.is(backing.coin.amount, 100n);
+  const asset = tx.assetFlows.find((flow) => flow.asset.asOption())!.asset.asOption()!;
+  t.deepEqual(asset.underlyingDelegatedPuzzleHash, backing.terms.delegatedPuzzleHash());
+  const eve = tx.committedSpends.find((s) => s.asset.asOption())!;
+  t.deepEqual(eve.children[0].asset.asOption()?.coin.coinId(), option.coin.coinId());
+  const reveals = new Reveals(clvm);
+  reveals.revealOptionBacking(backing.terms, backing.coin, null, null);
+  t.throws(() => reveals.revealOptionBacking(backing.terms, alice.coin, null, null));
   sim.spendCoins(bundle, [alice.sk]);
 });
