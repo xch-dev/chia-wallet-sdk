@@ -86,6 +86,19 @@
       }
     }
   },
+  "verify_legacy_vault_recovery_start": {
+    "type": "function",
+    "args": {
+      "quoted": "Program",
+      "vault": "VaultInfo",
+      "coin": "Coin",
+      "expected_recovering_hash": "Bytes32",
+      "recovery": "ControlledVaultRecovery",
+      "coin_message": "Bytes",
+      "genesis_challenge": "Bytes32"
+    },
+    "return": "u64"
+  },
   "parse_vault_transaction": {
     "type": "function",
     "args": {

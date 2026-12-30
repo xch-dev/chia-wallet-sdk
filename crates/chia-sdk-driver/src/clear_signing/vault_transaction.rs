@@ -30,7 +30,8 @@ use crate::{
 /// work done to parse a transaction.
 pub const MAX_CONTROLLED_VAULT_DEPTH: usize = 8;
 
-/// The amount of every vault coin, which clear signing requires each vault to be recreated with.
+/// The amount required by the generic vault transaction parser. For an imported Legacy vault
+/// with a larger odd amount, see [`crate::verify_legacy_vault_recovery_start`].
 pub const VAULT_AMOUNT: u64 = 1;
 
 /// A summary of what a vault spend will do, as parsed by [`parse_vault_transaction`].

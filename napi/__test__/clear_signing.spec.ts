@@ -10,6 +10,8 @@ import {
   calculateVaultPuzzleMessage,
   calculateVaultStartRecoveryMessage,
   ClearSigningLimits,
+  ControlledVaultRecovery,
+  verifyLegacyVaultRecoveryStart,
   ClearSigningOptions,
   Clvm,
   Coin,
@@ -60,6 +62,38 @@ import {
 const GENESIS_CHALLENGE = fromHex(
   "37a90eb5185a9c4439a91ddc98bbadce7b4feba060d50116a067de66bf236615",
 );
+
+test("legacy recovery preserves three mojos and loses two only at finish", (t) => {
+  const clvm = new Clvm();
+  const vault = new VaultInfo(Buffer.alloc(32, 1), Buffer.alloc(32, 2));
+  const coin = new Coin(Buffer.alloc(32, 3), vault.puzzleHash(), 3n);
+  const target = Buffer.alloc(32, 4);
+  const recovery = new ControlledVaultRecovery(Buffer.alloc(32, 5), 100n, VaultVersion.Legacy);
+  const { puzzle } = clvm.delegatedSpend([
+    clvm.createCoin(target, 3n, null),
+    clvm.assertMyAmount(3n),
+    clvm.assertBeforeSecondsAbsolute(1000n),
+  ]);
+  const verify = (id: Uint8Array) =>
+    verifyLegacyVaultRecoveryStart(
+      puzzle,
+      vault,
+      coin,
+      target,
+      recovery,
+      calculateVaultStartRecoveryMessage(
+        puzzle.treeHash(),
+        recovery.leftSideSubtreeHash,
+        recovery.recoveryTimelock,
+        id,
+        GENESIS_CHALLENGE,
+        recovery.version,
+      ),
+      GENESIS_CHALLENGE,
+    );
+  t.is(verify(coin.coinId()), 2n);
+  t.throws(() => verify(coin.puzzleHash));
+});
 
 test("parses a vault transaction and signs the coin message", (t) => {
   const sim = new Simulator();

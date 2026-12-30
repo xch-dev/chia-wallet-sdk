@@ -141,6 +141,27 @@ impl Reveals {
     }
 }
 
+pub fn verify_legacy_vault_recovery_start(
+    quoted: Program,
+    vault: VaultInfo,
+    coin: Coin,
+    expected_recovering_hash: Bytes32,
+    recovery: ControlledVaultRecovery,
+    coin_message: Bytes,
+    genesis_challenge: Bytes32,
+) -> Result<u64> {
+    Ok(sdk::verify_legacy_vault_recovery_start(
+        &quoted.0.lock().unwrap(),
+        quoted.1,
+        vault,
+        coin,
+        expected_recovering_hash,
+        recovery,
+        &coin_message,
+        genesis_challenge,
+    )?)
+}
+
 pub fn parse_vault_transaction(
     clvm: Clvm,
     reveals: Reveals,

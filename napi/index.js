@@ -1334,6 +1334,7 @@ module.exports.vaultMessageEnvelope = nativeBinding.vaultMessageEnvelope
 module.exports.vaultRecoveryDelegatedPuzzleHash = nativeBinding.vaultRecoveryDelegatedPuzzleHash
 module.exports.VaultVersion = nativeBinding.VaultVersion
 module.exports.verifyControlledVaultSignedMessage = nativeBinding.verifyControlledVaultSignedMessage
+module.exports.verifyLegacyVaultRecoveryStart = nativeBinding.verifyLegacyVaultRecoveryStart
 module.exports.verifyVaultSignedMessage = nativeBinding.verifyVaultSignedMessage
 module.exports.wrappedDelegatedPuzzleHash = nativeBinding.wrappedDelegatedPuzzleHash
 module.exports.xchandlesExpireOwnerMessage = nativeBinding.xchandlesExpireOwnerMessage

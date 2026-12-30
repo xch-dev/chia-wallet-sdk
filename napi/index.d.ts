@@ -5941,6 +5941,8 @@ export declare const enum VaultVersion {
 
 export declare function verifyControlledVaultSignedMessage(proof: VaultMessageProof, expectedLauncherId: Uint8Array, expectedCustodyHash: Uint8Array, controllers: Array<VaultInfo>, genesisChallenge: Uint8Array, maxCost?: bigint | undefined | null): Array<Buffer>
 
+export declare function verifyLegacyVaultRecoveryStart(quoted: Program, vault: VaultInfo, coin: Coin, expectedRecoveringHash: Uint8Array, recovery: ControlledVaultRecovery, coinMessage: Uint8Array, genesisChallenge: Uint8Array): bigint
+
 export declare function verifyVaultSignedMessage(proof: VaultMessageProof, expectedLauncherId: Uint8Array, expectedCustodyHash: Uint8Array, genesisChallenge: Uint8Array, maxCost?: bigint | undefined | null): Array<Buffer>
 
 export declare function wrappedDelegatedPuzzleHash(restrictions: Array<Restriction>, delegatedPuzzleHash: Uint8Array): Buffer
