@@ -286,3 +286,48 @@ func TestStringsWithNul(t *testing.T) {
 		t.Fatal("expected an error reading invalid UTF-8 as a string")
 	}
 }
+
+func TestOptionalPoolSignature(t *testing.T) {
+	hash := seed(42)
+	target := must(sdk.NewPoolTarget(hash, 0))
+	defer target.Destroy()
+	empty := must(sdk.NewFoliageBlockData(hash, target, nil, hash, hash))
+	defer empty.Destroy()
+	if empty.PoolSignature() != nil {
+		t.Fatal("expected an absent pool signature after construction")
+	}
+
+	signature := must(sdk.SignatureInfinity())
+	defer signature.Destroy()
+	data := must(sdk.NewFoliageBlockData(hash, target, &signature, hash, hash))
+	defer data.Destroy()
+	original := data.Clone()
+	defer original.Destroy()
+
+	key := must(sdk.SecretKeyFromSeed(hash))
+	defer key.Destroy()
+	replacement := must(key.Sign(hash))
+	defer replacement.Destroy()
+	check(t, data.SetPoolSignature(&replacement))
+	updated := data.PoolSignature()
+	if updated == nil {
+		t.Fatal("expected a replacement pool signature")
+	}
+	defer (*updated).Destroy()
+	if !bytes.Equal(must((*updated).ToBytes()), must(replacement.ToBytes())) {
+		t.Fatal("expected the new pool signature")
+	}
+
+	check(t, data.SetPoolSignature(nil))
+	if data.PoolSignature() != nil {
+		t.Fatal("expected the pool signature to be cleared")
+	}
+	got := original.PoolSignature()
+	if got == nil {
+		t.Fatal("clearing the signature also changed the clone")
+	}
+	defer (*got).Destroy()
+	if !bytes.Equal(must((*got).ToBytes()), must(signature.ToBytes())) {
+		t.Fatal("pool signature changed on the way through the binding")
+	}
+}

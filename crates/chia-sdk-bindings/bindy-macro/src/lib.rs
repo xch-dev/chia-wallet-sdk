@@ -40,14 +40,14 @@ struct Bindy {
     clvm_types: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Binding {
     Class {
         #[serde(default)]
         new: bool,
         #[serde(default)]
-        fields: IndexMap<String, String>,
+        fields: IndexMap<String, Field>,
         #[serde(default)]
         methods: IndexMap<String, Method>,
         #[serde(default)]
@@ -64,6 +64,47 @@ enum Binding {
         #[serde(rename = "return")]
         ret: Option<String>,
     },
+}
+
+// Normalize Rust storage before looking up exact binding types such as
+// WASM's borrowed Option<PublicKey> parameter.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "String")]
+struct Field {
+    ty: String,
+    boxed: bool,
+}
+
+impl From<String> for Field {
+    fn from(ty: String) -> Self {
+        if let Some(inner) = ty
+            .strip_prefix("Option<Box<")
+            .and_then(|s| s.strip_suffix(">>"))
+        {
+            Self {
+                ty: format!("Option<{inner}>"),
+                boxed: true,
+            }
+        } else {
+            Self { ty, boxed: false }
+        }
+    }
+}
+
+impl Field {
+    fn conversions(&self) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
+        if self.boxed {
+            (quote!(.as_deref().cloned()), quote!(.map(Box::new)))
+        } else {
+            (quote!(.clone()), quote!())
+        }
+    }
+}
+
+impl AsRef<str> for Field {
+    fn as_ref(&self) -> &str {
+        &self.ty
+    }
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -479,8 +520,11 @@ pub fn bindy_napi(input: TokenStream) -> TokenStream {
                 }
 
                 let mut field_tokens = quote!();
+                let mut box_inputs = Vec::new();
 
-                for (name, ty) in &fields {
+                for (name, field) in &fields {
+                    let (clone_field, box_input) = field.conversions();
+                    let ty = &field.ty;
                     let ident = Ident::new(name, Span::mixed_site());
                     let get_ident = Ident::new(&format!("get_{name}"), Span::mixed_site());
                     let set_ident = Ident::new(&format!("set_{name}"), Span::mixed_site());
@@ -493,15 +537,16 @@ pub fn bindy_napi(input: TokenStream) -> TokenStream {
                     field_tokens.extend(quote! {
                         #[napi(getter, catch_unwind)]
                         pub fn #get_ident(&self, env: Env) -> napi::Result<#get_ty> {
-                            Ok(bindy::FromRust::<_, _, bindy::Napi>::from_rust(self.0.#ident.clone(), &bindy::NapiReturnContext(env))?)
+                            Ok(bindy::FromRust::<_, _, bindy::Napi>::from_rust(self.0.#ident #clone_field, &bindy::NapiReturnContext(env))?)
                         }
 
                         #[napi(setter, catch_unwind)]
                         pub fn #set_ident(&mut self, env: Env, value: #set_ty) -> napi::Result<()> {
-                            self.0.#ident = bindy::IntoRust::<_, _, bindy::Napi>::into_rust(value, &bindy::NapiParamContext)?;
+                            self.0.#ident = bindy::IntoRust::<_, _, bindy::Napi>::into_rust(value, &bindy::NapiParamContext)? #box_input;
                             Ok(())
                         }
                     });
+                    box_inputs.push(box_input);
                 }
 
                 if new {
@@ -512,9 +557,11 @@ pub fn bindy_napi(input: TokenStream) -> TokenStream {
 
                     let arg_types = fields
                         .values()
-                        .map(|v| {
-                            parse_str::<Type>(apply_mappings(v, &non_async_param_mappings).as_str())
-                                .unwrap()
+                        .map(|field| {
+                            parse_str::<Type>(
+                                apply_mappings(&field.ty, &non_async_param_mappings).as_str(),
+                            )
+                            .unwrap()
                         })
                         .collect::<Vec<_>>();
 
@@ -525,7 +572,7 @@ pub fn bindy_napi(input: TokenStream) -> TokenStream {
                             #( #arg_idents: #arg_types ),*
                         ) -> napi::Result<Self> {
                             Ok(bindy::FromRust::<_, _, bindy::Napi>::from_rust(#rust_struct_ident {
-                                #(#arg_idents: bindy::IntoRust::<_, _, bindy::Napi>::into_rust(#arg_idents, &bindy::NapiParamContext)?),*
+                                #(#arg_idents: bindy::IntoRust::<_, _, bindy::Napi>::into_rust(#arg_idents, &bindy::NapiParamContext)? #box_inputs),*
                             }, &bindy::NapiReturnContext(env))?)
                         }
                     });
@@ -944,7 +991,10 @@ pub fn bindy_wasm(input: TokenStream) -> TokenStream {
                 let mut field_tokens = quote!();
                 let mut field_stubs = String::new();
 
-                for (name, ty) in &fields {
+                let mut box_inputs = Vec::new();
+                for (name, field) in &fields {
+                    let (clone_field, box_input) = field.conversions();
+                    let ty = &field.ty;
                     let js_name = name.to_case(Case::Camel);
                     let ident = Ident::new(name, Span::mixed_site());
                     let get_ident = Ident::new(&format!("get_{name}"), Span::mixed_site());
@@ -957,12 +1007,12 @@ pub fn bindy_wasm(input: TokenStream) -> TokenStream {
                     field_tokens.extend(quote! {
                         #[wasm_bindgen(getter, js_name = #js_name)]
                         pub fn #get_ident(&self) -> Result<#return_type, wasm_bindgen::JsError> {
-                            Ok(bindy::FromRust::<_, _, bindy::Wasm>::from_rust(self.0.#ident.clone(), &bindy::WasmContext)?)
+                            Ok(bindy::FromRust::<_, _, bindy::Wasm>::from_rust(self.0.#ident #clone_field, &bindy::WasmContext)?)
                         }
 
                         #[wasm_bindgen(setter, js_name = #js_name)]
                         pub fn #set_ident(&mut self, value: #param_type) -> Result<(), wasm_bindgen::JsError> {
-                            self.0.#ident = bindy::IntoRust::<_, _, bindy::Wasm>::into_rust(value, &bindy::WasmContext)?;
+                            self.0.#ident = bindy::IntoRust::<_, _, bindy::Wasm>::into_rust(value, &bindy::WasmContext)? #box_input;
                             Ok(())
                         }
                     });
@@ -972,6 +1022,7 @@ pub fn bindy_wasm(input: TokenStream) -> TokenStream {
                     field_stubs.push_str(&formatdoc! {"
                         {js_name}: {stub};
                     "});
+                    box_inputs.push(box_input);
                 }
 
                 let mut constructor_stubs = String::new();
@@ -992,8 +1043,9 @@ pub fn bindy_wasm(input: TokenStream) -> TokenStream {
 
                     let arg_types = fields
                         .values()
-                        .map(|v| {
-                            parse_str::<Type>(apply_mappings(v, &param_mappings).as_str()).unwrap()
+                        .map(|field| {
+                            parse_str::<Type>(apply_mappings(&field.ty, &param_mappings).as_str())
+                                .unwrap()
                         })
                         .collect::<Vec<_>>();
 
@@ -1003,7 +1055,7 @@ pub fn bindy_wasm(input: TokenStream) -> TokenStream {
                             #( #arg_attrs #arg_idents: #arg_types ),*
                         ) -> Result<Self, wasm_bindgen::JsError> {
                             Ok(bindy::FromRust::<_, _, bindy::Wasm>::from_rust(#rust_struct_ident {
-                                #(#arg_idents: bindy::IntoRust::<_, _, bindy::Wasm>::into_rust(#arg_idents, &bindy::WasmContext)?),*
+                                #(#arg_idents: bindy::IntoRust::<_, _, bindy::Wasm>::into_rust(#arg_idents, &bindy::WasmContext)? #box_inputs),*
                             }, &bindy::WasmContext)?)
                         }
                     });
@@ -1426,8 +1478,11 @@ pub fn bindy_pyo3(input: TokenStream) -> TokenStream {
                 }
 
                 let mut field_tokens = quote!();
+                let mut box_inputs = Vec::new();
 
-                for (name, ty) in fields {
+                for (name, field) in fields {
+                    let (clone_field, box_input) = field.conversions();
+                    let ty = &field.ty;
                     let ident = Ident::new(name, Span::mixed_site());
                     let get_ident = Ident::new(&format!("get_{name}"), Span::mixed_site());
                     let set_ident = Ident::new(&format!("set_{name}"), Span::mixed_site());
@@ -1436,15 +1491,16 @@ pub fn bindy_pyo3(input: TokenStream) -> TokenStream {
                     field_tokens.extend(quote! {
                         #[getter(#ident)]
                         pub fn #get_ident(&self) -> pyo3::PyResult<#ty> {
-                            Ok(bindy::FromRust::<_, _, bindy::Pyo3>::from_rust(self.0.#ident.clone(), &bindy::Pyo3Context)?)
+                            Ok(bindy::FromRust::<_, _, bindy::Pyo3>::from_rust(self.0.#ident #clone_field, &bindy::Pyo3Context)?)
                         }
 
                         #[setter(#ident)]
                         pub fn #set_ident(&mut self, value: #ty) -> pyo3::PyResult<()> {
-                            self.0.#ident = bindy::IntoRust::<_, _, bindy::Pyo3>::into_rust(value, &bindy::Pyo3Context)?;
+                            self.0.#ident = bindy::IntoRust::<_, _, bindy::Pyo3>::into_rust(value, &bindy::Pyo3Context)? #box_input;
                             Ok(())
                         }
                     });
+                    box_inputs.push(box_input);
                 }
 
                 if *new {
@@ -1455,7 +1511,10 @@ pub fn bindy_pyo3(input: TokenStream) -> TokenStream {
 
                     let arg_types = fields
                         .values()
-                        .map(|v| parse_str::<Type>(apply_mappings(v, &mappings).as_str()).unwrap())
+                        .map(|field| {
+                            parse_str::<Type>(apply_mappings(&field.ty, &mappings).as_str())
+                                .unwrap()
+                        })
                         .collect::<Vec<_>>();
 
                     let signature = pyo3_signature(fields);
@@ -1467,7 +1526,7 @@ pub fn bindy_pyo3(input: TokenStream) -> TokenStream {
                             #( #arg_idents: #arg_types ),*
                         ) -> pyo3::PyResult<Self> {
                             Ok(bindy::FromRust::<_, _, bindy::Pyo3>::from_rust(#rust_struct_ident {
-                                #(#arg_idents: bindy::IntoRust::<_, _, bindy::Pyo3>::into_rust(#arg_idents, &bindy::Pyo3Context)?),*
+                                #(#arg_idents: bindy::IntoRust::<_, _, bindy::Pyo3>::into_rust(#arg_idents, &bindy::Pyo3Context)? #box_inputs),*
                             }, &bindy::Pyo3Context)?)
                         }
                     });
@@ -1689,8 +1748,8 @@ pub fn bindy_pyo3_stubs(input: TokenStream) -> TokenStream {
 
                 let mut field_stubs = String::new();
 
-                for (name, ty) in &fields {
-                    let stub = apply_mappings_with_flavor(ty, &stubs, MappingFlavor::Python);
+                for (name, field) in &fields {
+                    let stub = apply_mappings_with_flavor(&field.ty, &stubs, MappingFlavor::Python);
 
                     field_stubs.push_str(&formatdoc! {"
                         {name}: {stub}
@@ -1831,10 +1890,10 @@ fn apply_mappings_with_flavor(
 }
 
 /// Trailing optional arguments default to `None`, matching the generated stubs.
-fn pyo3_signature(args: &IndexMap<String, String>) -> proc_macro2::TokenStream {
+fn pyo3_signature(args: &IndexMap<String, impl AsRef<str>>) -> proc_macro2::TokenStream {
     let optional_start = args
         .values()
-        .rposition(|ty| !ty.starts_with("Option<"))
+        .rposition(|ty| !ty.as_ref().starts_with("Option<"))
         .map_or(0, |index| index + 1);
 
     let args = args.keys().enumerate().map(|(index, name)| {
@@ -1851,7 +1910,7 @@ fn pyo3_signature(args: &IndexMap<String, String>) -> proc_macro2::TokenStream {
 }
 
 fn function_args(
-    args: &IndexMap<String, String>,
+    args: &IndexMap<String, impl AsRef<str>>,
     stubs: &IndexMap<String, String>,
     mapping_flavor: MappingFlavor,
 ) -> String {
@@ -1859,6 +1918,7 @@ fn function_args(
     let mut results = Vec::new();
 
     for (name, ty) in args.iter().rev() {
+        let ty = ty.as_ref();
         let is_optional = ty.starts_with("Option<");
         let has_default = is_optional && !has_non_optional;
         let ty = apply_mappings_with_flavor(ty, stubs, mapping_flavor);
@@ -2178,27 +2238,30 @@ fn uniffi_bindings(input: TokenStream, blocking: bool) -> TokenStream {
                     }
                 }
 
-                for (field_name, ty) in &fields {
+                let mut box_inputs = Vec::new();
+                for (field_name, field) in &fields {
+                    let (clone_field, box_input) = field.conversions();
                     let field_ident = Ident::new(field_name, Span::mixed_site());
                     let set_ident = Ident::new(&format!("set_{field_name}"), Span::mixed_site());
-                    let ty = map_type(ty);
+                    let ty = map_type(&field.ty);
 
                     // Converting to a UniFFI type can't fail, so getters don't return a result
                     method_tokens.extend(quote! {
                         pub fn #field_ident(&self) -> #ty {
                             bindy::FromRust::<_, _, bindy::Uniffi>::from_rust(
-                                <Self as bindy::UniffiObject>::read(self).#field_ident.clone(),
+                                <Self as bindy::UniffiObject>::read(self).#field_ident #clone_field,
                                 &bindy::UniffiContext,
                             )
                             .expect("conversion to a UniFFI type is infallible")
                         }
 
                         pub fn #set_ident(&self, value: #ty) -> Result<(), ChiaError> {
-                            let value = bindy::IntoRust::<_, _, bindy::Uniffi>::into_rust(value, &bindy::UniffiContext)?;
+                            let value = bindy::IntoRust::<_, _, bindy::Uniffi>::into_rust(value, &bindy::UniffiContext)? #box_input;
                             <Self as bindy::UniffiObject>::write(self).#field_ident = value;
                             Ok(())
                         }
                     });
+                    box_inputs.push(box_input);
                 }
 
                 if new {
@@ -2207,7 +2270,10 @@ fn uniffi_bindings(input: TokenStream, blocking: bool) -> TokenStream {
                         .map(|k| Ident::new(k, Span::mixed_site()))
                         .collect::<Vec<_>>();
 
-                    let arg_types = fields.values().map(|v| map_type(v)).collect::<Vec<_>>();
+                    let arg_types = fields
+                        .values()
+                        .map(|field| map_type(&field.ty))
+                        .collect::<Vec<_>>();
 
                     let args = convert_args(&arg_idents);
 
@@ -2217,7 +2283,7 @@ fn uniffi_bindings(input: TokenStream, blocking: bool) -> TokenStream {
                             #( #arg_idents: #arg_types ),*
                         ) -> Result<std::sync::Arc<Self>, ChiaError> {
                             #args
-                            let value = #rust_struct_ident { #( #arg_idents ),* };
+                            let value = #rust_struct_ident { #( #arg_idents: #arg_idents #box_inputs ),* };
                             #convert_return
                         }
                     });
@@ -2349,4 +2415,28 @@ fn uniffi_bindings(input: TokenStream, blocking: bool) -> TokenStream {
     output.extend(tracked_files);
 
     output.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Field, IndexMap, MappingFlavor, apply_mappings, function_args};
+
+    #[test]
+    fn optional_box_uses_the_unboxed_binding_type() {
+        let fields: IndexMap<String, Field> =
+            serde_json::from_str(r#"{"size":"u8","plain":"Option<Key>","key":"Option<Box<Key>>"}"#)
+                .unwrap();
+        assert!(!fields["size"].boxed);
+        assert!(!fields["plain"].boxed);
+        assert!(fields["key"].boxed);
+        let mappings = IndexMap::from([("Option<Key>".into(), "&KeyOptionType".into())]);
+        assert_eq!(
+            apply_mappings(&fields["key"].ty, &mappings),
+            "&KeyOptionType"
+        );
+        assert_eq!(
+            function_args(&fields, &IndexMap::new(), MappingFlavor::Python),
+            "size: u8, plain: Optional[Key] = None, key: Optional[Key] = None"
+        );
+    }
 }

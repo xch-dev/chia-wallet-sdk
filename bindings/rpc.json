@@ -451,8 +451,8 @@
       "reward_chain_ip_proof": "VDFProof",
       "infused_challenge_chain_ip_proof": "Option<VDFProof>",
       "foliage": "Foliage",
-      "foliage_transaction_block": "Option<FoliageTransactionBlock>",
-      "transactions_info": "Option<TransactionsInfo>",
+      "foliage_transaction_block": "Option<Box<FoliageTransactionBlock>>",
+      "transactions_info": "Option<Box<TransactionsInfo>>",
       "transactions_generator": "Option<SerializedProgram>",
       "transactions_generator_ref_list": "Vec<u32>",
       "transactions_generator_buffer": "Option<Bytes>",
@@ -586,7 +586,7 @@
     "fields": {
       "unfinished_reward_block_hash": "Bytes32",
       "pool_target": "PoolTarget",
-      "pool_signature": "Option<Signature>",
+      "pool_signature": "Option<Box<Signature>>",
       "farmer_reward_puzzle_hash": "Bytes32",
       "extension_data": "Bytes32"
     }
@@ -601,7 +601,7 @@
       "foliage_block_data": "FoliageBlockData",
       "foliage_block_data_signature": "Signature",
       "foliage_transaction_block_hash": "Option<Bytes32>",
-      "foliage_transaction_block_signature": "Option<Signature>"
+      "foliage_transaction_block_signature": "Option<Box<Signature>>"
     }
   },
   "PoolTarget": {
@@ -642,7 +642,7 @@
       "finished_challenge_slot_hashes": "Option<Vec<Bytes32>>",
       "finished_infused_challenge_slot_hashes": "Option<Vec<Bytes32>>",
       "finished_reward_slot_hashes": "Option<Vec<Bytes32>>",
-      "sub_epoch_summary_included": "Option<SubEpochSummary>"
+      "sub_epoch_summary_included": "Option<Box<SubEpochSummary>>"
     }
   },
   "ProofOfSpace": {
@@ -651,7 +651,7 @@
     "remote": true,
     "fields": {
       "challenge": "Bytes32",
-      "pool_public_key": "Option<PublicKey>",
+      "pool_public_key": "Option<Box<PublicKey>>",
       "pool_contract_puzzle_hash": "Option<Bytes32>",
       "plot_public_key": "PublicKey",
       "version": "u8",
