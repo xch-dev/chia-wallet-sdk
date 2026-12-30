@@ -1809,7 +1809,9 @@ type FlowKey = Option<Bytes32>;
 fn asset_flow_key(asset: ClearSigningAsset) -> FlowKey {
     match asset {
         #[cfg(feature = "wallet-clear-signing")]
-        ClearSigningAsset::Did { launcher_id } => Some(launcher_id),
+        ClearSigningAsset::Did { launcher_id } | ClearSigningAsset::Option { launcher_id, .. } => {
+            Some(launcher_id)
+        }
         ClearSigningAsset::Xch => None,
         ClearSigningAsset::Cat { asset_id, .. }
         | ClearSigningAsset::Nft {
@@ -1825,6 +1827,12 @@ pub(super) fn asset_from_parsed(asset: &ParsedAsset) -> ClearSigningAsset {
         ParsedAsset::Cat(cat) => ClearSigningAsset::Cat {
             asset_id: cat.info.asset_id,
             hidden_puzzle_hash: cat.info.hidden_puzzle_hash,
+        },
+        #[cfg(feature = "wallet-clear-signing")]
+        ParsedAsset::Option(option) => ClearSigningAsset::Option {
+            launcher_id: option.info.launcher_id,
+            underlying_coin_id: option.info.underlying_coin_id,
+            underlying_delegated_puzzle_hash: option.info.underlying_delegated_puzzle_hash,
         },
         #[cfg(feature = "wallet-clear-signing")]
         ParsedAsset::Did(did) => ClearSigningAsset::Did {

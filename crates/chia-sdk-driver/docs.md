@@ -110,8 +110,18 @@ produces a preview. Never use the parser to authorize a signature automatically.
   Check `did_nft_mints` for the issuer and exclude the consumed NFT launcher from final outputs.
   Show the NFT child's `current_owner` separately from its p2 custody and the issuing DID.
   Minting consumes one XCH mojo and issues one NFT. The DID remains a one-mojo input and output.
+- A one-mojo option launch binds the creator, expiration, strike and underlying through the signed
+  launcher and lock. Exclude the consumed launcher in each minted `option_backings` entry.
+  Count the locked XCH or CAT as an output, separately from the one XCH mojo converted to the option.
+  Use the option child's p2 hash for custody. A creator can reclaim the underlying after expiry.
+- Before signing an existing option transfer or request, call `Reveals::reveal_option_backing`
+  with the underlying coin, terms and exact CAT and revocation identifiers, if any.
+  Check chain provenance, unspent status, expiry and compatibility with held CATs independently.
+  Show the revoker of a revocable backing even when it is still unspent, since its issuer can
+  take it back before expiry. Show strike revocation separately. An asserted option payment
+  proves a settlement requirement. Never add a delivery preview to that amount.
 - A caller such as Sage can show additional context for unsupported inputs, including DID state
-  configuration changes, options, revocable or repeat issuance, other NFT mints or metadata updates,
+  configuration changes, option exercise or cancellation, revocable or repeat issuance, other NFT mints or metadata updates,
   custom custody, recovery and
   authority changes. Other delegated puzzle announcements may authorize additional coins and are
   unsupported, as are nonstandard short NFT ownership conditions. Pre-split outputs alone

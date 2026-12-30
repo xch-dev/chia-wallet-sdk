@@ -1,5 +1,7 @@
 //! Ordinary-wallet launches. A signature on an eve alone does not prove which
 //! funding spend created it, or that a launcher's unsigned solution is fixed.
+mod option;
+
 use std::collections::{HashMap, HashSet};
 
 use chia_protocol::{Bytes32, Coin};
@@ -27,6 +29,9 @@ pub(super) fn is_eve(asset: &ParsedAsset) -> bool {
     matches!(
         asset,
         ParsedAsset::Did(Did {
+            proof: Proof::Eve(_),
+            ..
+        }) | ParsedAsset::Option(crate::OptionContract {
             proof: Proof::Eve(_),
             ..
         }) | ParsedAsset::Cat(Cat {
@@ -77,21 +82,19 @@ pub(super) fn check_cat(
         }))
 }
 
-pub(super) fn check_did(
+pub(super) fn check_singleton(
     ctx: &SpendContext,
-    did: &Did,
+    coin: Coin,
+    launcher_id: Bytes32,
+    proof: Proof,
     solution: NodePtr,
 ) -> Result<bool, DriverError> {
     let sol = SingletonSolution::<NodePtr>::from_clvm(ctx, solution)?;
-    let valid_parent = match did.proof {
-        Proof::Eve(proof) => {
-            proof.parent_amount == 0 && did.coin.parent_coin_info == did.info.launcher_id
-        }
+    let valid_parent = match proof {
+        Proof::Eve(proof) => proof.parent_amount == 0 && coin.parent_coin_info == launcher_id,
         Proof::Lineage(proof) => {
-            let hash = SingletonArgs::curry_tree_hash(
-                did.info.launcher_id,
-                proof.parent_inner_puzzle_hash.into(),
-            );
+            let hash =
+                SingletonArgs::curry_tree_hash(launcher_id, proof.parent_inner_puzzle_hash.into());
             proof.parent_amount == 1
                 && Coin::new(
                     proof.parent_parent_coin_info,
@@ -99,16 +102,24 @@ pub(super) fn check_did(
                     proof.parent_amount,
                 )
                 .coin_id()
-                    == did.coin.parent_coin_info
+                    == coin.parent_coin_info
         }
     };
-    Ok(did.coin.amount == 1
-        && sol.amount == 1
-        && valid_parent
-        && did.info.recovery_list_hash.is_none()
-        && did.info.num_verifications_required == 1
-        && did.info.metadata == HashedPtr::NIL
-        && did.info.puzzle_hash() == did.coin.puzzle_hash.into())
+    Ok(coin.amount == 1 && sol.amount == 1 && valid_parent)
+}
+
+pub(super) fn check_did(
+    ctx: &SpendContext,
+    did: &Did,
+    solution: NodePtr,
+) -> Result<bool, DriverError> {
+    Ok(
+        check_singleton(ctx, did.coin, did.info.launcher_id, did.proof, solution)?
+            && did.info.recovery_list_hash.is_none()
+            && did.info.num_verifications_required == 1
+            && did.info.metadata == HashedPtr::NIL
+            && did.info.puzzle_hash() == did.coin.puzzle_hash.into(),
+    )
 }
 
 pub(in crate::clear_signing) fn did_child(
@@ -208,6 +219,7 @@ impl Links {
         eve: Coin,
         launcher_id: Bytes32,
         proof: Proof,
+        metadata: NodePtr,
     ) -> Result<Coin, DriverError> {
         let Proof::Eve(proof) = proof else {
             return Err(invalid());
@@ -225,7 +237,7 @@ impl Links {
         let solution = ctx.alloc(&LauncherSolution {
             singleton_puzzle_hash: eve.puzzle_hash,
             amount: eve.amount,
-            key_value_list: (),
+            key_value_list: metadata,
         })?;
         let hash = ctx.tree_hash(solution);
         if id != launcher_id
@@ -315,6 +327,9 @@ impl Links {
         }) {
             return self.verify_did_action(ctx, reveals, tx, destinations, removals, assertions);
         }
+        if let ParsedAsset::Option(option) = &first.asset {
+            return self.verify_option_launch(ctx, reveals, tx, destinations, removals, *option);
+        }
         let mut funding = HashMap::new();
         let mut launchers = HashSet::new();
         for spend in &tx.committed_spends {
@@ -334,8 +349,14 @@ impl Links {
             let (source, owner) = match &spend.asset {
                 ParsedAsset::Cat(cat) => (cat.coin, cat.info.p2_puzzle_hash),
                 ParsedAsset::Did(did) => {
-                    let launcher =
-                        self.launcher(ctx, reveals, did.coin, did.info.launcher_id, did.proof)?;
+                    let launcher = self.launcher(
+                        ctx,
+                        reveals,
+                        did.coin,
+                        did.info.launcher_id,
+                        did.proof,
+                        NodePtr::NIL,
+                    )?;
                     if !launchers.insert(launcher.coin_id()) {
                         return Err(invalid());
                     }
@@ -485,7 +506,14 @@ impl Links {
         let Some((nft, nft_spend)) = mint else {
             return Ok(());
         };
-        let launcher = self.launcher(ctx, reveals, nft.coin, nft.info.launcher_id, nft.proof)?;
+        let launcher = self.launcher(
+            ctx,
+            reveals,
+            nft.coin,
+            nft.info.launcher_id,
+            nft.proof,
+            NodePtr::NIL,
+        )?;
         // The launcher check proved the one required assertion. An additional
         // coin assertion would depend on an unverified spend.
         if self.announcements.len() != 1 {

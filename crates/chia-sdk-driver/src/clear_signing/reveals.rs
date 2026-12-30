@@ -133,6 +133,8 @@ pub struct Reveals {
     solutions: HashMap<Bytes32, chia_protocol::Program>,
     p2_puzzles: HashMap<TreeHash, RevealedP2Puzzle>,
     bags: HashMap<(Bytes32, BagAsset), Arc<SecureTheBag>>,
+    #[cfg(feature = "wallet-clear-signing")]
+    pub(super) option_backings: HashMap<Bytes32, crate::OptionBacking>,
     requested_payments: RequestedPayments,
     pub(super) metadata_singleton_announcements: IndexSet<Bytes32>,
     asset_info: AssetInfo,
@@ -166,6 +168,8 @@ impl Reveals {
             solutions: HashMap::new(),
             p2_puzzles: HashMap::new(),
             bags: HashMap::new(),
+            #[cfg(feature = "wallet-clear-signing")]
+            option_backings: HashMap::new(),
             requested_payments: RequestedPayments::default(),
             metadata_singleton_announcements: IndexSet::new(),
             asset_info: AssetInfo::default(),
@@ -598,11 +602,50 @@ impl Reveals {
     }
 
     /// Counts a reveal, or returns [`DriverError::TooManyReveals`] if there are already as many as the limit allows.
-    fn count_reveal(&mut self) -> Result<(), DriverError> {
-        if self.reveal_count >= self.limits.max_reveals {
+    /// Supplies an existing option’s underlying coin and terms. For XCH both CAT
+    /// fields must be absent. The ordinary verifier checks the commitments, but
+    /// the caller must check that the backing is still unspent and unexpired.
+    #[cfg(feature = "wallet-clear-signing")]
+    pub fn reveal_option_backing(
+        &mut self,
+        terms: crate::OptionUnderlying,
+        coin: Coin,
+        asset_id: Option<Bytes32>,
+        hidden_puzzle_hash: Option<Bytes32>,
+    ) -> Result<(), DriverError> {
+        self.check_reveal_limit()?;
+        let backing = crate::OptionBacking {
+            terms,
+            coin,
+            asset_id,
+            hidden_puzzle_hash,
+            minted: false,
+        };
+        let previous = self
+            .option_backings
+            .entry(terms.launcher_id)
+            .or_insert(backing);
+        if *previous != backing {
+            return Err(DriverError::Custom(
+                "conflicting backing for the same option".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_reveal_limit(&self) -> Result<(), DriverError> {
+        let count = self.reveal_count;
+        #[cfg(feature = "wallet-clear-signing")]
+        let count = count.saturating_add(self.option_backings.len());
+        if count >= self.limits.max_reveals {
             return Err(DriverError::TooManyReveals);
         }
 
+        Ok(())
+    }
+
+    fn count_reveal(&mut self) -> Result<(), DriverError> {
+        self.check_reveal_limit()?;
         self.reveal_count += 1;
 
         Ok(())
