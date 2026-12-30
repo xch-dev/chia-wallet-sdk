@@ -291,6 +291,12 @@ func TestOptionalPoolSignature(t *testing.T) {
 	hash := seed(42)
 	target := must(sdk.NewPoolTarget(hash, 0))
 	defer target.Destroy()
+	empty := must(sdk.NewFoliageBlockData(hash, target, nil, hash, hash))
+	defer empty.Destroy()
+	if empty.PoolSignature() != nil {
+		t.Fatal("expected an absent pool signature after construction")
+	}
+
 	signature := must(sdk.SignatureInfinity())
 	defer signature.Destroy()
 	data := must(sdk.NewFoliageBlockData(hash, target, &signature, hash, hash))
