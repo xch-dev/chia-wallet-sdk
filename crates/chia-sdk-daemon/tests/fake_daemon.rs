@@ -421,11 +421,11 @@ async fn close_finishes_without_peer_reply() -> Result<()> {
 async fn silent_handshake_times_out() -> Result<()> {
     let daemon = FakeDaemon::start().await?;
     let timeout = Duration::from_millis(200);
-    let result = within(DaemonClient::connect(
+    let result = within(Box::pin(DaemonClient::connect(
         &daemon.url(),
         Connector::Plain,
         timeout,
-    ))
+    )))
     .await;
     assert!(matches!(result, Err(DaemonError::Timeout(d)) if d == timeout));
     Ok(())
