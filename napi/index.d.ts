@@ -1053,6 +1053,7 @@ export declare class ClearSigningAsset {
   clone(): ClearSigningAsset
   isXch(): boolean
   asCat(): ClearSigningCat | null
+  asOption(): ClearSigningOption | null
   asDid(): Buffer | null
   asNft(): ClearSigningNft | null
 }
@@ -1091,6 +1092,17 @@ export declare class ClearSigningNft {
   set royaltyPuzzleHash(value: Uint8Array)
   get royaltyBasisPoints(): number
   set royaltyBasisPoints(value: number)
+}
+
+export declare class ClearSigningOption {
+  clone(): ClearSigningOption
+  constructor(launcherId: Uint8Array, underlyingCoinId: Uint8Array, underlyingDelegatedPuzzleHash: Uint8Array)
+  get launcherId(): Buffer
+  set launcherId(value: Uint8Array)
+  get underlyingCoinId(): Buffer
+  set underlyingCoinId(value: Uint8Array)
+  get underlyingDelegatedPuzzleHash(): Buffer
+  set underlyingDelegatedPuzzleHash(value: Uint8Array)
 }
 
 export declare class ClearSigningOptions {
@@ -2970,6 +2982,21 @@ export declare class OptionAssetInfo {
   set underlyingDelegatedPuzzleHash(value: Uint8Array)
 }
 
+export declare class OptionBacking {
+  clone(): OptionBacking
+  constructor(terms: OptionUnderlying, coin: Coin, minted: boolean, assetId?: Uint8Array | undefined | null, hiddenPuzzleHash?: Uint8Array | undefined | null)
+  get terms(): OptionUnderlying
+  set terms(value: OptionUnderlying)
+  get coin(): Coin
+  set coin(value: Coin)
+  get minted(): boolean
+  set minted(value: boolean)
+  get assetId(): Buffer | null
+  set assetId(value: Uint8Array | undefined | null)
+  get hiddenPuzzleHash(): Buffer | null
+  set hiddenPuzzleHash(value: Uint8Array | undefined | null)
+}
+
 export declare class OptionContract {
   clone(): OptionContract
   childProof(): Proof
@@ -3198,6 +3225,7 @@ export declare class ParsedAsset {
   coin(): Coin
   asXch(): Coin | null
   asCat(): Cat | null
+  asOption(): OptionContract | null
   asDid(): Did | null
   asNft(): Nft | null
   asBulletin(): Bulletin | null
@@ -4080,6 +4108,7 @@ export declare class Reveals {
   static fromCoinSpends(clvm: Clvm, coinSpends: Array<CoinSpend>): Reveals
   static fromCoinSpendsWithLimits(clvm: Clvm, coinSpends: Array<CoinSpend>, limits: ClearSigningLimits): Reveals
   revealCoinSpend(coinSpend: CoinSpend): void
+  revealOptionBacking(terms: OptionUnderlying, coin: Coin, assetId?: Uint8Array | undefined | null, hiddenPuzzleHash?: Uint8Array | undefined | null): void
   revealClawback(clawback: ClawbackV2): void
   revealP2ConditionsOrSingleton(p2: P2ConditionsOrSingleton): void
   revealP2ConditionsOrSingletonFixedPath(p2: P2ConditionsOrSingleton, conditionsHash: Uint8Array): void
@@ -5341,7 +5370,7 @@ export declare class WalletSpend {
 
 export declare class WalletTransaction {
   clone(): WalletTransaction
-  constructor(committedSpends: Array<WalletSpend>, previewSpends: Array<WalletSpend>, unsupportedCoinIds: Array<Uint8Array>, unsupportedSigningCoinIds: Array<Uint8Array>, didLauncherIds: Array<Uint8Array>, didNftMints: Array<DidNftMint>, changeCoinIds: Array<Uint8Array>, unmatchedAssertions: Array<Uint8Array>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, reservedFee: bigint, earliestTime?: bigint | undefined | null, expirationTime?: bigint | undefined | null, bundleFee?: bigint | undefined | null)
+  constructor(committedSpends: Array<WalletSpend>, previewSpends: Array<WalletSpend>, unsupportedCoinIds: Array<Uint8Array>, unsupportedSigningCoinIds: Array<Uint8Array>, didLauncherIds: Array<Uint8Array>, didNftMints: Array<DidNftMint>, optionBackings: Array<OptionBacking>, changeCoinIds: Array<Uint8Array>, unmatchedAssertions: Array<Uint8Array>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, reservedFee: bigint, earliestTime?: bigint | undefined | null, expirationTime?: bigint | undefined | null, bundleFee?: bigint | undefined | null)
   get committedSpends(): Array<WalletSpend>
   set committedSpends(value: Array<WalletSpend>)
   get previewSpends(): Array<WalletSpend>
@@ -5354,6 +5383,8 @@ export declare class WalletTransaction {
   set didLauncherIds(value: Array<Uint8Array>)
   get didNftMints(): Array<DidNftMint>
   set didNftMints(value: Array<DidNftMint>)
+  get optionBackings(): Array<OptionBacking>
+  set optionBackings(value: Array<OptionBacking>)
   get changeCoinIds(): Array<Buffer>
   set changeCoinIds(value: Array<Uint8Array>)
   get unmatchedAssertions(): Array<Buffer>

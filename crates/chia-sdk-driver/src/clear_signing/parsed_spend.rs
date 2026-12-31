@@ -38,6 +38,9 @@ pub enum ParsedAsset {
     #[cfg(feature = "wallet-clear-signing")]
     /// A DID, including its recovery settings and tree-hashed metadata.
     Did(crate::Did),
+    #[cfg(feature = "wallet-clear-signing")]
+    /// An option singleton. Its backing terms are checked separately.
+    Option(crate::OptionContract),
     /// An NFT.
     Nft(Nft),
     /// XCH, which is also used for any coin whose outer puzzle isn't recognized as another asset.
@@ -53,6 +56,8 @@ impl ParsedAsset {
             Self::Cat(cat) => cat.coin,
             #[cfg(feature = "wallet-clear-signing")]
             Self::Did(did) => did.coin,
+            #[cfg(feature = "wallet-clear-signing")]
+            Self::Option(option) => option.coin,
             Self::Nft(nft) => nft.coin,
             Self::Xch(coin) => *coin,
             Self::Bulletin(bulletin) => bulletin.coin,

@@ -1,4 +1,6 @@
 pub(super) mod launch;
+mod options;
+pub use options::OptionBacking;
 
 use std::collections::{HashMap, HashSet};
 
@@ -60,6 +62,9 @@ pub struct WalletTransaction {
     pub did_launcher_ids: Vec<Bytes32>,
     /// Verified issuer links. Exclude these NFT launchers from final outputs as well.
     pub did_nft_mints: Vec<DidNftMint>,
+    /// Checked backing for minted, spent or requested options. Only minted
+    /// entries have a consumed launcher to exclude from final outputs.
+    pub option_backings: Vec<OptionBacking>,
     /// Final direct outputs at trusted wallet destinations. Excludes clawbacks and outputs
     /// spent again in the supplied bundle. A self-payment is indistinguishable from change.
     pub change_coin_ids: Vec<Bytes32>,
@@ -132,7 +137,10 @@ pub struct WalletSpend {
 /// launcher must be supplied. New assets have an issued amount and consume XCH.
 /// An existing empty DID can transfer unchanged or issue one NFT assigned to that DID.
 /// A mint requires the launcher, signed NFT eve, matching approval and trusted DID return.
-/// Revocable custody, other clawback paths, DID configuration updates, options, other issuance,
+/// For existing option transfers and payments supply [`Reveals::reveal_option_backing`].
+/// Minting an option requires its launcher and signed backing output. The caller must
+/// check expiry and current coin state. A revocable underlying can still be taken away.
+/// Revocable custody, other clawback paths, DID configuration updates, exercise, other issuance,
 /// custom programs and other mint provenance require independent review. See [`WalletTransaction::unsupported_coin_ids`].
 /// Missing output context leaves an ordinary send to a hash, never inferred ownership.
 ///
@@ -296,11 +304,11 @@ pub fn parse_wallet_transaction(
     let mut shared_payments = Vec::new();
     if !shared.is_empty() {
         reveals.charge_requested_payments()?;
-        shared_payments = match_requested_payments(&reveals, ctx, |id| shared.contains(&id))?;
+        shared_payments = match_requested_payments(&reveals, ctx, true, |id| shared.contains(&id))?;
     }
     reveals.charge_requested_payments()?;
     tx.asserted_payments =
-        match_requested_payments(&reveals, ctx, |id| assertions.swap_remove(&id))?;
+        match_requested_payments(&reveals, ctx, true, |id| assertions.swap_remove(&id))?;
     // A hidden puzzle can make the same announcement without running settlement.
     if tx.asserted_payments.iter().any(|p| {
         matches!(
@@ -316,8 +324,21 @@ pub fn parse_wallet_transaction(
         ));
     }
     tx.unmatched_assertions = assertions.into_iter().collect();
+    tx.check_options(&reveals, &spent, &destinations)?;
     tx.check_nft_details()?;
     tx.account(&destinations, &shared_payments)?;
+    // Launch inputs are fully linked and have no external funders. A CAT
+    // surplus must not pay for an XCH deficit, or vice versa.
+    if tx.option_backings.iter().any(|backing| backing.minted)
+        && tx
+            .asset_flows
+            .iter()
+            .any(|flow| flow.unaccounted_amount != 0)
+    {
+        return Err(DriverError::Custom(
+            "unbalanced option funding or change".into(),
+        ));
+    }
     Ok(tx)
 }
 
@@ -367,6 +388,22 @@ fn parse_wallet_spend(
             return Err(DriverError::WrongPuzzleHash);
         }
         (ParsedAsset::Nft(nft), p2, solution)
+    } else if let Some((option, p2, inner)) =
+        crate::OptionContract::parse(ctx, coin, puzzle, solution)?
+    {
+        if !launch::check_singleton(
+            ctx,
+            option.coin,
+            option.info.launcher_id,
+            option.proof,
+            solution,
+        )? || option.info.puzzle_hash() != coin.puzzle_hash.into()
+        {
+            return Err(DriverError::Custom(
+                "invalid option singleton proof, amount or puzzle".into(),
+            ));
+        }
+        (ParsedAsset::Option(option), p2, inner)
     } else if let Some((did, inner)) = crate::Did::parse(ctx, coin, puzzle, solution)? {
         let Some((p2, p2_solution)) = inner else {
             return Ok(None);
@@ -512,7 +549,7 @@ fn parse_wallet_spend(
         }
         let supported = match &result.asset {
             ParsedAsset::Cat(cat) => launch::check_cat(ctx, reveals, cat, solution, &conditions)?,
-            ParsedAsset::Did(_) => conditions.iter().all(|c| {
+            ParsedAsset::Did(_) | ParsedAsset::Option(_) => conditions.iter().all(|c| {
                 matches!(
                     c,
                     Condition::CreateCoin(_) | Condition::AssertConcurrentSpend(_)
@@ -533,6 +570,23 @@ fn parse_wallet_spend(
                 | Condition::Softfork(_)
         )
     }) {
+        return Ok(None);
+    }
+    if result.signing_key.is_some()
+        && matches!(result.asset, ParsedAsset::Option(_))
+        && (StandardLayer::parse_puzzle(ctx, p2)?.is_none()
+            || !conditions.iter().all(|condition| {
+                matches!(
+                    condition,
+                    Condition::CreateCoin(_)
+                        | Condition::AssertConcurrentSpend(_)
+                        | Condition::AssertPuzzleAnnouncement(_)
+                        | Condition::ReserveFee(_)
+                        | Condition::Remark(_)
+                        | Condition::AssertBeforeSecondsAbsolute(_)
+                )
+            }))
+    {
         return Ok(None);
     }
     result.children = parse_children(reveals, ctx, &result.asset, spend, &conditions)?;
@@ -653,6 +707,12 @@ impl WalletTransaction {
             .clone()
             .map(|coin| coin.coin_id())
             .chain(self.did_launcher_ids.iter().copied())
+            .chain(
+                self.option_backings
+                    .iter()
+                    .filter(|b| b.minted)
+                    .map(|b| b.terms.launcher_id),
+            )
             .chain(minted.iter().copied())
             .collect();
         let mut trade = TradeContext::from_exclusive_coins(coins, &children);

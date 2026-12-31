@@ -6038,8 +6038,7 @@ fn test_clear_signing_asserted_option_payment() -> Result<()> {
     );
     let puzzle = info.into_layers(settlement).construct_puzzle(&mut ctx)?;
 
-    // Option contracts can't be represented as a clear signing asset, so an asserted payment of one can't be reported,
-    // and isn't silently left out either.
+    // Vault signing does not verify option backing. Never silently omit the asserted payment.
     assert!(matches!(
         parse_asserted_settlement_payment(&mut ctx, &alice, puzzle)?,
         Err(DriverError::UnsupportedAssertedOptionPayment)

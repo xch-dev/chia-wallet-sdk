@@ -105,7 +105,7 @@ impl FungibleAsset {
                 hidden_puzzle_hash,
             }),
             #[cfg(feature = "wallet-clear-signing")]
-            ClearSigningAsset::Did { .. } => None,
+            ClearSigningAsset::Did { .. } | ClearSigningAsset::Option { .. } => None,
             ClearSigningAsset::Nft { .. } => None,
         }
     }
@@ -335,6 +335,16 @@ pub enum ClearSigningAsset {
         /// The singleton launcher coin id.
         launcher_id: Bytes32,
     },
+    #[cfg(feature = "wallet-clear-signing")]
+    /// An option contract. The settlement puzzle commits to both backing hashes.
+    Option {
+        /// The singleton launcher coin id.
+        launcher_id: Bytes32,
+        /// The underlying coin the holder can claim.
+        underlying_coin_id: Bytes32,
+        /// The delegated exercise puzzle committing to the option terms.
+        underlying_delegated_puzzle_hash: Bytes32,
+    },
     /// An NFT. Its current owner isn't included, since it doesn't control the NFT.
     Nft {
         /// The launcher id.
@@ -468,8 +478,8 @@ pub fn split_asserted_payments(
 ///
 /// # Errors
 ///
-/// Returns [`DriverError::UnsupportedAssertedOptionPayment`] if a payment of an option contract is asserted, since an
-/// option contract can't be represented as a [`ClearSigningAsset`].
+/// Returns [`DriverError::UnsupportedAssertedOptionPayment`] if a payment of an option contract is asserted, since this
+/// path does not verify option backing.
 /// Likewise, returns [`DriverError::UnsupportedAssertedMetadataSingletonPayment`] for an asserted payment of a
 /// [`MetadataSingleton`](crate::MetadataSingleton).
 ///
@@ -480,7 +490,7 @@ pub fn parse_asserted_requested_payments(
     facts: &Facts,
     allocator: &Allocator,
 ) -> Result<Vec<AssertedNotarizedPayment>, DriverError> {
-    match_requested_payments(reveals, allocator, |id| {
+    match_requested_payments(reveals, allocator, false, |id| {
         facts.is_puzzle_announcement_asserted(id)
     })
 }
@@ -489,6 +499,7 @@ pub fn parse_asserted_requested_payments(
 pub(super) fn match_requested_payments(
     reveals: &Reveals,
     allocator: &Allocator,
+    wallet_options: bool,
     mut asserted: impl FnMut(Bytes32) -> bool,
 ) -> Result<Vec<AssertedNotarizedPayment>, DriverError> {
     let mut payments = Vec::new();
@@ -595,8 +606,8 @@ pub(super) fn match_requested_payments(
         }
     }
 
-    // An option contract can't be represented as a `ClearSigningAsset`, so an asserted payment of one can't be
-    // reported. It's an error rather than being left out, since the transaction requires the payment to be made.
+    // Only the ordinary wallet verifier checks the backing of matched options.
+    // Other callers must still reject an asserted option payment.
     for (&launcher_id, notarized_payments) in &requested_payments.options {
         let Some(info) = asset_info.option(launcher_id) else {
             continue;
@@ -614,8 +625,19 @@ pub(super) fn match_requested_payments(
             let hash = tree_hash_notarized_payment(allocator, notarized_payment);
             let announcement_id = announcement_id(puzzle_hash.into(), hash);
 
-            if asserted(announcement_id) {
-                return Err(DriverError::UnsupportedAssertedOptionPayment);
+            if asserted(announcement_id) && seen_announcements.insert(announcement_id) {
+                if !wallet_options || !cfg!(feature = "wallet-clear-signing") {
+                    return Err(DriverError::UnsupportedAssertedOptionPayment);
+                }
+                #[cfg(feature = "wallet-clear-signing")]
+                payments.push(AssertedNotarizedPayment {
+                    asset: ClearSigningAsset::Option {
+                        launcher_id,
+                        underlying_coin_id: info.underlying_coin_id,
+                        underlying_delegated_puzzle_hash: info.underlying_delegated_puzzle_hash,
+                    },
+                    notarized_payment: notarized_payment.clone(),
+                });
             }
         }
     }

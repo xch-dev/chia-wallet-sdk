@@ -12,6 +12,7 @@ pub(in crate::clear_signing) enum FlowKey {
     Cat(Bytes32, Option<Bytes32>),
     Nft(Bytes32),
     Did(Bytes32),
+    Option(Bytes32, Bytes32, Bytes32),
 }
 
 pub(in crate::clear_signing) fn asset_flow_key(asset: ClearSigningAsset) -> FlowKey {
@@ -22,6 +23,15 @@ pub(in crate::clear_signing) fn asset_flow_key(asset: ClearSigningAsset) -> Flow
             hidden_puzzle_hash,
         } => FlowKey::Cat(asset_id, hidden_puzzle_hash),
         ClearSigningAsset::Did { launcher_id } => FlowKey::Did(launcher_id),
+        ClearSigningAsset::Option {
+            launcher_id,
+            underlying_coin_id,
+            underlying_delegated_puzzle_hash,
+        } => FlowKey::Option(
+            launcher_id,
+            underlying_coin_id,
+            underlying_delegated_puzzle_hash,
+        ),
         ClearSigningAsset::Nft { launcher_id, .. } => FlowKey::Nft(launcher_id),
     }
 }
@@ -63,7 +73,7 @@ pub(in crate::clear_signing) fn check_flows_with_mints(
                     .checked_add(flow.melted_amount)
                     .ok_or_else(invalid)?;
             }
-            FlowKey::Did(_) => {
+            FlowKey::Did(_) | FlowKey::Option(..) => {
                 if flow.melted_amount != 0 {
                     return Err(invalid());
                 }

@@ -175,6 +175,24 @@ pub fn parse_children(
                     });
                 }
                 #[cfg(feature = "wallet-clear-signing")]
+                ParsedAsset::Option(option) => {
+                    if condition.amount != 1 || !children.is_empty() {
+                        return Err(DriverError::Custom(
+                            "expected a single option output worth one mojo".into(),
+                        ));
+                    }
+                    let memos = charge_and_parse_memos(reveals, ctx, *condition, true)?;
+                    let transfer_type =
+                        calculate_transfer_type(reveals, &memos, None, condition.amount)?;
+                    children.push(ParsedChild {
+                        asset: ParsedAsset::Option(
+                            option.child(condition.puzzle_hash, condition.amount),
+                        ),
+                        memos,
+                        transfer_type,
+                    });
+                }
+                #[cfg(feature = "wallet-clear-signing")]
                 ParsedAsset::Did(did) => children.push(
                     super::wallet_transaction::launch::did_child(reveals, ctx, did, *condition)?,
                 ),

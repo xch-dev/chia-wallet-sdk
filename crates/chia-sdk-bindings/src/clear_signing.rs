@@ -69,6 +69,22 @@ impl Reveals {
         Ok(())
     }
 
+    pub fn reveal_option_backing(
+        &self,
+        terms: crate::OptionUnderlying,
+        coin: Coin,
+        asset_id: Option<Bytes32>,
+        hidden_puzzle_hash: Option<Bytes32>,
+    ) -> Result<()> {
+        self.inner.lock().unwrap().reveal_option_backing(
+            terms,
+            coin,
+            asset_id,
+            hidden_puzzle_hash,
+        )?;
+        Ok(())
+    }
+
     pub fn reveal_clawback(&self, clawback: ClawbackV2) -> Result<()> {
         self.inner.lock().unwrap().reveal_clawback(clawback);
         Ok(())
@@ -150,6 +166,7 @@ pub struct WalletTransaction {
     pub unsupported_signing_coin_ids: Vec<Bytes32>,
     pub did_launcher_ids: Vec<Bytes32>,
     pub did_nft_mints: Vec<crate::DidNftMint>,
+    pub option_backings: Vec<crate::OptionBacking>,
     pub change_coin_ids: Vec<Bytes32>,
     pub unmatched_assertions: Vec<Bytes32>,
     pub asserted_payments: Vec<AssertedNotarizedPayment>,
@@ -219,6 +236,7 @@ pub fn parse_wallet_transaction(
         unsupported_signing_coin_ids: transaction.unsupported_signing_coin_ids,
         did_launcher_ids: transaction.did_launcher_ids,
         did_nft_mints: transaction.did_nft_mints,
+        option_backings: transaction.option_backings,
         change_coin_ids: transaction.change_coin_ids,
         unmatched_assertions: transaction.unmatched_assertions,
         asserted_payments: transaction
@@ -564,6 +582,7 @@ pub enum ParsedAsset {
     Cat(Cat),
     Nft(Nft),
     Did(Did),
+    Option(crate::OptionContract),
     Bulletin(Bulletin),
 }
 
@@ -572,6 +591,7 @@ impl ParsedAsset {
         match value {
             sdk::ParsedAsset::Xch(coin) => Self::Xch(coin),
             sdk::ParsedAsset::Cat(cat) => Self::Cat(cat),
+            sdk::ParsedAsset::Option(option) => Self::Option(option.into()),
             sdk::ParsedAsset::Did(did) => Self::Did(did.as_program(clvm)),
             sdk::ParsedAsset::Nft(nft) => Self::Nft(nft.as_program(clvm)),
             sdk::ParsedAsset::Bulletin(bulletin) => Self::Bulletin(bulletin),
@@ -584,6 +604,7 @@ impl ParsedAsset {
             Self::Cat(cat) => cat.coin,
             Self::Nft(nft) => nft.coin,
             Self::Did(did) => did.coin,
+            Self::Option(option) => option.coin,
             Self::Bulletin(bulletin) => bulletin.coin,
         })
     }
@@ -598,6 +619,13 @@ impl ParsedAsset {
     pub fn as_cat(&self) -> Result<Option<Cat>> {
         Ok(match self {
             Self::Cat(cat) => Some(*cat),
+            _ => None,
+        })
+    }
+
+    pub fn as_option(&self) -> Result<Option<crate::OptionContract>> {
+        Ok(match self {
+            Self::Option(option) => Some(option.clone()),
             _ => None,
         })
     }
@@ -938,6 +966,7 @@ pub enum ClearSigningAsset {
     Cat(ClearSigningCat),
     Nft(ClearSigningNft),
     Did(Bytes32),
+    Option(ClearSigningOption),
 }
 
 impl ClearSigningAsset {
@@ -950,6 +979,15 @@ impl ClearSigningAsset {
             } => Self::Cat(ClearSigningCat {
                 asset_id,
                 hidden_puzzle_hash,
+            }),
+            sdk::ClearSigningAsset::Option {
+                launcher_id,
+                underlying_coin_id,
+                underlying_delegated_puzzle_hash,
+            } => Self::Option(ClearSigningOption {
+                launcher_id,
+                underlying_coin_id,
+                underlying_delegated_puzzle_hash,
             }),
             sdk::ClearSigningAsset::Did { launcher_id } => Self::Did(launcher_id),
             sdk::ClearSigningAsset::Nft {
@@ -979,6 +1017,13 @@ impl ClearSigningAsset {
         })
     }
 
+    pub fn as_option(&self) -> Result<Option<ClearSigningOption>> {
+        Ok(match self {
+            Self::Option(option) => Some(option.clone()),
+            _ => None,
+        })
+    }
+
     pub fn as_did(&self) -> Result<Option<Bytes32>> {
         Ok(match self {
             Self::Did(launcher_id) => Some(*launcher_id),
@@ -992,6 +1037,13 @@ impl ClearSigningAsset {
             _ => None,
         })
     }
+}
+
+#[derive(Clone)]
+pub struct ClearSigningOption {
+    pub launcher_id: Bytes32,
+    pub underlying_coin_id: Bytes32,
+    pub underlying_delegated_puzzle_hash: Bytes32,
 }
 
 #[derive(Clone)]
