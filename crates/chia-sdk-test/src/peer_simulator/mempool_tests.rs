@@ -1232,9 +1232,10 @@ async fn test_expired_transaction() -> anyhow::Result<()> {
     assert_eq!(peer.send_transaction(spend_bundle.clone()).await?.status, 1);
     received(&peer, &mut receiver).await?;
 
-    // The next block is an hour later, so the transaction can't be included.
+    // Another miner advances the peak without including our transaction.
     sim.lock().await.pass_time(3_600);
-    sim.farm_block(1).await;
+    sim.lock().await.farm_empty_block();
+    sim.notify_peers().await;
 
     let messages = received(&peer, &mut receiver).await?;
     assert_eq!(
