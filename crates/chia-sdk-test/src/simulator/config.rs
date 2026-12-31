@@ -1,7 +1,6 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use chia_consensus::consensus_constants::ConsensusConstants;
 use chia_sdk_types::TESTNET11_CONSTANTS;
+use web_time::{SystemTime, UNIX_EPOCH};
 
 /// Options for creating a [`Simulator`](crate::Simulator).
 ///

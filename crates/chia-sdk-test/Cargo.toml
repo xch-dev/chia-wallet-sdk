@@ -43,6 +43,7 @@ serde = [
 ]
 
 [dependencies]
+web-time = "1.1.0"
 chia-bls = { workspace = true }
 chia-secp = { workspace = true }
 chia-consensus = { workspace = true }

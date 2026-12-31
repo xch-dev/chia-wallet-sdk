@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use bip39::Mnemonic;
 use chia_bls::{SecretKey, master_to_wallet_hardened};
 use chia_protocol::{BlockRecord, Bytes32, ClassgroupElement, Coin};
@@ -9,6 +7,7 @@ use hex_literal::hex;
 use indexmap::IndexMap;
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use web_time::{SystemTime, UNIX_EPOCH};
 
 mod chain;
 mod fast_forward;
