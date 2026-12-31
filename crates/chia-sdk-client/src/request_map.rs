@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use chia_protocol::Message;
 use tokio::{
-    sync::{Mutex, OwnedSemaphorePermit, Semaphore, oneshot},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore, oneshot, watch},
     time::{Instant, timeout},
 };
 
@@ -44,6 +44,7 @@ impl Request {
 #[derive(Debug)]
 pub(crate) struct RequestMap {
     state: Mutex<State>,
+    closed: watch::Sender<bool>,
     /// Held while waiting for a permit, so that only one request at a time looks for an id to reclaim.
     turn: Mutex<()>,
     /// Has a permit for each id.
@@ -60,10 +61,29 @@ struct State {
 impl RequestMap {
     pub(crate) fn new() -> Self {
         Self {
+            closed: watch::Sender::new(false),
             state: Mutex::new(State::default()),
             turn: Mutex::new(()),
             semaphore: Arc::new(Semaphore::new(MAX_REQUESTS as usize)),
         }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+
+    pub(crate) async fn closed(&self) {
+        self.closed
+            .subscribe()
+            .wait_for(|closed| *closed)
+            .await
+            .ok();
+    }
+
+    pub(crate) async fn close(&self) {
+        let mut state = self.state.lock().await;
+        self.closed.send_replace(true);
+        state.items.clear();
     }
 
     /// Waits until there's an id left for a request, and returns a permit to [`insert`](Self::insert)
@@ -93,8 +113,11 @@ impl RequestMap {
         &self,
         permit: OwnedSemaphorePermit,
         sender: oneshot::Sender<Message>,
-    ) -> u16 {
+    ) -> Option<u16> {
         let mut state = self.state.lock().await;
+        if self.is_closed() {
+            return None;
+        }
 
         // Every other request holds a permit as well, so there's an id left for this one.
         let mut id = state.next_id;
@@ -111,7 +134,7 @@ impl RequestMap {
                 _permit: permit,
             },
         );
-        id
+        Some(id)
     }
 
     pub(crate) async fn remove(&self, id: u16) -> Option<Request> {
@@ -156,7 +179,7 @@ mod tests {
     async fn insert(requests: &RequestMap) -> (u16, oneshot::Receiver<Message>) {
         let (sender, receiver) = oneshot::channel();
         let permit = requests.reserve().await;
-        (requests.insert(permit, sender).await, receiver)
+        (requests.insert(permit, sender).await.unwrap(), receiver)
     }
 
     /// Makes as many requests as there can be at once, the first few of them a second apart.

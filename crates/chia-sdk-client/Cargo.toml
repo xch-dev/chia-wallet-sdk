@@ -24,7 +24,7 @@ chia-protocol = { workspace = true }
 chia-traits = { workspace = true }
 chia-ssl = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time", "rt"] }
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
 tungstenite = { workspace = true }
 native-tls = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true, features = ["aws_lc_rs"] }

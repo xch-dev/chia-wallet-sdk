@@ -151,7 +151,7 @@ pub struct Peer(Arc<PeerInner>);
 
 #[derive(Debug)]
 struct PeerInner {
-    sink: Mutex<Sink>,
+    sink: Arc<Mutex<Option<Sink>>>,
     inbound_handle: JoinHandle<()>,
     requests: Arc<RequestMap>,
     socket_addr: SocketAddr,
@@ -219,19 +219,29 @@ impl Peer {
         };
 
         let (sink, stream) = ws.split();
+        let sink = Arc::new(Mutex::new(Some(sink)));
+        let inbound_sink = sink.clone();
         let (sender, receiver) = mpsc::channel(32);
 
         let requests = Arc::new(RequestMap::new());
         let requests_clone = requests.clone();
 
         let inbound_handle = tokio::spawn(async move {
-            if let Err(error) = handle_inbound_messages(stream, sender, requests_clone).await {
-                debug!("Error handling message: {error}");
+            tokio::select! {
+                () = requests_clone.closed() => {}
+                result = handle_inbound_messages(stream, &sender, &requests_clone) => {
+                    if let Err(error) = result {
+                        debug!("Error handling message: {error}");
+                    }
+                }
             }
+            requests_clone.close().await;
+            drop(sender);
+            close_sink(&inbound_sink).await.ok();
         });
 
         let peer = Self(Arc::new(PeerInner {
-            sink: Mutex::new(sink),
+            sink,
             inbound_handle,
             requests,
             socket_addr,
@@ -244,6 +254,11 @@ impl Peer {
         }));
 
         Ok((peer, receiver))
+    }
+
+    /// Whether the connection has closed, including a local close by another clone.
+    pub fn is_closed(&self) -> bool {
+        self.0.requests.is_closed()
     }
 
     /// The IP address and port of the peer.
@@ -473,37 +488,57 @@ impl Peer {
             data: body.to_bytes()?.into(),
         };
 
+        let receiver = tokio::select! {
+            biased;
+            () = self.0.requests.closed() => return Err(ClientError::ConnectionClosed),
+            result = self.send_request(&mut message) => result?,
+        };
+        receiver.await.map_err(|_| ClientError::ConnectionClosed)
+    }
+
+    async fn send_request(
+        &self,
+        message: &mut Message,
+    ) -> Result<oneshot::Receiver<Message>, ClientError> {
         // Waiting for the rate limit comes after this, so that requests which had to wait for an id
         // aren't all sent at once.
         let permit = self.0.requests.reserve().await;
-        self.wait_for_rate_limit(&message).await;
-        let mut sink = self.0.sink.lock().await;
+        self.wait_for_rate_limit(message).await;
+        let mut guard = self.0.sink.lock().await;
+        let sink = guard.as_mut().ok_or(ClientError::ConnectionClosed)?;
 
         // The id is assigned right before sending, since it stays reserved until there's a reply, and
         // there won't be one if the request is dropped before it's sent.
         let (sender, receiver) = oneshot::channel();
-        let id = self.0.requests.insert(permit, sender).await;
+        let id = self
+            .0
+            .requests
+            .insert(permit, sender)
+            .await
+            .ok_or(ClientError::ConnectionClosed)?;
         message.id = Some(id);
         let result = sink.send(message.to_bytes()?.into()).await;
-        drop(sink);
+        drop(guard);
 
         if let Err(error) = result {
             self.0.requests.remove(id).await;
             return Err(error.into());
         }
 
-        Ok(receiver.await?)
+        Ok(receiver)
     }
 
     async fn send_raw(&self, message: Message) -> Result<(), ClientError> {
-        self.wait_for_rate_limit(&message).await;
-        self.0
-            .sink
-            .lock()
-            .await
-            .send(message.to_bytes()?.into())
-            .await?;
-        Ok(())
+        tokio::select! {
+            biased;
+            () = self.0.requests.closed() => Err(ClientError::ConnectionClosed),
+            result = async {
+                self.wait_for_rate_limit(&message).await;
+                self.0.sink.lock().await.as_mut().ok_or(ClientError::ConnectionClosed)?
+                    .send(message.to_bytes()?.into()).await?;
+                Ok(())
+            } => result,
+        }
     }
 
     /// Waits until the message is within the rate limits, and counts it towards them.
@@ -523,9 +558,18 @@ impl Peer {
     ///
     /// This affects every clone of the peer, and messages can't be sent afterwards.
     pub async fn close(&self) -> Result<(), ClientError> {
-        self.0.sink.lock().await.close().await?;
-        Ok(())
+        self.0.requests.close().await;
+        close_sink(&self.0.sink).await
     }
+}
+
+async fn close_sink(sink: &Mutex<Option<Sink>>) -> Result<(), ClientError> {
+    if let Some(mut sink) = sink.lock().await.take() {
+        tokio::time::timeout(Duration::from_secs(2), sink.close())
+            .await
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+    }
+    Ok(())
 }
 
 impl Drop for PeerInner {
@@ -536,8 +580,8 @@ impl Drop for PeerInner {
 
 async fn handle_inbound_messages(
     mut stream: Stream,
-    sender: mpsc::Sender<Message>,
-    requests: Arc<RequestMap>,
+    sender: &mpsc::Sender<Message>,
+    requests: &RequestMap,
 ) -> Result<(), ClientError> {
     use tungstenite::Message::{Binary, Close, Frame, Ping, Pong, Text};
 
@@ -729,12 +773,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disconnect_wakes_id_waiters() -> anyhow::Result<()> {
+        let (peer, mut receiver, mut node) = connect(PeerOptions::default()).await?;
+        let mut permits = Vec::new();
+        for _ in 0..MAX_REQUESTS {
+            permits.push(peer.0.requests.reserve().await);
+        }
+        let waiting = request(&peer, coin_id(1));
+        tokio::task::yield_now().await;
+        node.0.close(None).await?;
+        assert_disconnected(&mut receiver).await?;
+        assert!(matches!(
+            timeout(Duration::from_secs(2), waiting).await??,
+            Err(ClientError::ConnectionClosed)
+        ));
+        assert!(matches!(
+            peer.send(RequestPeers {}).await,
+            Err(ClientError::ConnectionClosed)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_request_that_fails_to_send_does_not_reserve_id() -> anyhow::Result<()> {
         let (peer, _receiver, _node) = connect(PeerOptions::default()).await?;
         peer.close().await?;
 
         let result = peer.request_raw(RequestChildren::new(coin_id(1))).await;
-        assert!(matches!(result, Err(ClientError::WebSocket(..))));
+        assert!(matches!(result, Err(ClientError::ConnectionClosed)));
         assert_eq!(peer.0.requests.len().await, 0);
         Ok(())
     }
@@ -790,7 +856,15 @@ mod tests {
         node.reply(id, coin_id(1)).await?;
 
         assert_disconnected(&mut receiver).await?;
-        assert!(!next.is_finished());
+        assert!(matches!(
+            timeout(Duration::from_secs(2), next).await??,
+            Err(ClientError::ConnectionClosed)
+        ));
+        assert!(peer.is_closed());
+        assert!(matches!(
+            timeout(Duration::from_secs(2), node.0.next()).await?,
+            Some(Ok(tungstenite::Message::Close(_))) | None
+        ));
         Ok(())
     }
 }

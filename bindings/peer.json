@@ -143,6 +143,9 @@
         "type": "async",
         "return": "RespondPeers"
       },
+      "is_closed": {
+        "return": "bool"
+      },
       "socket_addr": {
         "return": "String"
       },

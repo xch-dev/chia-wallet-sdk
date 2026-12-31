@@ -55,6 +55,10 @@ pub enum ClientError {
     #[error("Expected response with type {0:?}, found {1:?}")]
     InvalidResponse(Vec<ProtocolMessageTypes>, ProtocolMessageTypes),
 
+    /// The peer disconnected or was closed locally.
+    #[error("Peer connection closed")]
+    ConnectionClosed,
+
     /// The channel for a response was closed before the response was received.
     #[error("Failed to receive message")]
     Recv(#[from] RecvError),

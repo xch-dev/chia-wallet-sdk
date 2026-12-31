@@ -241,6 +241,11 @@ impl Peer {
         Ok(self.0.request_peers().await?)
     }
 
+    /// Whether the peer has disconnected.
+    pub fn is_closed(&self) -> Result<bool> {
+        Ok(self.0.is_closed())
+    }
+
     /// The IP address and port of the peer, such as `127.0.0.1:8444`.
     pub fn socket_addr(&self) -> Result<String> {
         Ok(self.0.socket_addr().to_string())
