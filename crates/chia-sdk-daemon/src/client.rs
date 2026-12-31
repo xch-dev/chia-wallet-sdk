@@ -29,6 +29,19 @@ mod inner {
     type Sink = SplitSink<WebSocket, tungstenite::Message>;
     type Stream = SplitStream<WebSocket>;
 
+    type Pending = std::sync::Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>;
+
+    struct PendingRequest<'a> {
+        pending: &'a Pending,
+        id: String,
+    }
+
+    impl Drop for PendingRequest<'_> {
+        fn drop(&mut self) {
+            self.pending.lock().unwrap().remove(&self.id);
+        }
+    }
+
     static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     fn next_request_id() -> String {
@@ -92,7 +105,7 @@ mod inner {
         base_url: String,
         origin: String,
         sink: Mutex<Sink>,
-        pending: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+        pending: Arc<Pending>,
         event_tx: broadcast::Sender<DaemonEvent>,
         timeout: Duration,
         reader_handle: Mutex<Option<JoinHandle<()>>>,
@@ -145,8 +158,7 @@ mod inner {
 
             let (sink, stream) = ws.split();
 
-            let pending: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>> =
-                Arc::new(Mutex::new(HashMap::new()));
+            let pending: Arc<Pending> = Arc::default();
             let (event_tx, _) = broadcast::channel::<DaemonEvent>(256);
 
             let nanos = std::time::SystemTime::now()
@@ -336,28 +348,30 @@ mod inner {
                 data,
             };
 
-            let (tx, rx) = oneshot::channel();
-            self.0.pending.lock().await.insert(request_id.clone(), tx);
-
             let msg = serde_json::to_string(&request)?;
-            self.0
-                .sink
-                .lock()
-                .await
-                .send(tungstenite::Message::Text(msg.into()))
+            let mut sink = self.0.sink.lock().await;
+            let (tx, rx) = oneshot::channel();
+            {
+                // Serialize insertion with the disconnect drain. Holding the sink
+                // keeps a reconnect from swapping connections under this request.
+                let mut pending = self.0.pending.lock().unwrap();
+                if !self.is_usable() {
+                    return Err(DaemonError::ConnectionClosed);
+                }
+                pending.insert(request_id.clone(), tx);
+            }
+            let _guard = PendingRequest {
+                pending: &self.0.pending,
+                id: request_id,
+            };
+            sink.send(tungstenite::Message::Text(msg.into()))
                 .await
                 .map_err(|_| DaemonError::SendFailed)?;
+            drop(sink);
 
             let value = tokio::time::timeout(self.0.timeout, rx)
                 .await
-                .map_err(|_| {
-                    // Timed out -- clean up the pending entry so the reader
-                    // doesn't try to send to a closed channel later.
-                    let pending = self.0.pending.clone();
-                    let id = request_id.clone();
-                    tokio::spawn(async move { pending.lock().await.remove(&id) });
-                    DaemonError::Timeout(self.0.timeout)
-                })?
+                .map_err(|_| DaemonError::Timeout(self.0.timeout))?
                 .map_err(|_| DaemonError::ReceiveFailed)?;
 
             Ok(serde_json::from_value(value)?)
@@ -393,7 +407,7 @@ mod inner {
                 }
 
                 inner.connected.send_replace(false);
-                inner.pending.lock().await.clear();
+                inner.pending.lock().unwrap().clear();
                 inner.closed.send_replace(true);
             })
         }
@@ -412,12 +426,7 @@ mod inner {
 
             // Drain all pending requests so callers get immediate ReceiveFailed
             // instead of hanging until their individual timeouts expire.
-            {
-                let mut pending = inner.pending.lock().await;
-                for (_, sender) in pending.drain() {
-                    drop(sender);
-                }
-            }
+            inner.pending.lock().unwrap().clear();
 
             inner.disconnect_tx.send(()).ok();
 
@@ -556,9 +565,53 @@ mod inner {
         }
     }
 
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use tokio::net::TcpListener;
+
+        #[tokio::test]
+        async fn pending_entries_follow_the_request_lifetime() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}", listener.local_addr().unwrap());
+            let (client, mut server) = tokio::join!(
+                DaemonClient::connect(&url, Connector::Plain, Duration::from_millis(200)),
+                async {
+                    let (tcp, _) = listener.accept().await.unwrap();
+                    tokio_tungstenite::accept_async(tcp).await.unwrap()
+                }
+            );
+            let client = client.unwrap();
+            server.next().await.unwrap().unwrap(); // origin registration
+            {
+                let request = client.get_network_info();
+                tokio::pin!(request);
+                tokio::select! {
+                    result = &mut request => panic!("unexpected response: {result:?}"),
+                    frame = server.next() => { frame.unwrap().unwrap(); }
+                }
+                assert_eq!(client.0.pending.lock().unwrap().len(), 1);
+            }
+            assert!(client.0.pending.lock().unwrap().is_empty());
+            assert!(matches!(
+                client.get_network_info().await,
+                Err(DaemonError::Timeout(_))
+            ));
+            assert!(client.0.pending.lock().unwrap().is_empty());
+
+            // Close only the writer so the reader hasn't marked the client disconnected.
+            client.0.sink.lock().await.close().await.unwrap();
+            assert!(matches!(
+                client.get_network_info().await,
+                Err(DaemonError::SendFailed)
+            ));
+            assert!(client.0.pending.lock().unwrap().is_empty());
+        }
+    }
+
     async fn handle_inbound_messages(
         mut stream: Stream,
-        pending: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+        pending: Arc<Pending>,
         event_tx: broadcast::Sender<DaemonEvent>,
     ) -> Result<(), DaemonError> {
         while let Some(message) = stream.next().await {
@@ -582,13 +635,10 @@ mod inner {
                 }
             };
 
-            let mut pending_guard = pending.lock().await;
-            if let Some(sender) = pending_guard.remove(&response.request_id) {
-                drop(pending_guard);
+            let sender = pending.lock().unwrap().remove(&response.request_id);
+            if let Some(sender) = sender {
                 sender.send(response.data).ok();
             } else {
-                drop(pending_guard);
-
                 let event = DaemonEvent {
                     command: response.command,
                     origin: response.origin,
