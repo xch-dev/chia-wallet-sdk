@@ -3517,6 +3517,7 @@ export declare class Peer {
   requestChildren(coinId: Uint8Array): Promise<RespondChildren>
   requestTransaction(transactionId: Uint8Array): Promise<RespondTransaction>
   requestPeers(): Promise<RespondPeers>
+  isClosed(): boolean
   socketAddr(): string
   close(): Promise<void>
   next(): Promise<Event | null>

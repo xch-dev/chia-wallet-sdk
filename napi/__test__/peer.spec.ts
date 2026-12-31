@@ -159,7 +159,9 @@ test("fails requests after the peer is closed", async (t) => {
   const sim = await PeerSimulator.start();
   const peer = await sim.connect();
 
+  t.false(peer.isClosed());
   await peer.close();
+  t.true(peer.isClosed());
 
   await t.throwsAsync(peer.requestPeers());
   await t.throwsAsync(peer.requestChildren(new Uint8Array(32)));

@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod peer_visibility_tests;
+
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -165,7 +168,7 @@ impl Client {
 impl ClientState {
     /// Returns the connected peers, in no particular order.
     pub fn peers(&self) -> impl Iterator<Item = &Peer> {
-        self.peers.values()
+        self.peers.values().filter(|peer| !peer.is_closed())
     }
 
     /// Removes the peer with the given IP address, and returns whether there was one.
