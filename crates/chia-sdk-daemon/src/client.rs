@@ -99,16 +99,33 @@ mod inner {
     /// # }
     /// ```
     #[derive(Debug)]
-    pub struct DaemonClient(Arc<DaemonClientInner>);
+    pub struct DaemonClient(Arc<DaemonClientInner>, Arc<Reader>);
+
+    impl Clone for DaemonClient {
+        fn clone(&self) -> Self {
+            Self(self.0.clone(), self.1.clone())
+        }
+    }
+
+    // Only public handles own the task. The task itself owns just the shared state.
+    #[derive(Debug)]
+    struct Reader(JoinHandle<()>);
+
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
     struct DaemonClientInner {
         base_url: String,
         origin: String,
-        sink: Mutex<Sink>,
+        sink: Mutex<Option<Sink>>,
         pending: Arc<Pending>,
         event_tx: broadcast::Sender<DaemonEvent>,
         timeout: Duration,
-        reader_handle: Mutex<Option<JoinHandle<()>>>,
         connector: Connector,
         subscriptions: Mutex<Vec<String>>,
         connected: watch::Sender<bool>,
@@ -175,11 +192,10 @@ mod inner {
             let inner = Arc::new(DaemonClientInner {
                 base_url: url.to_string(),
                 origin,
-                sink: Mutex::new(sink),
+                sink: Mutex::new(Some(sink)),
                 pending,
                 event_tx,
                 timeout,
-                reader_handle: Mutex::new(None),
                 connector,
                 subscriptions: Mutex::new(Vec::new()),
                 connected: connected_tx,
@@ -190,26 +206,16 @@ mod inner {
                 closed: closed_tx,
             });
 
-            let reader_handle = Self::spawn_reader(inner.clone(), stream);
-
-            *inner.reader_handle.lock().await = Some(reader_handle);
-
-            let client = Self(inner);
-
-            // Register own origin first, then track it for reconnection.
-            // If this fails, clean up the reader task so we don't leak it.
-            if let Err(e) = client.register_service(&client.0.origin.clone()).await {
-                if let Some(handle) = client.0.reader_handle.lock().await.take() {
-                    handle.abort();
-                }
-                return Err(e);
+            let client = Self(
+                inner.clone(),
+                Arc::new(Reader(tokio::spawn(Self::read(inner, stream)))),
+            );
+            // Hold the subscriptions lock until the origin is tracked for reconnect.
+            {
+                let mut subs = client.0.subscriptions.lock().await;
+                client.register_service(&client.0.origin).await?;
+                subs.push(client.0.origin.clone());
             }
-            client
-                .0
-                .subscriptions
-                .lock()
-                .await
-                .push(client.0.origin.clone());
 
             Ok(client)
         }
@@ -228,6 +234,9 @@ mod inner {
             service: &str,
         ) -> Result<broadcast::Receiver<DaemonEvent>, DaemonError> {
             let mut subs = self.0.subscriptions.lock().await;
+            if !self.is_usable() {
+                return Err(DaemonError::ConnectionClosed);
+            }
             if !subs.iter().any(|s| s == service) {
                 self.register_service(service).await?;
                 subs.push(service.to_string());
@@ -253,46 +262,38 @@ mod inner {
             };
 
             let msg = serde_json::to_string(&request)?;
-            self.0
-                .sink
-                .lock()
-                .await
-                .send(tungstenite::Message::Text(msg.into()))
-                .await
-                .map_err(|_| DaemonError::SendFailed)?;
-
-            Ok(())
+            let mut sink = self.0.sink.lock().await;
+            self.write(&mut sink, msg).await
         }
 
-        /// Closes the websocket connection.
-        ///
-        /// New requests and subscriptions fail with [`DaemonError::ConnectionClosed`] from now
-        /// on. Once the daemon completes the close handshake, the background task stops
-        /// without reconnecting. If the client is reconnecting, it stops trying instead.
-        ///
-        /// This is the only way to release the connection. Dropping every handle to the client
-        /// doesn't stop the background task, which keeps the connection open and reconnects if
-        /// it's lost.
-        pub async fn close(&self) -> Result<(), DaemonError> {
-            // This is set before the sink is locked, so a reconnection that installs a new sink
-            // either sees it and closes that sink itself, or installs it before this closes it.
-            self.0.closing.send_replace(true);
-
-            let result = self.0.sink.lock().await.close().await;
-
-            // While reconnecting, the sink belongs to the broken connection, so it can't be
-            // closed cleanly. The reconnection stops on its own once it sees `closing`.
-            if result.is_err() && !*self.0.connected.borrow() {
-                return Ok(());
+        async fn write(&self, sink: &mut Option<Sink>, msg: String) -> Result<(), DaemonError> {
+            let mut connected = self.0.connected.subscribe();
+            if !self.is_usable() {
+                return Err(DaemonError::ConnectionClosed);
             }
+            let writer = sink.as_mut().ok_or(DaemonError::ConnectionClosed)?;
+            tokio::select! {
+                _ = connected.changed() => Err(DaemonError::ReceiveFailed),
+                result = writer.send(tungstenite::Message::Text(msg.into())) =>
+                    result.map_err(|_| DaemonError::SendFailed),
+            }
+        }
 
-            result?;
+        /// Stops all clones, fails outstanding requests and attempts to flush a close
+        /// frame for up to one second. No reply from the peer is required.
+        ///
+        /// Dropping the final client also stops the background task without a handshake.
+        /// Raw broadcast receivers do not keep the connection alive.
+        pub async fn close(&self) -> Result<(), DaemonError> {
+            self.0.closing.send_replace(true);
+            self.closed().await;
             Ok(())
         }
 
         /// Whether requests can be sent, because the client is connected and isn't closing.
         fn is_usable(&self) -> bool {
-            *self.0.connected.borrow() && !*self.0.closing.borrow()
+            let closing = *self.0.closing.borrow();
+            !closing && *self.0.connected.borrow()
         }
 
         /// Returns a receiver that fires when the connection is lost unexpectedly, before the
@@ -362,9 +363,7 @@ mod inner {
                 pending: &self.0.pending,
                 id: request.request_id,
             };
-            sink.send(tungstenite::Message::Text(msg.into()))
-                .await
-                .map_err(|_| DaemonError::SendFailed)?;
+            self.write(&mut sink, msg).await?;
             drop(sink);
 
             let value = tokio::time::timeout(self.0.timeout, rx)
@@ -375,52 +374,49 @@ mod inner {
             Ok(serde_json::from_value(value)?)
         }
 
-        /// Spawns the task that reads messages from the daemon. If the connection fails, the
-        /// task reconnects, and if it closes cleanly or reconnecting gives up, the client is
-        /// marked as closed.
-        fn spawn_reader(inner: Arc<DaemonClientInner>, stream: Stream) -> JoinHandle<()> {
-            tokio::spawn(async move {
-                match handle_inbound_messages(stream, inner.pending.clone(), inner.event_tx.clone())
-                    .await
-                {
-                    Ok(()) => {
-                        debug!("Daemon connection closed");
-                        // If the daemon started the close, this sends the reply that tungstenite
-                        // queued, which completes the handshake and ends the connection.
-                        inner.sink.lock().await.close().await.ok();
-                    }
-                    Err(error) if *inner.closing.borrow() => {
-                        debug!("Daemon reader task ended after closing: {error}");
-                    }
-                    Err(error) => {
-                        debug!("Daemon reader task ended: {error}");
-                        match Self::reconnect(inner.clone()).await {
-                            Ok(()) => return,
-                            Err(DaemonError::ConnectionClosed) => {
-                                debug!("Stopped reconnecting because the client was closed");
-                            }
-                            Err(e) => error!("Reconnection failed permanently: {e}"),
-                        }
+        async fn read(inner: Arc<DaemonClientInner>, mut stream: Stream) {
+            let mut closing = inner.closing.subscribe();
+            loop {
+                let result = tokio::select! {
+                    biased;
+                    _ = closing.wait_for(|stop| *stop) => break,
+                    result = handle_inbound_messages(stream, inner.pending.clone(), inner.event_tx.clone()) => result,
+                };
+                if result.is_ok() || *closing.borrow() {
+                    break;
+                }
+                debug!("Daemon connection lost: {result:?}");
+                let reconnect = tokio::select! {
+                    biased;
+                    _ = closing.wait_for(|stop| *stop) => break,
+                    result = Self::reconnect(&inner) => result,
+                };
+                match reconnect {
+                    Ok(next) => stream = next,
+                    Err(DaemonError::ConnectionClosed) => break,
+                    Err(e) => {
+                        error!("Reconnection failed permanently: {e}");
+                        break;
                     }
                 }
+            }
 
-                inner.connected.send_replace(false);
-                inner.pending.lock().unwrap().clear();
-                inner.closed.send_replace(true);
+            inner.connected.send_replace(false);
+            inner.pending.lock().unwrap().clear();
+            // Flush a local close or tungstenite's queued reply, then drop both
+            // halves even when the peer never responds.
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
+                let sink = inner.sink.lock().await.take();
+                if let Some(mut sink) = sink {
+                    sink.close().await.ok();
+                }
             })
+            .await;
+            inner.closed.send_replace(true);
         }
 
-        /// Breaks the recursive async cycle by boxing the future. The actual
-        /// reconnection logic lives in `reconnect_inner`.
-        fn reconnect(
-            inner: Arc<DaemonClientInner>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), DaemonError>> + Send>>
-        {
-            Box::pin(Self::reconnect_inner(inner))
-        }
-
-        async fn reconnect_inner(inner: Arc<DaemonClientInner>) -> Result<(), DaemonError> {
-            inner.connected.send_modify(|val| *val = false);
+        async fn reconnect(inner: &DaemonClientInner) -> Result<Stream, DaemonError> {
+            inner.connected.send_replace(false);
 
             // Drain all pending requests so callers get immediate ReceiveFailed
             // instead of hanging until their individual timeouts expire.
@@ -431,10 +427,8 @@ mod inner {
             let mut attempt = 0u32;
             let mut backoff = Duration::from_secs(1);
             let max_backoff = Duration::from_secs(30);
-            let mut closing = inner.closing.subscribe();
-
             loop {
-                if *closing.borrow() {
+                if *inner.closing.borrow() {
                     return Err(DaemonError::ConnectionClosed);
                 }
 
@@ -453,13 +447,7 @@ mod inner {
                     Some(inner.connector.clone()),
                 );
 
-                let result = tokio::select! {
-                    result = connect => result,
-                    _ = closing.wait_for(|closing| *closing) => {
-                        return Err(DaemonError::ConnectionClosed);
-                    }
-                };
-
+                let result = connect.await;
                 match result {
                     Ok((ws, _)) => {
                         let (mut new_sink, new_stream) = ws.split();
@@ -471,13 +459,6 @@ mod inner {
 
                         {
                             let mut sink = inner.sink.lock().await;
-
-                            // `close` sets this before it locks the sink, so if it isn't set
-                            // here, `close` will close the new sink once this unlocks it.
-                            if *inner.closing.borrow() {
-                                new_sink.close().await.ok();
-                                return Err(DaemonError::ConnectionClosed);
-                            }
 
                             // Re-register all subscriptions (origin is first in the vec)
                             for service in &subs {
@@ -498,43 +479,27 @@ mod inner {
                                 }
                             }
 
-                            *sink = new_sink;
+                            *sink = Some(new_sink);
 
-                            // This is set before the new reader starts, so that if the new
-                            // connection ends at once, the reader marks it as disconnected
-                            // after this, rather than this marking it as connected again.
+                            // Serialize notification with close().
+                            let closing = inner.closing.borrow();
+                            if *closing {
+                                return Err(DaemonError::ConnectionClosed);
+                            }
                             inner.connected.send_replace(true);
+                            inner.reconnect_tx.send(()).ok();
                         }
 
-                        // This runs on the old reader task, after its stream ended, so the
-                        // old handle is replaced without aborting it. Aborting would cancel
-                        // this task at its next await.
-                        let new_handle = Self::spawn_reader(inner.clone(), new_stream);
-                        *inner.reader_handle.lock().await = Some(new_handle);
-
-                        inner.reconnect_tx.send(()).ok();
-
                         info!("Reconnected to daemon successfully");
-                        return Ok(());
+                        return Ok(new_stream);
                     }
                     Err(e) => {
                         warn!("Reconnect attempt {attempt} failed: {e}");
-                        tokio::select! {
-                            () = tokio::time::sleep(backoff) => {}
-                            _ = closing.wait_for(|closing| *closing) => {
-                                return Err(DaemonError::ConnectionClosed);
-                            }
-                        }
+                        tokio::time::sleep(backoff).await;
                         backoff = (backoff * 2).min(max_backoff);
                     }
                 }
             }
-        }
-    }
-
-    impl Clone for DaemonClient {
-        fn clone(&self) -> Self {
-            Self(self.0.clone())
         }
     }
 
@@ -552,14 +517,6 @@ mod inner {
         {
             let data = serde_json::to_value(body)?;
             self.send_request(endpoint, "chia_full_node", data).await
-        }
-    }
-
-    impl Drop for DaemonClientInner {
-        fn drop(&mut self) {
-            if let Some(handle) = self.reader_handle.get_mut().take() {
-                handle.abort();
-            }
         }
     }
 
@@ -665,7 +622,16 @@ mod inner {
             assert!(client.0.pending.lock().unwrap().is_empty());
 
             // Close only the writer so the reader hasn't marked the client disconnected.
-            client.0.sink.lock().await.close().await.unwrap();
+            client
+                .0
+                .sink
+                .lock()
+                .await
+                .as_mut()
+                .unwrap()
+                .close()
+                .await
+                .unwrap();
             assert!(matches!(
                 client.get_network_info().await,
                 Err(DaemonError::SendFailed)
