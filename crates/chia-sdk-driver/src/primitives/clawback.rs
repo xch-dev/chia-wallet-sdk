@@ -93,6 +93,7 @@ pub struct VersionedBlob {
 ///
 /// // Once the timelock has passed, Bob can claim the coin.
 /// sim.pass_time(100);
+/// sim.create_block();
 /// let clawback_coin = Coin::new(alice.coin.coin_id(), clawback_puzzle_hash, 1);
 /// parsed.claim_coin_spend(ctx, clawback_coin, &StandardLayer::new(bob.pk), Conditions::new())?;
 /// sim.spend_coins(ctx.take(), &[bob.sk])?;
