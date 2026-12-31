@@ -570,8 +570,7 @@ mod inner {
         use super::*;
         use tokio::net::TcpListener;
 
-        #[tokio::test]
-        async fn pending_entries_follow_the_request_lifetime() {
+        async fn connect() -> (DaemonClient, WebSocketStream<TcpStream>) {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("ws://{}", listener.local_addr().unwrap());
             let (client, mut server) = tokio::join!(
@@ -583,6 +582,31 @@ mod inner {
             );
             let client = client.unwrap();
             server.next().await.unwrap().unwrap(); // origin registration
+            (client, server)
+        }
+
+        #[tokio::test]
+        async fn queued_request_cannot_miss_disconnect_drain() {
+            let (client, server) = connect().await;
+            client.set_max_reconnect_attempts(Some(0));
+            let mut disconnect = client.on_disconnect();
+            let sink = client.0.sink.lock().await;
+            let request = client.get_network_info();
+            tokio::pin!(request);
+            assert!(futures_util::poll!(&mut request).is_pending());
+            drop(server);
+            tokio::time::timeout(Duration::from_secs(3), disconnect.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            drop(sink);
+            assert!(matches!(request.await, Err(DaemonError::ConnectionClosed)));
+            assert!(client.0.pending.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn pending_entries_follow_the_request_lifetime() {
+            let (client, mut server) = connect().await;
             {
                 let request = client.get_network_info();
                 tokio::pin!(request);
