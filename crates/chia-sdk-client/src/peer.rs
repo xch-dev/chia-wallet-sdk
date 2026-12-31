@@ -28,7 +28,7 @@ use crate::{ClientError, RateLimiter, V2_RATE_LIMITS, request_map::RequestMap};
 #[cfg(any(feature = "native-tls", feature = "rustls"))]
 use tokio_tungstenite::Connector;
 
-type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type Sink = SplitSink<WebSocket, tungstenite::Message>;
 type Stream = SplitStream<WebSocket>;
 type Response<T, E> = std::result::Result<T, E>;
@@ -78,6 +78,19 @@ pub struct PeerOptions {
     /// Time allowed separately for connection setup and the wallet handshake.
     /// Defaults to 30 seconds per stage.
     pub handshake_timeout: Duration,
+
+    /// Maximum queued notifications, from 1 to Tokio's semaphore permit limit.
+    /// Defaults to 1024. Overflow disconnects the peer.
+    pub notification_capacity: usize,
+}
+
+impl PeerOptions {
+    fn validate(&self) -> Result<(), ClientError> {
+        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&self.notification_capacity) {
+            return Err(ClientError::InvalidNotificationCapacity);
+        }
+        Ok(())
+    }
 }
 
 impl Default for PeerOptions {
@@ -87,6 +100,7 @@ impl Default for PeerOptions {
             mempool_updates: false,
             request_timeout: Duration::from_mins(1),
             handshake_timeout: Duration::from_secs(30),
+            notification_capacity: 1024,
         }
     }
 }
@@ -98,8 +112,9 @@ impl Default for PeerOptions {
 /// (such as `CoinStateUpdate` or `NewPeakWallet`) is sent to the [`mpsc::Receiver`] that's
 /// returned when the peer is created.
 ///
-/// Keep reading from that receiver, or drop it. If 32 messages are waiting in it, the
-/// background task stops processing messages, including responses, until there's room.
+/// Keep reading from that receiver, or drop it to ignore notifications. A notification
+/// arriving when the queue is full disconnects the peer. Reconnect and refresh subscriptions
+/// after a disconnect. See [`PeerOptions::notification_capacity`].
 ///
 /// Outgoing messages are rate limited according to [`PeerOptions::rate_limit_factor`]. If a
 /// message would exceed the limits, sending it waits until the next rate limit period.
@@ -194,13 +209,24 @@ impl Peer {
         connector: Connector,
         options: PeerOptions,
     ) -> Result<(Self, mpsc::Receiver<Message>), ClientError> {
+        let ws = Self::open_websocket(uri, connector, options).await?;
+        Self::from_websocket(ws, options)
+    }
+
+    #[cfg(any(feature = "native-tls", feature = "rustls"))]
+    pub(crate) async fn open_websocket(
+        uri: &str,
+        connector: Connector,
+        options: PeerOptions,
+    ) -> Result<WebSocket, ClientError> {
+        options.validate()?;
         let (ws, _) = tokio::time::timeout(
             options.handshake_timeout,
             tokio_tungstenite::connect_async_tls_with_config(uri, None, false, Some(connector)),
         )
         .await
         .map_err(|_| ClientError::HandshakeTimeout)??;
-        Self::from_websocket(ws, options)
+        Ok(ws)
     }
 
     /// Creates a peer from an existing websocket connection, and returns it with the receiver
@@ -216,6 +242,15 @@ impl Peer {
         ws: WebSocket,
         options: PeerOptions,
     ) -> Result<(Self, mpsc::Receiver<Message>), ClientError> {
+        Self::start(ws, options, None)
+    }
+
+    pub(crate) fn start(
+        ws: WebSocket,
+        options: PeerOptions,
+        handshake: Option<oneshot::Sender<Message>>,
+    ) -> Result<(Self, mpsc::Receiver<Message>), ClientError> {
+        options.validate()?;
         let socket_addr = match ws.get_ref() {
             #[cfg(feature = "native-tls")]
             MaybeTlsStream::NativeTls(tls) => {
@@ -235,7 +270,7 @@ impl Peer {
         let (sink, stream) = ws.split();
         let sink = Arc::new(Mutex::new(Some(sink)));
         let inbound_sink = sink.clone();
-        let (sender, receiver) = mpsc::channel(32);
+        let (sender, receiver) = mpsc::channel(options.notification_capacity);
 
         let requests = Arc::new(RequestMap::new());
         let requests_clone = requests.clone();
@@ -243,7 +278,7 @@ impl Peer {
         let inbound_handle = tokio::spawn(async move {
             tokio::select! {
                 () = requests_clone.closed() => {}
-                result = handle_inbound_messages(stream, &sender, &requests_clone) => {
+                result = handle_inbound_messages(stream, &sender, &requests_clone, handshake) => {
                     if let Err(error) = result {
                         debug!("Error handling message: {error}");
                     }
@@ -600,6 +635,7 @@ async fn handle_inbound_messages(
     mut stream: Stream,
     sender: &mpsc::Sender<Message>,
     requests: &RequestMap,
+    mut handshake: Option<oneshot::Sender<Message>>,
 ) -> Result<(), ClientError> {
     use tungstenite::Message::{Binary, Close, Frame, Ping, Pong, Text};
 
@@ -617,7 +653,16 @@ async fn handle_inbound_messages(
                 let message = Message::from_bytes(&binary)?;
 
                 let Some(id) = message.id else {
-                    sender.send(message).await.ok();
+                    // The first message during connect_peer belongs to the handshake,
+                    // so a following peak can use the entire notification queue.
+                    if let Some(first) = handshake.take() {
+                        first.send(message).ok();
+                        continue;
+                    }
+                    if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(message) {
+                        warn!("Peer notification queue full, disconnecting");
+                        break;
+                    }
                     continue;
                 };
 
@@ -718,6 +763,79 @@ pub(crate) mod tests {
         let message = timeout(Duration::from_secs(10), receiver.recv()).await?;
         assert!(message.is_none());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_notification_capacity_is_rejected() {
+        for notification_capacity in [0, tokio::sync::Semaphore::MAX_PERMITS + 1] {
+            let options = PeerOptions {
+                notification_capacity,
+                ..PeerOptions::default()
+            };
+            #[cfg(any(feature = "native-tls", feature = "rustls"))]
+            assert!(matches!(
+                Peer::connect_full_uri("invalid", Connector::Plain, options).await,
+                Err(ClientError::InvalidNotificationCapacity)
+            ));
+            let Err(error) = connect(options).await else {
+                panic!("expected invalid capacity")
+            };
+            assert!(matches!(
+                error.downcast_ref::<ClientError>(),
+                Some(ClientError::InvalidNotificationCapacity)
+            ));
+        }
+    }
+
+    async fn notify(node: &mut Node) -> anyhow::Result<()> {
+        let message = Message {
+            msg_type: ProtocolMessageTypes::NewPeakWallet,
+            id: None,
+            data: vec![1].into(),
+        };
+        node.0.send(message.to_bytes()?.into()).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn notification_overflow_disconnects_and_releases_requests() -> anyhow::Result<()> {
+        let options = PeerOptions {
+            notification_capacity: 1,
+            ..PeerOptions::default()
+        };
+        let (peer, mut receiver, mut node) = connect(options).await?;
+        let first = request(&peer, coin_id(1));
+        let id = node.receive(coin_id(1)).await?;
+        notify(&mut node).await?;
+        node.reply(id, coin_id(1)).await?;
+        assert_reply(first, coin_id(1)).await?;
+        let waiting = request(&peer, coin_id(2));
+        node.receive(coin_id(2)).await?;
+        notify(&mut node).await?;
+        assert!(matches!(
+            timeout(Duration::from_secs(3), waiting).await??,
+            Err(ClientError::ConnectionClosed)
+        ));
+        assert!(peer.is_closed());
+        assert!(receiver.recv().await.is_some());
+        assert_disconnected(&mut receiver).await?;
+        assert!(matches!(
+            timeout(Duration::from_secs(3), node.0.next()).await?,
+            Some(Ok(tungstenite::Message::Close(_))) | None
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropped_receiver_does_not_block_responses() -> anyhow::Result<()> {
+        let (peer, receiver, mut node) = connect(PeerOptions::default()).await?;
+        assert_eq!(receiver.max_capacity(), 1024);
+        drop(receiver);
+        notify(&mut node).await?;
+        let waiting = request(&peer, coin_id(1));
+        let id = node.receive(coin_id(1)).await?;
+        node.reply(id, coin_id(1)).await?;
+        assert_reply(waiting, coin_id(1)).await
     }
 
     #[tokio::test]
