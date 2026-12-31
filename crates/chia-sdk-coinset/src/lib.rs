@@ -15,7 +15,10 @@
 //!
 //! Responses are plain data types like [`GetCoinRecordsResponse`] and [`CoinRecord`]. Errors
 //! reported by the server are returned in each response's `success` and `error` fields rather
-//! than as an [`Err`].
+//! than as an [`Err`]. If an HTTP 4xx or 5xx body cannot be decoded as the expected
+//! response, the client returns an HTTP status error. HTTP requests default to a
+//! 60-second deadline. Use [`CoinsetClient::with_timeout`] or `FullNodeClient::with_timeout`
+//! to adjust it. Full node connections also have a 10-second connect limit.
 //!
 //! # Features
 //!

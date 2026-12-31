@@ -96,6 +96,28 @@ impl RpcClient {
         Self(Arc::new(RpcClientImpl::Daemon(client)))
     }
 
+    /// Returns an HTTP client with a new per-request timeout in seconds.
+    pub fn with_timeout(&self, timeout_seconds: f64) -> Result<Self> {
+        let timeout = std::time::Duration::try_from_secs_f64(timeout_seconds)
+            .map_err(|error| bindy::Error::Custom(format!("Invalid timeout: {error}")))?;
+        let client = match self.0.as_ref() {
+            RpcClientImpl::Coinset(client) => {
+                RpcClientImpl::Coinset(client.clone().with_timeout(timeout))
+            }
+            #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
+            RpcClientImpl::FullNode(client) => {
+                RpcClientImpl::FullNode(client.clone().with_timeout(timeout))
+            }
+            #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
+            RpcClientImpl::Daemon(_) => {
+                return Err(bindy::Error::Custom(
+                    "Set the timeout when connecting to the daemon".into(),
+                ));
+            }
+        };
+        Ok(Self(Arc::new(client)))
+    }
+
     pub fn base_url(&self) -> Result<String> {
         Ok(self.0.base_url().to_string())
     }
