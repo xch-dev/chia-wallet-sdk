@@ -133,14 +133,18 @@ impl Client {
     /// Returns the receiver for messages from the peer that aren't responses to requests. The
     /// [`Peer`] itself can be found in [`ClientState::peers`].
     ///
-    /// If the peer's IP address is banned, the connection is dropped after the handshake and
-    /// [`ClientError::BannedPeer`] is returned. If a peer with the same IP address is already
+    /// Checks for a ban before connecting and again after the handshake. Either check can
+    /// return [`ClientError::BannedPeer`]. If a peer with the same IP address is already
     /// connected, it's replaced.
     pub async fn connect(
         &self,
         socket_addr: SocketAddr,
         options: PeerOptions,
     ) -> Result<mpsc::Receiver<Message>, ClientError> {
+        if self.state.lock().await.is_banned(&socket_addr.ip()) {
+            return Err(ClientError::BannedPeer);
+        }
+
         let (peer, receiver) = connect_peer(
             self.network_id.clone(),
             self.connector.clone(),
@@ -149,20 +153,21 @@ impl Client {
         )
         .await?;
 
-        let mut state = self.state.lock().await;
-        let ip_addr = peer.socket_addr().ip();
-
-        if state.is_banned(&ip_addr) {
-            return Err(ClientError::BannedPeer);
-        }
-
-        state.peers.insert(peer.socket_addr().ip(), peer);
-
+        self.state.lock().await.register(peer)?;
         Ok(receiver)
     }
 }
 
 impl ClientState {
+    fn register(&mut self, peer: Peer) -> Result<(), ClientError> {
+        let ip_addr = peer.socket_addr().ip();
+        if self.is_banned(&ip_addr) {
+            return Err(ClientError::BannedPeer);
+        }
+        self.peers.insert(ip_addr, peer);
+        Ok(())
+    }
+
     /// Returns the connected peers, in no particular order.
     pub fn peers(&self) -> impl Iterator<Item = &Peer> {
         self.peers.values()
@@ -219,5 +224,52 @@ impl ClientState {
     /// Stops trusting the IP address, and returns whether it was trusted.
     pub fn untrust(&mut self, ip_addr: IpAddr) -> bool {
         self.trusted_peers.remove(&ip_addr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{accept_async, connect_async};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn bans_apply_before_dial_and_at_registration() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let client = Client::new(
+            "mainnet".into(),
+            Network::default_mainnet(),
+            Connector::Plain,
+        );
+        client.lock().await.ban(addr.ip());
+        assert!(matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.connect(addr, PeerOptions::default())
+            )
+            .await?,
+            Err(ClientError::BannedPeer)
+        ));
+
+        client.lock().await.unban(addr.ip());
+        let (connection, server) = tokio::join!(connect_async(format!("ws://{addr}")), async {
+            let (stream, _) = listener.accept().await?;
+            anyhow::Ok(accept_async(stream).await?)
+        });
+        let _server = server?;
+        let (peer, _) = Peer::from_websocket(connection?.0, PeerOptions::default())?;
+        let mut state = client.lock().await;
+        state.ban(addr.ip());
+        assert!(matches!(
+            state.register(peer.clone()),
+            Err(ClientError::BannedPeer)
+        ));
+        assert_eq!(state.peers().count(), 0);
+        state.trust(addr.ip());
+        state.register(peer)?;
+        assert_eq!(state.peers().count(), 1);
+        Ok(())
     }
 }
