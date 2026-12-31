@@ -28,7 +28,8 @@ fn connected_payment_clawback_refund_absorption_and_completion_race() -> anyhow:
         .is_err()
     );
     let mut completion_branch = sim.clone();
-    completion_branch.pass_time(p.info().payment_clawback);
+    completion_branch.set_next_timestamp(sim.timestamp() + p.info().payment_clawback)?;
+    completion_branch.create_block();
     completion_branch.new_transaction(SpendBundle::new(
         vec![complete.clone()],
         Signature::default(),
