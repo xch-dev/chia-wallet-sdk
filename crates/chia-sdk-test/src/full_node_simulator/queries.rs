@@ -79,7 +79,7 @@ impl FullNodeSimulator {
         BlockchainStateResponse {
             blockchain_state: Some(BlockchainState {
                 average_block_time: 1,
-                block_max_cost: 11_000_000_000,
+                block_max_cost: chia_sdk_types::MAINNET_CONSTANTS.max_block_cost_clvm,
                 difficulty: 1,
                 genesis_challenge_initialized: true,
                 mempool_cost: self.mempool.values().map(|item| item.cost).sum(),

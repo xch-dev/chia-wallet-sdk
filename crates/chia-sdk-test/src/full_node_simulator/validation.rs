@@ -21,10 +21,15 @@ pub(super) struct ValidationOverlay {
 }
 
 impl ValidationOverlay {
-    #[cfg(feature = "serde")]
-    pub(super) fn apply(&mut self, bundle: &ValidatedBundle) {
+    // Farming checks removals separately to allow compatible duplicate spends.
+    pub(super) fn apply_additions(&mut self, bundle: &ValidatedBundle) {
         self.additions
             .extend(bundle.additions.iter().map(|(coin, _)| coin.coin_id()));
+    }
+
+    #[cfg(feature = "serde")]
+    pub(super) fn apply(&mut self, bundle: &ValidatedBundle) {
+        self.apply_additions(bundle);
         self.removals.extend(bundle.removals.iter().copied());
     }
 }
@@ -37,7 +42,6 @@ impl FullNodeSimulator {
         self.validate_bundle_with_overlay(spend_bundle, None)
     }
 
-    #[cfg(feature = "serde")]
     pub(super) fn validate_bundle_in_block(
         &self,
         spend_bundle: SpendBundle,
@@ -60,7 +64,7 @@ impl FullNodeSimulator {
             &spend_bundle,
             ValidationSettings {
                 constants: &constants,
-                max_cost: 11_000_000_000 / 2,
+                max_cost: constants.max_block_cost_clvm / 2,
                 flags: consensus_flags(&constants, None) | ConsensusFlags::COMPUTE_FINGERPRINT,
                 clock,
             },
@@ -136,7 +140,7 @@ impl FullNodeSimulator {
                 .map_err(SimulatorError::Validation)?;
             } else if additions.contains_key(&coin_id)
                 || overlay.is_some_and(|overlay| overlay.additions.contains(&coin_id))
-                || self.mempool_addition_coin(coin_id).is_some()
+                || (overlay.is_none() && self.mempool_addition_coin(coin_id).is_some())
             {
                 validate_relative_conditions(
                     spend,
