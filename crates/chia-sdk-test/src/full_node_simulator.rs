@@ -30,6 +30,7 @@ pub(crate) use peer_events::{MempoolItemIds, PeerEvent};
 use state::ChainState;
 use types::{SimBlock, SimCoinRecord, ValidatedBundle, ValidatedSpend};
 
+pub use push_tx::MEMPOOL_MIN_FEE_INCREASE;
 pub use types::{FullNodeSimulatorEvent, FullNodeSimulatorPushTxResponse};
 
 const BLOCK_REWARD_AMOUNT: u64 = 2_000_000_000_000;
