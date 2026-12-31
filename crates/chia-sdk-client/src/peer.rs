@@ -670,6 +670,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_late_reply_is_not_given_to_next_request() -> anyhow::Result<()> {
+        let (peer, receiver, mut node) = connect(PeerOptions::default()).await?;
+
+        let late = abandon(&peer, &mut node, coin_id(1)).await?;
+        let next = request(&peer, coin_id(2));
+        let next_id = node.receive(coin_id(2)).await?;
+
+        node.reply(late, coin_id(1)).await?;
+        node.reply(next_id, coin_id(2)).await?;
+        assert_reply(next, coin_id(2)).await?;
+
+        assert!(!receiver.is_closed());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_late_replies_out_of_order() -> anyhow::Result<()> {
+        let (peer, receiver, mut node) = connect(PeerOptions::default()).await?;
+
+        let first = abandon(&peer, &mut node, coin_id(1)).await?;
+        let second = abandon(&peer, &mut node, coin_id(2)).await?;
+        let third = request(&peer, coin_id(3));
+        let third_id = node.receive(coin_id(3)).await?;
+        let fourth = request(&peer, coin_id(4));
+        let fourth_id = node.receive(coin_id(4)).await?;
+
+        node.reply(fourth_id, coin_id(4)).await?;
+        node.reply(second, coin_id(2)).await?;
+        node.reply(third_id, coin_id(3)).await?;
+        node.reply(first, coin_id(1)).await?;
+        assert_reply(third, coin_id(3)).await?;
+        assert_reply(fourth, coin_id(4)).await?;
+
+        // The connection still works after the last late reply.
+        let fifth = request(&peer, coin_id(5));
+        let fifth_id = node.receive(coin_id(5)).await?;
+        node.reply(fifth_id, coin_id(5)).await?;
+        assert_reply(fifth, coin_id(5)).await?;
+
+        assert!(!receiver.is_closed());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn oversized_messages_fail_on_both_paths() -> anyhow::Result<()> {
         let (peer, _, _node) = connect(PeerOptions::default()).await?;
         let mut limits = V2_RATE_LIMITS.clone();
@@ -720,50 +764,6 @@ mod tests {
         let id = timeout(Duration::from_secs(3), node.receive(coin_id(2))).await??;
         node.reply(id, coin_id(2)).await?;
         assert_reply(pending, coin_id(2)).await
-    }
-
-    #[tokio::test]
-    async fn test_late_reply_is_not_given_to_next_request() -> anyhow::Result<()> {
-        let (peer, receiver, mut node) = connect(PeerOptions::default()).await?;
-
-        let late = abandon(&peer, &mut node, coin_id(1)).await?;
-        let next = request(&peer, coin_id(2));
-        let next_id = node.receive(coin_id(2)).await?;
-
-        node.reply(late, coin_id(1)).await?;
-        node.reply(next_id, coin_id(2)).await?;
-        assert_reply(next, coin_id(2)).await?;
-
-        assert!(!receiver.is_closed());
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_late_replies_out_of_order() -> anyhow::Result<()> {
-        let (peer, receiver, mut node) = connect(PeerOptions::default()).await?;
-
-        let first = abandon(&peer, &mut node, coin_id(1)).await?;
-        let second = abandon(&peer, &mut node, coin_id(2)).await?;
-        let third = request(&peer, coin_id(3));
-        let third_id = node.receive(coin_id(3)).await?;
-        let fourth = request(&peer, coin_id(4));
-        let fourth_id = node.receive(coin_id(4)).await?;
-
-        node.reply(fourth_id, coin_id(4)).await?;
-        node.reply(second, coin_id(2)).await?;
-        node.reply(third_id, coin_id(3)).await?;
-        node.reply(first, coin_id(1)).await?;
-        assert_reply(third, coin_id(3)).await?;
-        assert_reply(fourth, coin_id(4)).await?;
-
-        // The connection still works after the last late reply.
-        let fifth = request(&peer, coin_id(5));
-        let fifth_id = node.receive(coin_id(5)).await?;
-        node.reply(fifth_id, coin_id(5)).await?;
-        assert_reply(fifth, coin_id(5)).await?;
-
-        assert!(!receiver.is_closed());
-        Ok(())
     }
 
     /// Makes a request that can't be sent yet, and stops waiting for it.
