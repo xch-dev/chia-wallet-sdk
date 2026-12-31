@@ -28,6 +28,16 @@ use crate::{
 #[cfg(feature = "chip-0052")]
 use crate::{PartialOffer, PartialOfferAsset, PartialOfferInfo};
 
+/// The signed DID that created and approved this NFT's launcher. The NFT child's
+/// current owner is an assignment. Its p2 puzzle determines custody independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DidNftMint {
+    /// Launcher ID of the issuing DID.
+    pub did_launcher_id: Bytes32,
+    /// Consumed launcher ID of the new NFT.
+    pub nft_launcher_id: Bytes32,
+}
+
 /// An ordinary wallet's view of the exact spends supplied to [`parse_wallet_transaction`].
 ///
 /// Only the committed spends contribute to assertions, change, reserved fee and flows. Never
@@ -48,6 +58,8 @@ pub struct WalletTransaction {
     /// Unsigned singleton launchers spent under an exact solution commitment. Exclude these
     /// alongside committed input IDs when selecting final outputs from the direct children.
     pub did_launcher_ids: Vec<Bytes32>,
+    /// Verified issuer links. Exclude these NFT launchers from final outputs as well.
+    pub did_nft_mints: Vec<DidNftMint>,
     /// Final direct outputs at trusted wallet destinations. Excludes clawbacks and outputs
     /// spent again in the supplied bundle. A self-payment is indistinguishable from change.
     pub change_coin_ids: Vec<Bytes32>,
@@ -118,8 +130,10 @@ pub struct WalletSpend {
 /// with the genesis-by-coin-ID CAT TAIL. Each requires the full, concurrently linked signed
 /// transaction, trusted funding and change, and a single trusted output per eve. The DID
 /// launcher must be supplied. New assets have an issued amount and consume XCH.
-/// Revocable custody, other clawback paths, DID updates, options, other issuance, custom
-/// programs and mint provenance require independent review. See [`WalletTransaction::unsupported_coin_ids`].
+/// An existing empty DID can transfer unchanged or issue one NFT assigned to that DID.
+/// A mint requires the launcher, signed NFT eve, matching approval and trusted DID return.
+/// Revocable custody, other clawback paths, DID configuration updates, options, other issuance,
+/// custom programs and other mint provenance require independent review. See [`WalletTransaction::unsupported_coin_ids`].
 /// Missing output context leaves an ordinary send to a hash, never inferred ownership.
 ///
 /// # Errors
@@ -201,7 +215,7 @@ pub fn parse_wallet_transaction(
             }
         }
 
-        let parsed = parse_wallet_spend(ctx, &mut reveals, spend, &signatures)?;
+        let parsed = parse_wallet_spend(ctx, &mut reveals, spend, &signatures, &mut links)?;
         if parsed
             .as_ref()
             .is_none_or(|s| s.signing_key.is_none() && !signatures.is_empty())
@@ -261,8 +275,15 @@ pub fn parse_wallet_transaction(
     tx.earliest_time = checked.facts.actual_earliest_time();
     tx.expiration_time = checked.facts.actual_expiration_time();
     tx.reserved_fee = checked.reserved_fee;
-    links.verify(ctx, &mut reveals, &mut tx, &destinations, &spent)?;
     let mut assertions = checked.facts.asserted_puzzle_announcements;
+    links.verify(
+        ctx,
+        &mut reveals,
+        &mut tx,
+        &destinations,
+        &spent,
+        &mut assertions,
+    )?;
     // Also check disclosed fixed paths, even if the spend is withheld.
     for spend in tx.committed_spends.iter().chain(&tx.preview_spends) {
         for child in &spend.children {
@@ -296,8 +317,7 @@ pub fn parse_wallet_transaction(
     }
     tx.unmatched_assertions = assertions.into_iter().collect();
     tx.check_nft_details()?;
-    tx.account(&destinations, &shared_payments);
-    super::core::check_flows(&tx.asset_flows, tx.reserved_fee)?;
+    tx.account(&destinations, &shared_payments)?;
     Ok(tx)
 }
 
@@ -323,6 +343,7 @@ fn parse_wallet_spend(
     reveals: &mut Reveals,
     spend: RevealedCoinSpend,
     signatures: &[(AggSigKind, RequiredBlsSignature)],
+    links: &mut launch::Links,
 ) -> Result<Option<WalletSpend>, DriverError> {
     let RevealedCoinSpend {
         coin,
@@ -358,7 +379,9 @@ fn parse_wallet_spend(
         (ParsedAsset::Xch(coin), puzzle, solution)
     };
 
-    if launch::is_eve(&asset) && StandardLayer::parse_puzzle(ctx, p2)?.is_none() {
+    if (launch::is_eve(&asset) || matches!(asset, ParsedAsset::Did(_)))
+        && StandardLayer::parse_puzzle(ctx, p2)?.is_none()
+    {
         return Ok(None);
     }
     let mut result = WalletSpend {
@@ -474,6 +497,7 @@ fn parse_wallet_spend(
     // P2Singleton deposit, even if its spend was withheld. Inspect the inner
     // conditions so the NFT layer's own transfer announcement is unaffected.
     if result.signing_key.is_some()
+        && !matches!(&result.asset, ParsedAsset::Did(_))
         && conditions
             .iter()
             .any(|c| matches!(c, Condition::CreatePuzzleAnnouncement(_)))
@@ -512,6 +536,9 @@ fn parse_wallet_spend(
         return Ok(None);
     }
     result.children = parse_children(reveals, ctx, &result.asset, spend, &conditions)?;
+    if result.signing_key.is_some() {
+        links.record_delegated(&result.asset, conditions);
+    }
     Ok(Some(result))
 }
 
@@ -599,7 +626,16 @@ impl WalletTransaction {
         &mut self,
         destinations: &HashSet<Bytes32>,
         shared_payments: &[AssertedNotarizedPayment],
-    ) {
+    ) -> Result<(), DriverError> {
+        let minted: HashSet<_> = self
+            .did_nft_mints
+            .iter()
+            .map(|m| m.nft_launcher_id)
+            .collect();
+        let issued = |asset: &ParsedAsset| {
+            launch::is_eve(asset)
+                || matches!(asset, ParsedAsset::Nft(nft) if minted.contains(&nft.info.launcher_id))
+        };
         let mut children: HashSet<_> = self
             .committed_spends
             .iter()
@@ -609,7 +645,7 @@ impl WalletTransaction {
         children.extend(
             self.committed_spends
                 .iter()
-                .filter(|s| launch::is_eve(&s.asset))
+                .filter(|s| issued(&s.asset))
                 .map(|s| s.asset.coin().coin_id()),
         );
         let coins = self.committed_spends.iter().map(|s| s.asset.coin());
@@ -617,11 +653,12 @@ impl WalletTransaction {
             .clone()
             .map(|coin| coin.coin_id())
             .chain(self.did_launcher_ids.iter().copied())
+            .chain(minted.iter().copied())
             .collect();
         let mut trade = TradeContext::from_exclusive_coins(coins, &children);
         let mut flows = IndexMap::new();
         for spend in &self.committed_spends {
-            if launch::is_eve(&spend.asset) {
+            if issued(&spend.asset) {
                 let amount = u128::from(spend.asset.coin().amount);
                 asset_flow_mut(&mut flows, crate::ClearSigningAsset::Xch).melted_amount += amount;
                 asset_flow_mut(&mut flows, asset_from_parsed(&spend.asset)).issued_amount += amount;
@@ -680,5 +717,6 @@ impl WalletTransaction {
                 u128::from(payment.payment.amount);
         }
         self.asset_flows = finish_flows(flows.into_values(), self.reserved_fee);
+        super::core::check_flows_with_mints(&self.asset_flows, self.reserved_fee, minted)
     }
 }

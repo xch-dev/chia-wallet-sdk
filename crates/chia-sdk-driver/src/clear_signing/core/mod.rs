@@ -14,7 +14,9 @@ use indexmap::{IndexMap, IndexSet};
 
 use crate::{DriverError, Facts, ParsedChild, Reveals, STEP_COST};
 
-pub(super) use ledger::{FlowKey, asset_flow_key, check_flows};
+#[cfg(any(feature = "clear-signing-core", test))]
+pub(super) use ledger::check_flows;
+pub(super) use ledger::{FlowKey, asset_flow_key, check_flows_with_mints};
 
 /// Authorizations are assigned by the recognizer. In particular, a concurrency
 /// edge cannot turn an arbitrary revealed solution into a signed one.

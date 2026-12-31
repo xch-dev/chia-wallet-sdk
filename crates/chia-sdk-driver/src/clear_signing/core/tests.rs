@@ -205,3 +205,37 @@ fn expiry_alone_cannot_prove_the_receiver_coin() -> Result<()> {
     assert_eq!(graph.verify(&mut Reveals::default())?.order.len(), 3);
     Ok(())
 }
+
+#[test]
+fn nft_issuance_requires_exact_launcher_and_conversion() -> Result<()> {
+    let xch = AssetFlow {
+        asset: ClearSigningAsset::Xch,
+        input_amount: 1,
+        output_amount: 0,
+        issued_amount: 0,
+        melted_amount: 1,
+        received_amount: 0,
+        paid_amount: 0,
+        unaccounted_amount: 0,
+    };
+    let nft = AssetFlow {
+        asset: ClearSigningAsset::Nft {
+            launcher_id: id(1),
+            metadata: crate::HashedPtr::NIL,
+            metadata_updater_puzzle_hash: id(2),
+            royalty_puzzle_hash: id(3),
+            royalty_basis_points: 250,
+        },
+        input_amount: 0,
+        output_amount: 1,
+        issued_amount: 1,
+        melted_amount: 0,
+        ..xch
+    };
+    check_flows_with_mints(&[xch, nft], 0, [id(1)].into())?;
+    assert!(check_flows(&[xch, nft], 0).is_err());
+    assert!(check_flows_with_mints(&[xch, nft], 0, [id(2)].into()).is_err());
+    assert!(check_flows_with_mints(&[xch, nft], 0, [id(1), id(2)].into()).is_err());
+    assert!(check_flows_with_mints(&[nft], 0, [id(1)].into()).is_err());
+    Ok(())
+}

@@ -26,9 +26,18 @@ pub(in crate::clear_signing) fn asset_flow_key(asset: ClearSigningAsset) -> Flow
     }
 }
 
+#[cfg(any(feature = "clear-signing-core", test))]
 pub(in crate::clear_signing) fn check_flows(
     flows: &[AssetFlow],
     fee: u64,
+) -> Result<(), DriverError> {
+    check_flows_with_mints(flows, fee, HashSet::new())
+}
+
+pub(in crate::clear_signing) fn check_flows_with_mints(
+    flows: &[AssetFlow],
+    fee: u64,
+    mut minted: HashSet<Bytes32>,
 ) -> Result<(), DriverError> {
     let invalid = || DriverError::Custom("clear signing asset totals do not balance".into());
     let mut seen = HashSet::new();
@@ -62,10 +71,13 @@ pub(in crate::clear_signing) fn check_flows(
                     .checked_add(flow.issued_amount)
                     .ok_or_else(invalid)?;
             }
-            FlowKey::Nft(_) if flow.issued_amount != 0 || flow.melted_amount != 0 => {
-                return Err(invalid());
+            FlowKey::Nft(id) => {
+                let issued = u128::from(minted.remove(&id));
+                if flow.issued_amount != issued || flow.melted_amount != 0 {
+                    return Err(invalid());
+                }
+                converted = converted.checked_add(issued).ok_or_else(invalid)?;
             }
-            FlowKey::Nft(_) => {}
         }
         let fee = if flow.asset == ClearSigningAsset::Xch {
             u128::from(fee)
@@ -93,7 +105,7 @@ pub(in crate::clear_signing) fn check_flows(
     // Check both sides of each conversion independently of per-asset
     // surpluses. XCH may also fund NFT launches. External payments never
     // explain an unmatched conversion.
-    if cat_melted != xch_issued || converted > xch_melted {
+    if !minted.is_empty() || cat_melted != xch_issued || converted > xch_melted {
         return Err(invalid());
     }
     Ok(())

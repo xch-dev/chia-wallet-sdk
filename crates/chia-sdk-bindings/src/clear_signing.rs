@@ -149,6 +149,7 @@ pub struct WalletTransaction {
     pub unsupported_coin_ids: Vec<Bytes32>,
     pub unsupported_signing_coin_ids: Vec<Bytes32>,
     pub did_launcher_ids: Vec<Bytes32>,
+    pub did_nft_mints: Vec<crate::DidNftMint>,
     pub change_coin_ids: Vec<Bytes32>,
     pub unmatched_assertions: Vec<Bytes32>,
     pub asserted_payments: Vec<AssertedNotarizedPayment>,
@@ -217,6 +218,7 @@ pub fn parse_wallet_transaction(
         unsupported_coin_ids: transaction.unsupported_coin_ids,
         unsupported_signing_coin_ids: transaction.unsupported_signing_coin_ids,
         did_launcher_ids: transaction.did_launcher_ids,
+        did_nft_mints: transaction.did_nft_mints,
         change_coin_ids: transaction.change_coin_ids,
         unmatched_assertions: transaction.unmatched_assertions,
         asserted_payments: transaction

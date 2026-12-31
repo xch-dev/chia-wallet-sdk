@@ -970,6 +970,7 @@ module.exports.Deltas = nativeBinding.Deltas
 module.exports.DepositSlot = nativeBinding.DepositSlot
 module.exports.Did = nativeBinding.Did
 module.exports.DidInfo = nativeBinding.DidInfo
+module.exports.DidNftMint = nativeBinding.DidNftMint
 module.exports.DropCoin = nativeBinding.DropCoin
 module.exports.EndOfSubSlotBundle = nativeBinding.EndOfSubSlotBundle
 module.exports.EntrySlot = nativeBinding.EntrySlot

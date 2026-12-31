@@ -116,7 +116,7 @@ pub use chia_sdk_driver::{
     CatalogRegisterActionLog, CatalogRegistryConstants, CatalogRegistryState,
     CatalogUnparsedActionLog, Clawback, ClawbackPath, ClawbackV2, ClearSigningLimits,
     ClearSigningOptions, ControlledVaultRecovery, DatastoreMetadata, DelegatedPuzzle, Delta,
-    DropCoin, FusionDirection, MedievalVaultHint, MedievalVaultInfo, MetadataUpdate,
+    DidNftMint, DropCoin, FusionDirection, MedievalVaultHint, MedievalVaultInfo, MetadataUpdate,
     OptionAssetInfo, OptionInfo, OptionMetadata, OptionType, OptionUnderlying,
     P2ConditionsOrSingleton, P2ConditionsOrSingletonVersion, P2ParentCoin, PartialOfferAsset,
     PlotNftInfo, PoolSingletonState, PoolState, RewardDistributorAddEntryActionLog,

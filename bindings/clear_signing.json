@@ -86,6 +86,14 @@
       }
     }
   },
+  "DidNftMint": {
+    "type": "class",
+    "new": true,
+    "fields": {
+      "did_launcher_id": "Bytes32",
+      "nft_launcher_id": "Bytes32"
+    }
+  },
   "WalletTransaction": {
     "type": "class",
     "new": true,
@@ -95,6 +103,7 @@
       "unsupported_coin_ids": "Vec<Bytes32>",
       "unsupported_signing_coin_ids": "Vec<Bytes32>",
       "did_launcher_ids": "Vec<Bytes32>",
+      "did_nft_mints": "Vec<DidNftMint>",
       "change_coin_ids": "Vec<Bytes32>",
       "unmatched_assertions": "Vec<Bytes32>",
       "asserted_payments": "Vec<AssertedNotarizedPayment>",
