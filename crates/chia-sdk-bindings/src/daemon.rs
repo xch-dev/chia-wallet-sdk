@@ -23,8 +23,8 @@ pub struct DaemonClient {
 
 impl DaemonClient {
     /// Connects to the daemon over WSS, such as `wss://localhost:55400`, authenticating with the
-    /// connector's certificate. Each request fails if the daemon doesn't respond within
-    /// `timeout_seconds`.
+    /// connector's certificate. `timeout_seconds` applies separately to initial setup, each
+    /// reconnect attempt (including service registration), and each RPC response.
     pub async fn connect(url: String, connector: Connector, timeout_seconds: f64) -> Result<Self> {
         let timeout = Duration::try_from_secs_f64(timeout_seconds)
             .map_err(|error| Error::Custom(format!("Invalid timeout: {error}")))?;

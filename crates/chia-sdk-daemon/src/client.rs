@@ -155,8 +155,9 @@ mod inner {
         /// (e.g. `create_native_tls_connector` or `create_rustls_connector`)
         /// using the daemon's SSL certificate and key.
         ///
-        /// The `timeout` applies to each request. Once connected, the client registers itself
-        /// with the daemon under a unique origin name, so that responses are routed to it.
+        /// The `timeout` applies separately to initial setup, each reconnection attempt
+        /// and each RPC response. Setup includes the handshake and writing the service
+        /// registrations, starting with the unique origin used for routing responses.
         ///
         /// # Panics
         ///
@@ -166,16 +167,6 @@ mod inner {
             connector: Connector,
             timeout: Duration,
         ) -> Result<Self, DaemonError> {
-            let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(
-                url,
-                None,
-                false,
-                Some(connector.clone()),
-            )
-            .await?;
-
-            let (sink, stream) = ws.split();
-
             let pending: Arc<Pending> = Arc::default();
             let (event_tx, _) = broadcast::channel::<DaemonEvent>(256);
 
@@ -183,6 +174,14 @@ mod inner {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
             let origin = format!("chia-wallet-sdk-{nanos}");
+
+            let subscriptions = vec![origin.clone()];
+            let (sink, stream) = tokio::time::timeout(
+                timeout,
+                Self::open(url, connector.clone(), &origin, &subscriptions),
+            )
+            .await
+            .map_err(|_| DaemonError::Timeout(timeout))??;
 
             let (connected_tx, _) = watch::channel(true);
             let (disconnect_tx, _) = broadcast::channel::<()>(16);
@@ -199,7 +198,7 @@ mod inner {
                 event_tx,
                 timeout,
                 connector,
-                subscriptions: Mutex::new(Vec::new()),
+                subscriptions: Mutex::new(subscriptions),
                 connected: connected_tx,
                 max_reconnect_attempts: AtomicU32::new(u32::MAX),
                 disconnect_tx,
@@ -208,13 +207,28 @@ mod inner {
                 closed: closed_tx,
             });
 
-            let client = Self(
+            Ok(Self(
                 inner.clone(),
                 Arc::new(Reader(tokio::spawn(Self::read(inner, stream)))),
-            );
-            client.subscribe(&client.0.origin).await?;
+            ))
+        }
 
-            Ok(client)
+        async fn open(
+            url: &str,
+            connector: Connector,
+            origin: &str,
+            services: &[String],
+        ) -> Result<(Sink, Stream), DaemonError> {
+            let (mut ws, _) =
+                tokio_tungstenite::connect_async_tls_with_config(url, None, false, Some(connector))
+                    .await?;
+            for service in services {
+                let msg = Self::registration(origin, service)?;
+                ws.send(tungstenite::Message::Text(msg.into()))
+                    .await
+                    .map_err(|_| DaemonError::SendFailed)?;
+            }
+            Ok(ws.split())
         }
 
         /// Returns a receiver for daemon events (e.g. metrics, state changes).
@@ -235,32 +249,24 @@ mod inner {
                 return Err(DaemonError::ConnectionClosed);
             }
             if !subs.iter().any(|s| s == service) {
-                self.register_service(service).await?;
+                let msg = Self::registration(&self.0.origin, service)?;
+                let permit = self.lock_connected(&self.0.writer).await?;
+                self.write(&permit, msg).await?;
                 subs.push(service.to_string());
             }
 
             Ok(self.0.event_tx.subscribe())
         }
 
-        async fn register_service(&self, service: &str) -> Result<(), DaemonError> {
-            if !self.is_usable() {
-                return Err(DaemonError::ConnectionClosed);
-            }
-
-            let request_id = next_request_id();
-
-            let request = WebsocketRequest {
+        fn registration(origin: &str, service: &str) -> Result<String, DaemonError> {
+            Ok(serde_json::to_string(&WebsocketRequest {
                 command: "register_service".to_string(),
                 ack: false,
-                origin: self.0.origin.clone(),
+                origin: origin.to_string(),
                 destination: "daemon".to_string(),
-                request_id,
+                request_id: next_request_id(),
                 data: serde_json::json!({ "service": service }),
-            };
-
-            let msg = serde_json::to_string(&request)?;
-            let permit = self.lock_connected(&self.0.writer).await?;
-            self.write(&permit, msg).await
+            })?)
         }
 
         async fn lock_connected<'a, T>(
@@ -462,72 +468,48 @@ mod inner {
                     return Err(DaemonError::ConnectionClosed);
                 }
 
-                attempt += 1;
                 let max = inner.max_reconnect_attempts.load(Ordering::Relaxed);
-                if max != u32::MAX && attempt > max {
+                if max != u32::MAX && attempt >= max {
                     return Err(DaemonError::ReconnectFailed(max));
                 }
-
+                if attempt > 0 {
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(max_backoff);
+                }
+                attempt = attempt.saturating_add(1);
                 info!("Reconnecting to daemon (attempt {attempt})...");
 
-                let connect = tokio_tungstenite::connect_async_tls_with_config(
-                    &inner.base_url,
-                    None,
-                    false,
-                    Some(inner.connector.clone()),
-                );
+                let restore = async {
+                    // No new subscriptions can succeed while disconnected. Wait
+                    // for any in-flight registration before replaying the list.
+                    let subs = inner.subscriptions.lock().await;
+                    let _permit = inner.writer.lock().await;
+                    let (sink, stream) = Self::open(
+                        &inner.base_url,
+                        inner.connector.clone(),
+                        &inner.origin,
+                        &subs,
+                    )
+                    .await?;
+                    *inner.sink.lock().unwrap() = Some(sink);
+                    Ok::<_, DaemonError>(stream)
+                };
 
-                let result = connect.await;
-                match result {
-                    Ok((ws, _)) => {
-                        let (mut new_sink, new_stream) = ws.split();
-
-                        // The services are cloned first, since `subscribe` locks them before
-                        // the sink. A service subscribed while reconnecting fails to register,
-                        // so it isn't missed here.
-                        let subs = inner.subscriptions.lock().await.clone();
-
-                        {
-                            let _permit = inner.writer.lock().await;
-
-                            // Re-register all subscriptions (origin is first in the vec)
-                            for service in &subs {
-                                let request_id = next_request_id();
-                                let request = WebsocketRequest {
-                                    command: "register_service".to_string(),
-                                    ack: false,
-                                    origin: inner.origin.clone(),
-                                    destination: "daemon".to_string(),
-                                    request_id,
-                                    data: serde_json::json!({ "service": service }),
-                                };
-                                if let Ok(msg) = serde_json::to_string(&request) {
-                                    new_sink
-                                        .send(tungstenite::Message::Text(msg.into()))
-                                        .await
-                                        .ok();
-                                }
-                            }
-
-                            *inner.sink.lock().unwrap() = Some(new_sink);
-
-                            // Serialize notification with close().
-                            let closing = inner.closing.borrow();
-                            if *closing {
-                                return Err(DaemonError::ConnectionClosed);
-                            }
-                            inner.connected.send_replace(true);
-                            inner.reconnect_tx.send(()).ok();
+                match tokio::time::timeout(inner.timeout, restore).await {
+                    Ok(Ok(new_stream)) => {
+                        // Serialize notification with close().
+                        let closing = inner.closing.borrow();
+                        if *closing {
+                            return Err(DaemonError::ConnectionClosed);
                         }
+                        inner.connected.send_replace(true);
+                        inner.reconnect_tx.send(()).ok();
 
                         info!("Reconnected to daemon successfully");
                         return Ok(new_stream);
                     }
-                    Err(e) => {
-                        warn!("Reconnect attempt {attempt} failed: {e}");
-                        tokio::time::sleep(backoff).await;
-                        backoff = (backoff * 2).min(max_backoff);
-                    }
+                    Ok(Err(e)) => warn!("Reconnect attempt {attempt} failed: {e}"),
+                    Err(_) => warn!("Reconnect attempt {attempt} timed out"),
                 }
             }
         }

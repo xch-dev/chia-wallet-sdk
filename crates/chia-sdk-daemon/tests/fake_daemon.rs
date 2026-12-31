@@ -409,3 +409,84 @@ async fn close_finishes_without_peer_reply() -> Result<()> {
     assert!(reconnects.try_recv().is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn silent_handshake_times_out() -> Result<()> {
+    let daemon = FakeDaemon::start().await?;
+    let timeout = Duration::from_millis(200);
+    let result = within(DaemonClient::connect(
+        &daemon.url(),
+        Connector::Plain,
+        timeout,
+    ))
+    .await;
+    assert!(matches!(result, Err(DaemonError::Timeout(d)) if d == timeout));
+    Ok(())
+}
+
+#[tokio::test]
+async fn reconnect_retries_a_silent_handshake_after_backoff() -> Result<()> {
+    let daemon = FakeDaemon::start().await?;
+    let url = daemon.url();
+    let (client, mut ws) = within(async {
+        tokio::join!(
+            DaemonClient::connect(&url, Connector::Plain, Duration::from_secs(1)),
+            daemon.accept()
+        )
+    })
+    .await;
+    let client = client?;
+    client.set_max_reconnect_attempts(Some(2));
+    let origin = within(expect_registration(&mut ws, None)).await;
+    let mut reconnects = client.on_reconnect();
+    let start = tokio::time::Instant::now();
+    drop(ws);
+    let (_silent, _) = within(daemon.listener.accept()).await?;
+    let mut ws = within(daemon.accept()).await;
+    assert!(start.elapsed() >= Duration::from_secs(2));
+    assert_eq!(
+        within(expect_registration(&mut ws, Some(&origin))).await,
+        origin
+    );
+    within(reconnects.recv()).await?;
+    assert!(reconnects.try_recv().is_err());
+    assert_network_info(&client, &mut ws, &origin).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_service_write_does_not_announce_reconnect() -> Result<()> {
+    let daemon = FakeDaemon::start().await?;
+    let (client, mut ws, origin) = accept_client(&daemon).await;
+    client.set_max_reconnect_attempts(Some(2));
+    let mut reconnects = client.on_reconnect();
+    // Larger than the loopback send buffer. Drop the first replacement
+    // connection after the origin, while the service frame is still in flight.
+    let service = "x".repeat(12 * 1024 * 1024);
+    within(async {
+        let (events, registered) = tokio::join!(
+            client.subscribe(&service),
+            expect_registration(&mut ws, Some(&origin))
+        );
+        events.unwrap();
+        assert!(registered == service);
+    })
+    .await;
+    drop(ws);
+    let mut broken = within(daemon.accept()).await;
+    assert_eq!(
+        within(expect_registration(&mut broken, Some(&origin))).await,
+        origin
+    );
+    drop(broken);
+    let mut ws = within(daemon.accept()).await;
+    assert_eq!(
+        within(expect_registration(&mut ws, Some(&origin))).await,
+        origin
+    );
+    assert!(within(expect_registration(&mut ws, Some(&origin))).await == service);
+    within(reconnects.recv()).await?;
+    assert!(reconnects.try_recv().is_err());
+    assert_network_info(&client, &mut ws, &origin).await;
+    Ok(())
+}
