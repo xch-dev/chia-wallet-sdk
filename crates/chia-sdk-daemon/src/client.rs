@@ -563,6 +563,49 @@ mod inner {
         }
     }
 
+    async fn handle_inbound_messages(
+        mut stream: Stream,
+        pending: Arc<Pending>,
+        event_tx: broadcast::Sender<DaemonEvent>,
+    ) -> Result<(), DaemonError> {
+        while let Some(message) = stream.next().await {
+            let message = message?;
+
+            let text = match message {
+                tungstenite::Message::Text(text) => text,
+                tungstenite::Message::Binary(bin) => tungstenite::Utf8Bytes::try_from(bin)
+                    .map_err(|_| DaemonError::ConnectionClosed)?,
+                tungstenite::Message::Close(..) => break,
+                tungstenite::Message::Ping(..)
+                | tungstenite::Message::Pong(..)
+                | tungstenite::Message::Frame(..) => continue,
+            };
+
+            let response: WebsocketResponse = match serde_json::from_str(&text) {
+                Ok(resp) => resp,
+                Err(e) => {
+                    warn!("Failed to parse daemon message: {e}");
+                    continue;
+                }
+            };
+
+            let sender = pending.lock().unwrap().remove(&response.request_id);
+            if let Some(sender) = sender {
+                sender.send(response.data).ok();
+            } else {
+                let event = DaemonEvent {
+                    command: response.command,
+                    origin: response.origin,
+                    data: response.data,
+                };
+
+                event_tx.send(event).ok();
+            }
+        }
+
+        Ok(())
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -629,49 +672,6 @@ mod inner {
             ));
             assert!(client.0.pending.lock().unwrap().is_empty());
         }
-    }
-
-    async fn handle_inbound_messages(
-        mut stream: Stream,
-        pending: Arc<Pending>,
-        event_tx: broadcast::Sender<DaemonEvent>,
-    ) -> Result<(), DaemonError> {
-        while let Some(message) = stream.next().await {
-            let message = message?;
-
-            let text = match message {
-                tungstenite::Message::Text(text) => text,
-                tungstenite::Message::Binary(bin) => tungstenite::Utf8Bytes::try_from(bin)
-                    .map_err(|_| DaemonError::ConnectionClosed)?,
-                tungstenite::Message::Close(..) => break,
-                tungstenite::Message::Ping(..)
-                | tungstenite::Message::Pong(..)
-                | tungstenite::Message::Frame(..) => continue,
-            };
-
-            let response: WebsocketResponse = match serde_json::from_str(&text) {
-                Ok(resp) => resp,
-                Err(e) => {
-                    warn!("Failed to parse daemon message: {e}");
-                    continue;
-                }
-            };
-
-            let sender = pending.lock().unwrap().remove(&response.request_id);
-            if let Some(sender) = sender {
-                sender.send(response.data).ok();
-            } else {
-                let event = DaemonEvent {
-                    command: response.command,
-                    origin: response.origin,
-                    data: response.data,
-                };
-
-                event_tx.send(event).ok();
-            }
-        }
-
-        Ok(())
     }
 }
 
