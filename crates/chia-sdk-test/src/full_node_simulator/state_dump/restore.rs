@@ -294,6 +294,7 @@ impl TryFrom<SimulatorStateDump> for FullNodeSimulator {
             .ok_or(StateDumpError::MissingGenesisTimestamp)?;
         let mut simulator = Self {
             rng: dump.rng,
+            mempool_mode: true,
             state: ChainState::new(
                 0,
                 first_timestamp,

@@ -156,6 +156,7 @@ impl FullNodeSimulator {
         for (tx_id, item) in std::mem::take(&mut self.mempool) {
             self.record_mempool_removed(tx_id, &item, MempoolRemoveReason::Conflict);
         }
+        restored.mempool_mode = self.mempool_mode;
         restored.peer_events = std::mem::take(&mut self.peer_events);
         *self = restored;
         Ok(())

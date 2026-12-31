@@ -2097,6 +2097,7 @@ export declare class FullNodeSimulator {
   constructor()
   static withSeed(seed: bigint): FullNodeSimulator
   static withSecretKey(secretKey: SecretKey): FullNodeSimulator
+  setMempoolMode(enabled: boolean): void
   height(): number
   headerHash(): Buffer
   headerHashOf(height: number): Buffer | null
@@ -4843,6 +4844,7 @@ export declare class Simulator {
   static withConstants(constants: ConsensusConstants): Simulator
   constants(): ConsensusConstants
   aggSigConstants(): AggSigConstants
+  setMempoolMode(enabled: boolean): void
   height(): number
   nextTimestamp(): bigint
   headerHash(): Buffer

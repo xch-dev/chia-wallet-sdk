@@ -34,7 +34,7 @@ impl FullNodeSimulator {
         &self,
         spend_bundle: SpendBundle,
     ) -> Result<ValidatedBundle, SimulatorError> {
-        self.validate_bundle_with_overlay(spend_bundle, None)
+        self.validate_bundle_with_overlay(spend_bundle, None, false)
     }
 
     #[cfg(feature = "serde")]
@@ -43,13 +43,14 @@ impl FullNodeSimulator {
         spend_bundle: SpendBundle,
         overlay: &ValidationOverlay,
     ) -> Result<ValidatedBundle, SimulatorError> {
-        self.validate_bundle_with_overlay(spend_bundle, Some(overlay))
+        self.validate_bundle_with_overlay(spend_bundle, Some(overlay), false)
     }
 
-    fn validate_bundle_with_overlay(
+    pub(super) fn validate_bundle_with_overlay(
         &self,
         spend_bundle: SpendBundle,
         overlay: Option<&ValidationOverlay>,
+        mempool_mode: bool,
     ) -> Result<ValidatedBundle, SimulatorError> {
         let constants = default_constants(self.genesis_challenge, self.genesis_challenge);
         let clock = ValidationClock {
@@ -61,7 +62,13 @@ impl FullNodeSimulator {
             ValidationSettings {
                 constants: &constants,
                 max_cost: 11_000_000_000 / 2,
-                flags: consensus_flags(&constants, None) | ConsensusFlags::COMPUTE_FINGERPRINT,
+                flags: consensus_flags(&constants, None)
+                    | ConsensusFlags::COMPUTE_FINGERPRINT
+                    | if mempool_mode {
+                        chia_consensus::flags::MEMPOOL_MODE
+                    } else {
+                        ConsensusFlags::empty()
+                    },
                 clock,
             },
         )

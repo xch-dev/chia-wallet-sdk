@@ -93,6 +93,7 @@ const SIMULATOR_GENESIS_CHALLENGE: Bytes32 = Bytes32::new(hex!(
 pub struct FullNodeSimulator {
     rng: ChaCha8Rng,
     state: ChainState,
+    mempool_mode: bool,
     orphaned_blocks: IndexMap<Bytes32, SimBlock>,
     mempool: IndexMap<Bytes32, ValidatedBundle>,
     farming_puzzle_hash: Bytes32,
@@ -111,6 +112,12 @@ impl Default for FullNodeSimulator {
 }
 
 impl FullNodeSimulator {
+    /// Enables or disables strict mempool validation for future submissions (on by default).
+    /// Block replay and transactions already admitted are unaffected.
+    pub fn set_mempool_mode(&mut self, enabled: bool) {
+        self.mempool_mode = enabled;
+    }
+
     /// Creates a simulator with the default seed of 1337.
     pub fn new() -> Self {
         Self::default()
@@ -218,6 +225,7 @@ impl FullNodeSimulator {
 
         Self {
             rng,
+            mempool_mode: true,
             state: ChainState::new(
                 genesis_height,
                 genesis_timestamp.saturating_add(1),

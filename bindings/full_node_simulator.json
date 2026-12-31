@@ -17,6 +17,11 @@
           "secret_key": "SecretKey"
         }
       },
+      "set_mempool_mode": {
+        "args": {
+          "enabled": "bool"
+        }
+      },
       "height": {
         "return": "u32"
       },

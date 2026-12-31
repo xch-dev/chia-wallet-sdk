@@ -483,3 +483,33 @@ fn dump_restore_keeps_time_moved_between_blocks() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn replay_uses_block_rules_and_keeps_local_admission_policy() -> anyhow::Result<()> {
+    let mut sim = FullNodeSimulator::new();
+    let (hash, puzzle) = to_puzzle(1)?;
+    sim.set_farming_ph(hash);
+    let reward = sim.farm_block(1)[0]
+        .reward_claims_incorporated
+        .as_ref()
+        .unwrap()[0];
+    let solution = to_program([(200_u16, ())])?;
+    let bundle = |coin| {
+        SpendBundle::new(
+            vec![CoinSpend::new(coin, puzzle.clone(), solution.clone())],
+            Signature::default(),
+        )
+    };
+    sim.set_mempool_mode(false);
+    assert!(sim.push_tx(bundle(reward)).success);
+    sim.farm_block(1);
+    let state = sim.dump_state()?;
+    for strict in [true, false] {
+        let mut restored = FullNodeSimulator::new();
+        restored.set_mempool_mode(strict);
+        restored.restore_state(&state)?;
+        let coin = restored.new_coin(hash, 1);
+        assert_eq!(restored.push_tx(bundle(coin)).success, !strict);
+    }
+    Ok(())
+}

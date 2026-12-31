@@ -340,3 +340,44 @@ fn moving_the_clock_past_an_expiry_removes_the_item() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn farm_block_includes_transaction_accepted_without_mempool_mode() -> anyhow::Result<()> {
+    let mut sim = FullNodeSimulator::new();
+    let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
+    let coin = sim.new_coin(puzzle_hash, 100);
+
+    // Unknown conditions are only allowed outside of mempool mode.
+    let unknown_condition = 100_u64;
+    let spend_bundle = SpendBundle::new(
+        vec![CoinSpend::new(
+            coin,
+            puzzle_reveal,
+            to_program([(unknown_condition, ())])?,
+        )],
+        Signature::default(),
+    );
+    assert!(!sim.push_tx(spend_bundle.clone()).success);
+
+    sim.set_mempool_mode(false);
+    assert!(sim.push_tx(spend_bundle).success);
+
+    // Blocks are validated without mempool rules, so the transaction is still included.
+    sim.set_mempool_mode(true);
+    sim.reorg_blocks(0, 0);
+    sim.farm_block(1);
+    assert_eq!(
+        sim.get_blockchain_state()
+            .blockchain_state
+            .unwrap()
+            .mempool_size,
+        0
+    );
+    assert!(
+        sim.get_coin_record_by_name(coin.coin_id())
+            .coin_record
+            .is_some_and(|record| record.spent)
+    );
+
+    Ok(())
+}

@@ -23,6 +23,11 @@
       "agg_sig_constants": {
         "return": "AggSigConstants"
       },
+      "set_mempool_mode": {
+        "args": {
+          "enabled": "bool"
+        }
+      },
       "height": {
         "return": "u32"
       },

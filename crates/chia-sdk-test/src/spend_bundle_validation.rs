@@ -217,7 +217,9 @@ mod tests {
         CoinRecord, ValidationClock, parse_additions, validate_absolute_conditions,
         validate_relative_conditions, validate_reserve_fee,
     };
-    use crate::{FullNodeSimulator, Simulator, SimulatorError, to_program, to_puzzle};
+    use crate::{
+        FullNodeSimulator, Simulator, SimulatorConfig, SimulatorError, to_program, to_puzzle,
+    };
 
     fn spend_with_condition(
         coin: Coin,
@@ -308,6 +310,45 @@ mod tests {
                 ErrorCode::AssertBeforeHeightAbsoluteFailed
             ))
         ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn simulators_use_mempool_mode_unless_disabled() -> anyhow::Result<()> {
+        let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
+        // Unknown condition opcodes are only rejected in mempool mode.
+        let solution = to_program([(200_u16, ())])?;
+
+        for mempool_mode in [true, false] {
+            let mut legacy = Simulator::with_config(SimulatorConfig {
+                mempool_mode,
+                ..Default::default()
+            });
+            let coin = legacy.new_coin(puzzle_hash, 1);
+            let bundle = SpendBundle::new(
+                vec![CoinSpend::new(
+                    coin,
+                    puzzle_reveal.clone(),
+                    solution.clone(),
+                )],
+                Signature::default(),
+            );
+            assert_eq!(legacy.new_transaction(bundle).is_ok(), !mempool_mode);
+
+            let mut full_node = FullNodeSimulator::new();
+            full_node.set_mempool_mode(mempool_mode);
+            let coin = full_node.new_coin(puzzle_hash, 1);
+            let bundle = SpendBundle::new(
+                vec![CoinSpend::new(
+                    coin,
+                    puzzle_reveal.clone(),
+                    solution.clone(),
+                )],
+                Signature::default(),
+            );
+            assert_eq!(full_node.push_tx(bundle).success, !mempool_mode);
+        }
 
         Ok(())
     }

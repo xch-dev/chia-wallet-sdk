@@ -21,6 +21,8 @@ pub struct SimulatorConfig {
     /// The seed for the random number generator used for coin parent ids, key pairs, and header
     /// hashes. Defaults to `1337`.
     pub seed: u64,
+    /// Apply stricter mempool checks to CLVM and conditions. Defaults to true.
+    pub mempool_mode: bool,
     /// The intended timestamp behavior. Defaults to [`TimestampMode::Increment`] starting at 0
     /// with a step of 1.
     ///
@@ -65,6 +67,7 @@ impl Default for SimulatorConfig {
     fn default() -> Self {
         Self {
             seed: 1337,
+            mempool_mode: true,
             timestamp_mode: TimestampMode::default(),
             save_spends: true,
             save_hints: true,

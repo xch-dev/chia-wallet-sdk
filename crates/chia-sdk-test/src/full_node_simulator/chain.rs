@@ -226,6 +226,8 @@ impl FullNodeSimulator {
         reverted
     }
 
+    // Recheck previously accepted transactions under block rules, even if new
+    // submissions now use a stricter policy.
     pub(super) fn requeue_transactions(
         &mut self,
         transactions: impl IntoIterator<Item = SpendBundle>,
@@ -235,7 +237,7 @@ impl FullNodeSimulator {
             let mut deferred = VecDeque::new();
             let mut made_progress = false;
             while let Some(spend_bundle) = pending.pop_front() {
-                match self.normalize_and_insert(spend_bundle.clone()) {
+                match self.normalize_with_policy(spend_bundle.clone(), false) {
                     Ok(()) => made_progress = true,
                     Err(SimulatorError::Validation(ErrorCode::UnknownUnspent)) => {
                         deferred.push_back(spend_bundle);
