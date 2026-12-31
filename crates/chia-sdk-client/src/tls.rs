@@ -1,4 +1,7 @@
-use std::fs;
+use std::{
+    fs,
+    io::{self, Write},
+};
 
 use chia_ssl::ChiaCertificate;
 
@@ -7,12 +10,11 @@ use tokio_tungstenite::Connector;
 
 use crate::ClientError;
 
-/// Loads a TLS certificate and private key from PEM files, or generates new ones if they
-/// can't be read.
+/// Loads an existing PEM pair without validating it, or generates one if both files are missing.
 ///
-/// If either file can't be read, a new certificate signed by the Chia CA is generated with
-/// [`ChiaCertificate::generate`] and written to both paths, replacing any existing file.
-/// The contents of existing files aren't validated.
+/// Returns an error for incomplete pairs and other read failures. New files are created
+/// exclusively, with mode 0600 on Unix (subject to umask). If creation fails, the function
+/// attempts to remove files it created. Use a trusted directory and serialize initial setup.
 ///
 /// The certificate is used to build a [`Connector`](tokio_tungstenite::Connector) with
 /// `create_native_tls_connector` or `create_rustls_connector`.
@@ -36,19 +38,37 @@ use crate::ClientError;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn load_ssl_cert(cert_path: &str, key_path: &str) -> Result<ChiaCertificate, ClientError> {
-    fs::read_to_string(cert_path)
-        .and_then(|cert| {
-            fs::read_to_string(key_path).map(|key| ChiaCertificate {
-                cert_pem: cert,
-                key_pem: key,
-            })
-        })
-        .or_else(|_| {
-            let cert = ChiaCertificate::generate()?;
-            fs::write(cert_path, &cert.cert_pem)?;
-            fs::write(key_path, &cert.key_pem)?;
-            Ok(cert)
-        })
+    match (fs::read_to_string(cert_path), fs::read_to_string(key_path)) {
+        (Ok(cert_pem), Ok(key_pem)) => Ok(ChiaCertificate { cert_pem, key_pem }),
+        (Err(cert), Err(key))
+            if cert.kind() == io::ErrorKind::NotFound && key.kind() == io::ErrorKind::NotFound =>
+        {
+            let pair = ChiaCertificate::generate()?;
+            write_new(key_path, &pair.key_pem)?;
+            if let Err(error) = write_new(cert_path, &pair.cert_pem) {
+                fs::remove_file(key_path).ok();
+                return Err(error.into());
+            }
+            Ok(pair)
+        }
+        (Err(error), _) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        (_, Err(error)) | (Err(error), _) => Err(error.into()),
+    }
+}
+
+fn write_new(path: &str, pem: &str) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+
+    let mut file = options.open(path)?;
+    if let Err(error) = file.write_all(pem.as_bytes()) {
+        drop(file);
+        fs::remove_file(path).ok();
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Creates a `native-tls` [`Connector`] that authenticates with the given client certificate.
@@ -184,7 +204,7 @@ pub fn create_rustls_connector(cert: &ChiaCertificate) -> Result<Connector, Clie
     Ok(Connector::Rustls(Arc::new(config)))
 }
 
-#[cfg(all(test, any(feature = "native-tls", feature = "rustls")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -201,6 +221,47 @@ mod tests {
     fn test_create_native_tls_connector() -> Result<(), ClientError> {
         let cert = ChiaCertificate::generate()?;
         create_native_tls_connector(&cert)?;
+        Ok(())
+    }
+
+    #[test]
+    fn certificate_pair_creation_and_recovery() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("chia-sdk-pair-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let cert = dir.join("wallet.crt");
+        let key = dir.join("wallet.key");
+        let cert = cert.to_str().unwrap();
+        let key = key.to_str().unwrap();
+
+        let missing = dir.join("missing/wallet.crt");
+        assert!(load_ssl_cert(missing.to_str().unwrap(), key).is_err());
+        assert!(!std::path::Path::new(key).try_exists()?);
+
+        fs::write(cert, "existing")?;
+        assert!(load_ssl_cert(cert, key).is_err());
+        assert_eq!(fs::read_to_string(cert)?, "existing");
+        fs::remove_file(cert)?;
+        fs::write(key, "private")?;
+        assert!(load_ssl_cert(cert, key).is_err());
+        assert_eq!(fs::read_to_string(key)?, "private");
+        fs::write(cert, [0xff])?;
+        assert!(
+            matches!(load_ssl_cert(cert, key), Err(ClientError::Io(err)) if err.kind() == io::ErrorKind::InvalidData)
+        );
+        assert_eq!(fs::read(cert)?, [0xff]);
+        fs::remove_file(key)?;
+        fs::remove_file(cert)?;
+
+        let created = load_ssl_cert(cert, key)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(key)?.permissions().mode() & 0o777, 0o600);
+        }
+        let loaded = load_ssl_cert(cert, key)?;
+        assert_eq!(created.key_pem, loaded.key_pem);
+        assert_eq!(created.cert_pem, loaded.cert_pem);
+        fs::remove_dir_all(dir)?;
         Ok(())
     }
 }

@@ -66,7 +66,7 @@ mod inner {
     /// use chia_sdk_daemon::DaemonClient;
     ///
     /// // Use the daemon's existing certificate from `config/ssl/daemon` in the Chia root
-    /// // directory. Note that `load_ssl_cert` generates new files if these can't be read.
+    /// // directory. Note that `load_ssl_cert` generates a pair only if both files are missing.
     /// let cert = load_ssl_cert("private_daemon.crt", "private_daemon.key")?;
     /// let connector = create_rustls_connector(&cert)?;
     ///
