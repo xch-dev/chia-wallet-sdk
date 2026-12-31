@@ -204,7 +204,7 @@ pub fn create_rustls_connector(cert: &ChiaCertificate) -> Result<Connector, Clie
     Ok(Connector::Rustls(Arc::new(config)))
 }
 
-#[cfg(all(test, any(feature = "native-tls", feature = "rustls")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -223,11 +223,6 @@ mod tests {
         create_native_tls_connector(&cert)?;
         Ok(())
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn certificate_pair_creation_and_recovery() -> anyhow::Result<()> {
