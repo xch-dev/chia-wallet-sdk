@@ -1,8 +1,10 @@
 /// The default [`ClearSigningLimits::max_cost`], which is a tenth of the maximum cost of a block.
 ///
-/// Clear signing only runs the inner puzzles of the spends it verifies (and of bulletins), not their whole puzzles, so
+/// Vault clear signing only runs the inner puzzles of the spends it verifies (and of bulletins), so
 /// it needs far less than consensus does. Combining 100 CAT coins, the most that Cloud Wallet combines at once, uses
 /// about 5 million. Burning all of it takes about 400 milliseconds in a release build on a recent laptop.
+/// `parse_wallet_transaction` also runs each full puzzle to check the required signatures and
+/// the actual outputs, so it uses more of the same budget.
 pub const CLEAR_SIGNING_DEFAULT_MAX_COST: u64 = 1_000_000_000;
 
 /// The default [`ClearSigningLimits::max_reveals`], which is ten times the most coins that Cloud Wallet spends at once.

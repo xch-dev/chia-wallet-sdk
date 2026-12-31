@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use bindy::Result;
+use chia_bls::PublicKey;
 use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend};
 use chia_sdk_driver::{
     self as sdk, BagFormat, BagPayment, Bulletin, Cat, ClawbackPath, ClawbackV2,
@@ -10,8 +11,8 @@ use chia_sdk_driver::{
 };
 
 use crate::{
-    AsProgram, Clvm, Nft, NotarizedPayment, PartialOfferInfo, Payment, Program, SecureTheBag,
-    Spend, Vault, conditions_to_programs,
+    AggSigConstants, AsProgram, Clvm, Nft, NotarizedPayment, PartialOfferInfo, Payment, Program,
+    SecureTheBag, Spend, Vault, conditions_to_programs,
 };
 
 type SharedContext = Arc<Mutex<SpendContext>>;
@@ -139,6 +140,108 @@ impl Reveals {
             })?;
         Ok(())
     }
+}
+
+#[derive(Clone)]
+pub struct WalletTransaction {
+    pub committed_spends: Vec<WalletSpend>,
+    pub preview_spends: Vec<WalletSpend>,
+    pub unsupported_coin_ids: Vec<Bytes32>,
+    pub unsupported_signing_coin_ids: Vec<Bytes32>,
+    pub change_coin_ids: Vec<Bytes32>,
+    pub unmatched_assertions: Vec<Bytes32>,
+    pub asserted_payments: Vec<AssertedNotarizedPayment>,
+    pub received_payments: Vec<AssertedPayment>,
+    pub external_payments: Vec<AssertedPayment>,
+    pub asset_flows: Vec<AssetFlow>,
+    pub reserved_fee: u64,
+    pub earliest_time: Option<u64>,
+    pub expiration_time: Option<u64>,
+    pub bundle_fee: Option<u128>,
+}
+
+#[derive(Clone)]
+pub struct WalletSpend {
+    pub asset: ParsedAsset,
+    pub children: Vec<ParsedChild>,
+    pub signing_key: Option<PublicKey>,
+    pub signing_message: Option<Bytes>,
+    pub clawback: Option<ClawbackInfo>,
+    pub partial_offer: Option<PartialOfferInfo>,
+    pub fill_requested_amount: Option<u64>,
+}
+
+pub fn parse_wallet_transaction(
+    clvm: Clvm,
+    coin_spends: Vec<CoinSpend>,
+    constants: AggSigConstants,
+    signing_keys: Vec<PublicKey>,
+    p2_puzzle_hashes: Vec<Bytes32>,
+    reveals: Reveals,
+) -> Result<WalletTransaction> {
+    crate::program::check_context(&reveals.clvm, &clvm.0)?;
+    let reveals = reveals.inner.lock().unwrap().clone();
+    let mut ctx = clvm.0.lock().unwrap();
+    let transaction = sdk::parse_wallet_transaction(
+        &mut ctx,
+        &coin_spends,
+        &constants.0,
+        &signing_keys,
+        &p2_puzzle_hashes,
+        reveals,
+    )?;
+    let mut spends = |spends: Vec<sdk::WalletSpend>| {
+        spends
+            .into_iter()
+            .map(|spend| {
+                Ok(WalletSpend {
+                    asset: ParsedAsset::from_sdk(&clvm.0, spend.asset),
+                    children: spend
+                        .children
+                        .into_iter()
+                        .map(|child| ParsedChild::from_sdk(&mut ctx, &clvm.0, child))
+                        .collect::<Result<_>>()?,
+                    signing_key: spend.signing_key,
+                    signing_message: spend.signing_message,
+                    clawback: spend.clawback.map(Into::into),
+                    partial_offer: spend.partial_offer.map(Into::into),
+                    fill_requested_amount: spend.fill_requested_amount,
+                })
+            })
+            .collect::<Result<_>>()
+    };
+    Ok(WalletTransaction {
+        committed_spends: spends(transaction.committed_spends)?,
+        preview_spends: spends(transaction.preview_spends)?,
+        unsupported_coin_ids: transaction.unsupported_coin_ids,
+        unsupported_signing_coin_ids: transaction.unsupported_signing_coin_ids,
+        change_coin_ids: transaction.change_coin_ids,
+        unmatched_assertions: transaction.unmatched_assertions,
+        asserted_payments: transaction
+            .asserted_payments
+            .into_iter()
+            .map(|payment| AssertedNotarizedPayment::from_sdk(&clvm.0, payment))
+            .collect(),
+        received_payments: transaction
+            .received_payments
+            .into_iter()
+            .map(|payment| AssertedPayment::from_sdk(&clvm.0, payment))
+            .collect(),
+        external_payments: transaction
+            .external_payments
+            .into_iter()
+            .map(|payment| AssertedPayment::from_sdk(&clvm.0, payment))
+            .collect(),
+        asset_flows: transaction
+            .asset_flows
+            .into_iter()
+            .map(|flow| AssetFlow::from_sdk(&clvm.0, flow))
+            .collect(),
+        reserved_fee: transaction.reserved_fee,
+        earliest_time: transaction.earliest_time,
+        expiration_time: transaction.expiration_time,
+        bundle_fee: transaction.bundle_fee,
+    })
 }
 
 pub fn parse_vault_transaction(

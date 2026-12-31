@@ -68,6 +68,41 @@ assert!(cats.iter().any(|cat| cat.info.p2_puzzle_hash == alice.puzzle_hash && ca
 # Ok::<(), anyhow::Error>(())
 ```
 
+# Clear signing
+
+Enable `wallet-clear-signing` and use `parse_wallet_transaction` to review ordinary BLS spends.
+Supply trusted signing keys and
+wallet destination hashes separately. A hash match can identify a change destination but cannot
+establish that the wallet authorizes a spend. Use [`parse_vault_transaction`] for vaults.
+
+Only show `WalletTransaction::committed_spends` as fixed after matching the actual signing
+requests. Compare the exact coin, key and network-specific message for every wallet signature.
+Keep wallet checks for prior signatures, spent coins and shared custody. An empty set of keys
+produces a preview. Never use the parser to authorize a signature automatically.
+
+- Show change and external outputs separately, and omit ephemeral coins from final balances.
+  A clawback receiver can still lose the payment. Hints and text memos identify no owner.
+- Show asserted settlement payments once, with a warning for an unbound nonce. An offer
+  placeholder or a preview of a settlement spend alone proves no receipt. Missing payment
+  reveals can leave unmatched assertions. A revocable CAT announcement cannot prove payment
+  because the issuer can use a different path. The wallet parser rejects such claims.
+- A partial offer locks value now, and fills are conditional. Reveal every sibling offer from
+  the same parent. Only trusted change can accompany those offers. The parser rejects shared
+  maker and settlement pairs under one parent and offers requesting revocable CATs. Treat a
+  payment using the parent's ID as unbound because an immediate fill can share it.
+- Distinguish the reserved minimum from the preview fee and unexplained value. The totals only
+  cover supported commitments. Display all unsupported inputs, especially those requiring signatures.
+- Block signing on any error, any entry in `unsupported_signing_coin_ids`, or any wallet
+  authorization that cannot be verified. Show the failure and allow cancellation. Never
+  retry with fewer spends, no keys, relaxed limits or a blind signing prompt.
+- A caller such as Sage can show additional context for unsupported inputs, including DIDs,
+  options, issuance, NFT mint provenance or metadata updates, custom custody, recovery and
+  authority changes. Delegated puzzle announcements may authorize other coins and are
+  unsupported, as are nonstandard short NFT ownership conditions. Pre-split outputs alone
+  cannot establish future offer terms. Keep these
+  explanations separate from verified effects. An unrelated unsigned input by itself does
+  not imply an unsupported signing request.
+
 # Spend context
 
 Puzzles and solutions are CLVM values, which are allocated in an [`Allocator`](clvmr::Allocator).
@@ -165,7 +200,8 @@ many spends can be revealed, how large they can be, and the total CLVM cost of p
 
 # Feature flags
 
-- `clear-signing-core` selects the experimental spend graph behind [`parse_vault_transaction`].
+- `wallet-clear-signing` enables ordinary BLS summaries using the shared graph. It leaves vault verification unchanged.
+- `clear-signing-core` includes `wallet-clear-signing` and selects the experimental spend graph behind [`parse_vault_transaction`].
   It checks spend dependencies before counting assertions or fees. The default verifier remains
   available during review. A concurrent spend assertion alone never establishes a destination.
   Treat unbound custody and replaceable revocable spends as conditional in either implementation.

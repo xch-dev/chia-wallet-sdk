@@ -1,4 +1,7 @@
-//! Clear signing for vaults: parsing a vault spend into a summary that a person can review before signing.
+//! Clear signing for ordinary wallets and vaults.
+//!
+//! For standard BLS wallets enable `wallet-clear-signing` and use `parse_wallet_transaction`. Only spends fixed by the requested
+//! wallet signatures contribute to its committed totals. See `WalletTransaction` for previews and gaps.
 //!
 //! A vault's custody signs a delegated puzzle hash, which on its own says nothing about what the transaction does.
 //! [`parse_vault_transaction`] takes the delegated spend, the vault's launcher id, and the untrusted [`Reveals`] of
@@ -33,7 +36,7 @@
 //! come from the caller. Labels, hints and bundle membership are never sources of authority.
 
 mod children;
-#[cfg(feature = "clear-signing-core")]
+#[cfg(feature = "wallet-clear-signing")]
 mod core;
 mod delegated_spend;
 mod facts;
@@ -52,6 +55,8 @@ mod signing;
 mod vault_message;
 mod vault_spend;
 mod vault_transaction;
+#[cfg(feature = "wallet-clear-signing")]
+mod wallet_transaction;
 
 pub use children::*;
 pub use delegated_spend::*;
@@ -68,6 +73,8 @@ pub use signing::*;
 pub use vault_message::*;
 pub use vault_spend::*;
 pub use vault_transaction::*;
+#[cfg(feature = "wallet-clear-signing")]
+pub use wallet_transaction::*;
 
 #[cfg(test)]
 mod action_tests;
@@ -83,3 +90,5 @@ mod revocable_tests;
 mod tests;
 #[cfg(test)]
 mod vault_spend_tests;
+#[cfg(all(test, feature = "wallet-clear-signing"))]
+mod wallet_tests;

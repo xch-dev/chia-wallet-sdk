@@ -18,6 +18,7 @@ The Wallet SDK handles the low-level details of Chia's coin set model so you can
 - **Offers** - create, inspect, and take Chia offer files
 - **Action system** for describing high-level operations (sends, issuance, minting, etc) and letting the SDK assemble the spends
 - **Signing** - compute the BLS and secp signatures required by a set of coin spends
+- **[Clear signing](crates/chia-sdk-driver/docs.md#clear-signing)** for ordinary BLS wallets and vaults
 - **Networking** - connect to full node peers over the light wallet protocol, query the [coinset.org](https://coinset.org) API, or talk to a local Chia daemon via RPC
 - **Testing** - an in-memory blockchain simulator for exercising spends without a real network
 - **Typed conditions and puzzle info** shared across the whole stack
@@ -50,6 +51,7 @@ The Rust crate re-exports a set of smaller crates, which can also be used indivi
 
 | Feature                 | Description                                                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `wallet-clear-signing` | Review ordinary BLS wallet spends with `parse_wallet_transaction` |
 | `chip-0008`             | Splitter puzzle ([CHIP-0008](https://github.com/Chia-Network/chips/blob/main/CHIPs/chip-0008.md))         |
 | `chip-0021`             | NFT fusion puzzle ([CHIP-0021](https://github.com/Chia-Network/chips/blob/main/CHIPs/chip-0021.md))       |
 | `chip-0035`             | DataLayer store support ([CHIP-0035](https://github.com/Chia-Network/chips/blob/main/CHIPs/chip-0035.md)) |

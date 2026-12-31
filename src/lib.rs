@@ -60,6 +60,7 @@
 //! * `native-tls`: Enables connecting to peers, full node RPC servers, and the daemon using the
 //!   platform's TLS library.
 //! * `rustls`: The same as `native-tls`, but uses `rustls` instead.
+//! * `wallet-clear-signing`: Enables `driver::parse_wallet_transaction` for ordinary BLS wallets.
 //! * `chip-0008`: Enables the `SplitterLayer` from CHIP-0008, which divides a coin between the
 //!   recipients of a fixed payout scheme.
 //! * `chip-0021`: Enables NFT fusion from CHIP-0021, with the `Fusion` primitive, which swaps the

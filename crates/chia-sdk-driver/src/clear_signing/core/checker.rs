@@ -108,8 +108,8 @@ pub(super) fn check(graph: &SpendGraph, proof: &[Step]) -> Result<Checked, Drive
     }
     let reserved_fee = facts.reserved_fees().try_into()?;
     Ok(Checked {
-        facts,
         order,
         reserved_fee,
+        facts,
     })
 }

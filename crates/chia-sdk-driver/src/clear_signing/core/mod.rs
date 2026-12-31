@@ -30,6 +30,8 @@ pub(super) enum Authorization {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+// Only the vault adapter creates time-dependent graph nodes.
+#[cfg_attr(not(feature = "clear-signing-core"), allow(dead_code))]
 pub(super) enum Guard {
     #[default]
     Always,
