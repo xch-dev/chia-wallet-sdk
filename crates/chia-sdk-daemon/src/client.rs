@@ -337,14 +337,12 @@ mod inner {
                 return Err(DaemonError::ConnectionClosed);
             }
 
-            let request_id = next_request_id();
-
             let request = WebsocketRequest {
                 command: command.to_string(),
                 ack: false,
                 origin: self.0.origin.clone(),
                 destination: destination.to_string(),
-                request_id: request_id.clone(),
+                request_id: next_request_id(),
                 data,
             };
 
@@ -358,11 +356,11 @@ mod inner {
                 if !self.is_usable() {
                     return Err(DaemonError::ConnectionClosed);
                 }
-                pending.insert(request_id.clone(), tx);
+                pending.insert(request.request_id.clone(), tx);
             }
             let _guard = PendingRequest {
                 pending: &self.0.pending,
-                id: request_id,
+                id: request.request_id,
             };
             sink.send(tungstenite::Message::Text(msg.into()))
                 .await
