@@ -1,4 +1,7 @@
-use std::sync::{LazyLock, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    LazyLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use chia_consensus::{
     consensus_constants::ConsensusConstants, flags::ConsensusFlags,
@@ -251,7 +254,13 @@ mod tests {
     fn run(source: &str, flags: ClvmFlags) -> Result<NodePtr, EvalErr> {
         let mut allocator = Allocator::new();
         let puzzle = assemble(&mut allocator, source).expect("valid program");
-        let result = run_program(&mut allocator, &DebugDialect::new(flags, true), puzzle, NodePtr::NIL, 0);
+        let result = run_program(
+            &mut allocator,
+            &DebugDialect::new(flags, true),
+            puzzle,
+            NodePtr::NIL,
+            0,
+        );
         let release = run_program(
             &mut allocator,
             &ChiaDialect::new(flags),
