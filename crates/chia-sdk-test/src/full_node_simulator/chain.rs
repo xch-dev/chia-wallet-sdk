@@ -293,9 +293,7 @@ impl FullNodeSimulator {
     /// The reason a mempool item that fails validation with `error` is removed: [`Expired`] if
     /// one of its `ASSERT_BEFORE_*` conditions no longer passes, otherwise [`Conflict`].
     ///
-    /// Items expire when the chain's clock is moved past their `ASSERT_BEFORE_SECONDS_*`
-    /// conditions with [`FullNodeSimulator::set_next_timestamp`] or
-    /// [`FullNodeSimulator::pass_time`].
+    /// Pending transactions expire when a new peak reaches their deadline.
     ///
     /// [`Expired`]: MempoolRemoveReason::Expired
     /// [`Conflict`]: MempoolRemoveReason::Conflict

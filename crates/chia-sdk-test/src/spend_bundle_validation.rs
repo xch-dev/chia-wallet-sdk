@@ -313,6 +313,7 @@ mod tests {
         legacy.create_block();
         let legacy_coin = legacy.new_coin(puzzle_hash, 100);
         let (height, timestamp) = (legacy.height(), legacy.timestamp());
+        legacy.create_block();
         let cases: [(Condition<NodePtr>, ErrorCode); 2] = [
             (
                 AssertMyBirthHeight::new(height + 1).into(),
@@ -342,6 +343,7 @@ mod tests {
             .get_coin_record_by_name(full_node_coin.coin_id())
             .coin_record
             .expect("missing coin record");
+        full_node.farm_block(1);
         let cases: [(Condition<NodePtr>, ErrorCode); 2] = [
             (
                 AssertMyBirthHeight::new(record.confirmed_block_index + 1).into(),

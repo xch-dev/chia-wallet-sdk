@@ -496,7 +496,7 @@ impl Simulator {
         validate_time_locks(&conds, &removal_records, clock).map_err(SimulatorError::Validation)?;
 
         // Update the coin data.
-        let mut updates = added_coins.clone();
+        let mut updates = added_coins;
         updates.extend(removed_coins);
 
         self.create_block();

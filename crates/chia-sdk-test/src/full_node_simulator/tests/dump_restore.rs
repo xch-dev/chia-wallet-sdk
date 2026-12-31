@@ -127,6 +127,24 @@ fn dump_restore_accepts_separate_parent_child_bundles_in_one_block() -> anyhow::
     let state = sim.dump_state()?;
     let value: serde_json::Value = serde_json::from_str(&state)?;
     assert_eq!(value["version"], 1);
+
+    // A separate bundle in the same block cannot assert the child's birth height.
+    let mut invalid = value;
+    let replacement = SpendBundle::new(
+        vec![CoinSpend::new(
+            child,
+            to_puzzle(1)?.1,
+            to_program([chia_sdk_types::conditions::AssertMyBirthHeight::new(3)])?,
+        )],
+        Signature::default(),
+    );
+    invalid["blocks"][2]["transactions"][1] = serde_json::to_value(replacement)?;
+    assert!(matches!(
+        FullNodeSimulator::new().restore_state(&invalid.to_string()),
+        Err(crate::SimulatorError::Validation(
+            chia_consensus::validation_error::ErrorCode::EphemeralRelativeCondition
+        ))
+    ));
     let mut restored = FullNodeSimulator::new();
     restored.restore_state(&state)?;
 
