@@ -412,7 +412,7 @@ mod tests {
         }
         .to_clvm(&mut allocator)?;
 
-        let output = run_debug_puzzle(&mut allocator, ptr)?;
+        let output = run_puzzle(&mut allocator, ptr, NodePtr::NIL)?;
 
         assert_eq!(hex::encode(node_to_bytes(&allocator, output)?), "8200e6");
 
@@ -472,7 +472,7 @@ mod tests {
         }
         .to_clvm(&mut allocator)?;
 
-        let output = run_puzzle(&mut allocator, ptr, NodePtr::NIL)?;
+        let output = run_debug_puzzle(&mut allocator, ptr)?;
 
         assert_eq!(hex::encode(node_to_bytes(&allocator, output)?), "8200e6");
 
