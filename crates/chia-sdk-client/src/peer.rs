@@ -28,7 +28,7 @@ use crate::{ClientError, RateLimiter, V2_RATE_LIMITS, request_map::RequestMap};
 #[cfg(any(feature = "native-tls", feature = "rustls"))]
 use tokio_tungstenite::Connector;
 
-type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type Sink = SplitSink<WebSocket, tungstenite::Message>;
 type Stream = SplitStream<WebSocket>;
 type Response<T, E> = std::result::Result<T, E>;
@@ -82,6 +82,15 @@ pub struct PeerOptions {
     /// Maximum queued notifications, from 1 to Tokio's semaphore permit limit.
     /// Defaults to 1024. Overflow disconnects the peer.
     pub notification_capacity: usize,
+}
+
+impl PeerOptions {
+    fn validate(&self) -> Result<(), ClientError> {
+        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&self.notification_capacity) {
+            return Err(ClientError::InvalidNotificationCapacity);
+        }
+        Ok(())
+    }
 }
 
 impl Default for PeerOptions {
@@ -200,13 +209,24 @@ impl Peer {
         connector: Connector,
         options: PeerOptions,
     ) -> Result<(Self, mpsc::Receiver<Message>), ClientError> {
+        let ws = Self::open_websocket(uri, connector, options).await?;
+        Self::from_websocket(ws, options)
+    }
+
+    #[cfg(any(feature = "native-tls", feature = "rustls"))]
+    pub(crate) async fn open_websocket(
+        uri: &str,
+        connector: Connector,
+        options: PeerOptions,
+    ) -> Result<WebSocket, ClientError> {
+        options.validate()?;
         let (ws, _) = tokio::time::timeout(
             options.handshake_timeout,
             tokio_tungstenite::connect_async_tls_with_config(uri, None, false, Some(connector)),
         )
         .await
         .map_err(|_| ClientError::HandshakeTimeout)??;
-        Self::from_websocket(ws, options)
+        Ok(ws)
     }
 
     /// Creates a peer from an existing websocket connection, and returns it with the receiver
@@ -222,6 +242,15 @@ impl Peer {
         ws: WebSocket,
         options: PeerOptions,
     ) -> Result<(Self, mpsc::Receiver<Message>), ClientError> {
+        Self::start(ws, options, None)
+    }
+
+    pub(crate) fn start(
+        ws: WebSocket,
+        options: PeerOptions,
+        handshake: Option<oneshot::Sender<Message>>,
+    ) -> Result<(Self, mpsc::Receiver<Message>), ClientError> {
+        options.validate()?;
         let socket_addr = match ws.get_ref() {
             #[cfg(feature = "native-tls")]
             MaybeTlsStream::NativeTls(tls) => {
@@ -241,9 +270,6 @@ impl Peer {
         let (sink, stream) = ws.split();
         let sink = Arc::new(Mutex::new(Some(sink)));
         let inbound_sink = sink.clone();
-        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&options.notification_capacity) {
-            return Err(ClientError::InvalidNotificationCapacity);
-        }
         let (sender, receiver) = mpsc::channel(options.notification_capacity);
 
         let requests = Arc::new(RequestMap::new());
@@ -252,7 +278,7 @@ impl Peer {
         let inbound_handle = tokio::spawn(async move {
             tokio::select! {
                 () = requests_clone.closed() => {}
-                result = handle_inbound_messages(stream, &sender, &requests_clone) => {
+                result = handle_inbound_messages(stream, &sender, &requests_clone, handshake) => {
                     if let Err(error) = result {
                         debug!("Error handling message: {error}");
                     }
@@ -609,6 +635,7 @@ async fn handle_inbound_messages(
     mut stream: Stream,
     sender: &mpsc::Sender<Message>,
     requests: &RequestMap,
+    mut handshake: Option<oneshot::Sender<Message>>,
 ) -> Result<(), ClientError> {
     use tungstenite::Message::{Binary, Close, Frame, Ping, Pong, Text};
 
@@ -626,6 +653,12 @@ async fn handle_inbound_messages(
                 let message = Message::from_bytes(&binary)?;
 
                 let Some(id) = message.id else {
+                    // The first message during connect_peer belongs to the handshake,
+                    // so a following peak can use the entire notification queue.
+                    if let Some(first) = handshake.take() {
+                        first.send(message).ok();
+                        continue;
+                    }
                     if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(message) {
                         warn!("Peer notification queue full, disconnecting");
                         break;
@@ -739,6 +772,11 @@ pub(crate) mod tests {
                 notification_capacity,
                 ..PeerOptions::default()
             };
+            #[cfg(any(feature = "native-tls", feature = "rustls"))]
+            assert!(matches!(
+                Peer::connect_full_uri("invalid", Connector::Plain, options).await,
+                Err(ClientError::InvalidNotificationCapacity)
+            ));
             let Err(error) = connect(options).await else {
                 panic!("expected invalid capacity")
             };
@@ -766,9 +804,13 @@ pub(crate) mod tests {
             ..PeerOptions::default()
         };
         let (peer, mut receiver, mut node) = connect(options).await?;
-        let waiting = request(&peer, coin_id(1));
-        node.receive(coin_id(1)).await?;
+        let first = request(&peer, coin_id(1));
+        let id = node.receive(coin_id(1)).await?;
         notify(&mut node).await?;
+        node.reply(id, coin_id(1)).await?;
+        assert_reply(first, coin_id(1)).await?;
+        let waiting = request(&peer, coin_id(2));
+        node.receive(coin_id(2)).await?;
         notify(&mut node).await?;
         assert!(matches!(
             timeout(Duration::from_secs(3), waiting).await??,

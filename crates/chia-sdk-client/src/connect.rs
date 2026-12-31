@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use chia_protocol::{Handshake, Message, NodeType, ProtocolMessageTypes};
 use chia_traits::Streamable;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::Connector;
 use tracing::instrument;
 
@@ -31,30 +31,32 @@ pub async fn connect_peer(
     socket_addr: SocketAddr,
     options: PeerOptions,
 ) -> Result<(Peer, mpsc::Receiver<Message>), ClientError> {
-    let (peer, receiver) = Peer::connect(socket_addr, connector, options).await?;
-    handshake(peer, receiver, network_id, options).await
+    let ws = Peer::open_websocket(&format!("wss://{socket_addr}/ws"), connector, options).await?;
+    handshake(ws, network_id, options).await
 }
 
 async fn handshake(
-    peer: Peer,
-    receiver: mpsc::Receiver<Message>,
+    ws: crate::peer::WebSocket,
     network_id: String,
     options: PeerOptions,
 ) -> Result<(Peer, mpsc::Receiver<Message>), ClientError> {
+    let (sender, first) = oneshot::channel();
+    let (peer, receiver) = Peer::start(ws, options, Some(sender))?;
     tokio::time::timeout(
         options.handshake_timeout,
-        exchange_handshake(peer, receiver, network_id, options),
+        exchange_handshake(&peer, first, network_id, options),
     )
     .await
-    .map_err(|_| ClientError::HandshakeTimeout)?
+    .map_err(|_| ClientError::HandshakeTimeout)??;
+    Ok((peer, receiver))
 }
 
 async fn exchange_handshake(
-    peer: Peer,
-    mut receiver: mpsc::Receiver<Message>,
+    peer: &Peer,
+    first: oneshot::Receiver<Message>,
     network_id: String,
     options: PeerOptions,
-) -> Result<(Peer, mpsc::Receiver<Message>), ClientError> {
+) -> Result<(), ClientError> {
     let mut capabilities = vec![
         Capability::Base,
         Capability::BlockHeaders,
@@ -79,9 +81,7 @@ async fn exchange_handshake(
     })
     .await?;
 
-    let Some(message) = receiver.recv().await else {
-        return Err(ClientError::MissingHandshake);
-    };
+    let message = first.await.map_err(|_| ClientError::MissingHandshake)?;
 
     if message.msg_type != ProtocolMessageTypes::Handshake {
         return Err(ClientError::InvalidResponse(
@@ -106,7 +106,7 @@ async fn exchange_handshake(
         ));
     }
 
-    Ok((peer, receiver))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -149,15 +149,24 @@ mod tests {
                 id: None,
                 data: Bytes::new(response.to_bytes()?),
             };
-            ws.send(tungstenite::Message::Binary(message.to_bytes()?.into()))
+            ws.feed(tungstenite::Message::Binary(message.to_bytes()?.into()))
                 .await?;
+            let peak = Message {
+                msg_type: ProtocolMessageTypes::NewPeakWallet,
+                id: None,
+                data: Bytes::new(vec![]),
+            };
+            ws.send(peak.to_bytes()?.into()).await?;
 
             anyhow::Ok(handshake.capabilities)
         });
 
         let (ws, _) = connect_async(format!("ws://{addr}")).await?;
-        let (peer, receiver) = Peer::from_websocket(ws, options)?;
-        handshake(peer, receiver, "testnet11".to_string(), options).await?;
+        let (_peer, mut receiver) = handshake(ws, "testnet11".to_string(), options).await?;
+        let peak = tokio::time::timeout(std::time::Duration::from_secs(3), receiver.recv())
+            .await?
+            .unwrap();
+        assert_eq!(peak.msg_type, ProtocolMessageTypes::NewPeakWallet);
 
         server.await?
     }
@@ -172,10 +181,14 @@ mod tests {
         let addr = listener.local_addr()?;
         let uri = format!("ws://{addr}");
         let (result, accepted) = tokio::join!(
-            Peer::connect_full_uri(&uri, Connector::Plain, options),
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                Peer::connect_full_uri(&uri, Connector::Plain, options)
+            ),
             listener.accept()
         );
         let _stalled = accepted?;
+        let result = result?;
         assert!(matches!(result, Err(ClientError::HandshakeTimeout)));
 
         let (ws, server) = tokio::join!(connect_async(format!("ws://{addr}")), async {
@@ -183,8 +196,11 @@ mod tests {
             anyhow::Ok(accept_async(stream).await?)
         });
         let _server = server?;
-        let (peer, receiver) = Peer::from_websocket(ws?.0, options)?;
-        let result = handshake(peer, receiver, "testnet11".into(), options).await;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handshake(ws?.0, "testnet11".into(), options),
+        )
+        .await?;
         assert!(matches!(result, Err(ClientError::HandshakeTimeout)));
         Ok(())
     }
@@ -209,6 +225,7 @@ mod tests {
     async fn test_handshake_with_mempool_updates() -> anyhow::Result<()> {
         let capabilities = advertised_capabilities(PeerOptions {
             mempool_updates: true,
+            notification_capacity: 1,
             ..PeerOptions::default()
         })
         .await?;
