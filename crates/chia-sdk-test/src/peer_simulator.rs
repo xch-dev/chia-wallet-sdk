@@ -167,8 +167,8 @@ impl PeerSimulator<FullNodeSimulator> {
     ///   when the clock has been moved past an `ASSERT_BEFORE_SECONDS_*` condition (see
     ///   [`FullNodeSimulator::pass_time`]) before a block is farmed, and `Conflict` when replaced
     ///   by fee or when they're otherwise no longer valid after a block (along with the
-    ///   transactions that spend their outputs). Every valid transaction is included in the next
-    ///   block, so `PoolFull` isn't used. Use
+    ///   transactions that spend their outputs). Transactions exceeding the remaining block cost wait
+    ///   in the mempool. The pool itself is unbounded, so `PoolFull` isn't used. Use
     ///   [`PeerSimulator::connect_split_with_capabilities`] to connect such a peer.
     ///
     /// The simulator's genesis challenge, which is also the `AGG_SIG_ME` additional data, is set

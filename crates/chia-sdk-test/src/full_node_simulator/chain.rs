@@ -399,8 +399,7 @@ impl FullNodeSimulator {
     ///
     /// Each block includes transactions in mempool order within the block cost limit.
     /// Deferred transactions and their children wait for later blocks. Each included transaction
-    /// must be valid and must not conflict
-    /// with one already in the block, plus a reward coin for
+    /// must be valid and compatible with earlier spends. Each block also pays a reward to
     /// [`FullNodeSimulator::get_farming_ph`]. Included transactions are removed from the mempool,
     /// and so are transactions that are no longer valid after the block, such as ones that spend
     /// a coin that no longer exists after a reorg. A

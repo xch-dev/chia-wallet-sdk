@@ -23,7 +23,8 @@ pub(super) struct ValidationOverlay {
 impl ValidationOverlay {
     // Farming checks removals separately to allow compatible duplicate spends.
     pub(super) fn apply_additions(&mut self, bundle: &ValidatedBundle) {
-        self.additions.extend(bundle.additions.iter().map(|(coin, _)| coin.coin_id()));
+        self.additions
+            .extend(bundle.additions.iter().map(|(coin, _)| coin.coin_id()));
     }
 
     #[cfg(feature = "serde")]

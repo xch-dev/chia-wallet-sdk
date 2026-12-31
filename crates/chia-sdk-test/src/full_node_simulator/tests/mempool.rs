@@ -440,11 +440,8 @@ fn farm_block_defers_child_of_transaction_that_does_not_fit() -> anyhow::Result<
         .block_spends
         .unwrap();
     assert_eq!(spends.len(), 2);
-    assert!(
-        spends
-            .iter()
-            .any(|spend| spend.coin.coin_id() == child.coin_id())
-    );
+    assert_eq!(spends[0].coin, parent.unwrap());
+    assert_eq!(spends[1].coin, child);
     assert_eq!(mempool_size(&sim), 0);
 
     Ok(())
