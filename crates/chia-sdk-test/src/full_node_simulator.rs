@@ -7,7 +7,6 @@ use hex_literal::hex;
 use indexmap::IndexMap;
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use web_time::{SystemTime, UNIX_EPOCH};
 
 mod chain;
 mod fast_forward;
@@ -145,10 +144,7 @@ impl FullNodeSimulator {
         rng.fill(&mut node_id);
 
         let genesis_height = 1;
-        let genesis_timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let genesis_timestamp = crate::TimestampMode::RealTime.genesis_timestamp();
 
         let genesis_hash = Bytes32::default();
         let prefarm_coins = vec![

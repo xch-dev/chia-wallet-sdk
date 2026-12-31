@@ -94,7 +94,7 @@ pub(crate) fn validate_relative_conditions(
         let created_height = record
             .created_height
             .ok_or(ErrorCode::EphemeralRelativeCondition)?;
-        if clock.height < created_height + relative_height {
+        if clock.height < created_height.saturating_add(relative_height) {
             return Err(ErrorCode::AssertHeightRelativeFailed);
         }
     }
@@ -103,7 +103,7 @@ pub(crate) fn validate_relative_conditions(
         let created_timestamp = record
             .created_timestamp
             .ok_or(ErrorCode::EphemeralRelativeCondition)?;
-        if clock.timestamp < created_timestamp + relative_seconds {
+        if clock.timestamp < created_timestamp.saturating_add(relative_seconds) {
             return Err(ErrorCode::AssertSecondsRelativeFailed);
         }
     }
@@ -112,7 +112,7 @@ pub(crate) fn validate_relative_conditions(
         let created_height = record
             .created_height
             .ok_or(ErrorCode::EphemeralRelativeCondition)?;
-        if created_height + relative_height <= clock.height {
+        if created_height.saturating_add(relative_height) <= clock.height {
             return Err(ErrorCode::AssertBeforeHeightRelativeFailed);
         }
     }
@@ -121,7 +121,7 @@ pub(crate) fn validate_relative_conditions(
         let created_timestamp = record
             .created_timestamp
             .ok_or(ErrorCode::EphemeralRelativeCondition)?;
-        if created_timestamp + relative_seconds <= clock.timestamp {
+        if created_timestamp.saturating_add(relative_seconds) <= clock.timestamp {
             return Err(ErrorCode::AssertBeforeSecondsRelativeFailed);
         }
     }
@@ -379,6 +379,22 @@ mod tests {
         assert_eq!(sim.timestamp(), 100);
         sim.new_transaction(bundle)?;
 
+        Ok(())
+    }
+
+    #[test]
+    fn overflowing_deadline_does_not_unlock_early() -> anyhow::Result<()> {
+        let mut sim = Simulator::with_config(SimulatorConfig {
+            timestamp_mode: TimestampMode::Fixed(u64::MAX - 1),
+            ..Default::default()
+        });
+        let (hash, puzzle) = to_puzzle(1)?;
+        let coin = sim.new_coin(hash, 100);
+        let spend = spend_with_condition(coin, puzzle, hash, AssertSecondsRelative::new(2).into())?;
+        assert_validation_error(
+            sim.new_transaction(spend),
+            ErrorCode::AssertSecondsRelativeFailed,
+        );
         Ok(())
     }
 
