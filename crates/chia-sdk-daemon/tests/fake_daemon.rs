@@ -354,3 +354,58 @@ async fn subscribe_after_close_returns_connection_closed() -> Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn last_handle_releases_socket_and_receivers() -> Result<()> {
+    let daemon = FakeDaemon::start().await?;
+    let (client, mut ws, origin) = accept_client(&daemon).await;
+    let mut events = client.subscribe(&origin).await?;
+    let rpc = client.clone();
+    drop(client);
+    assert_network_info(&rpc, &mut ws, &origin).await;
+    drop(rpc);
+    within(drain(&mut ws)).await;
+    assert!(matches!(
+        within(events.recv()).await,
+        Err(tokio::sync::broadcast::error::RecvError::Closed)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn last_handle_cancels_stalled_reconnect() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let daemon = FakeDaemon::start().await?;
+    let (client, ws, _) = accept_client(&daemon).await;
+    drop(ws);
+    let (mut tcp, _) = within(daemon.listener.accept()).await?;
+    drop(client);
+    within(tcp.read_to_end(&mut Vec::new())).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn close_finishes_without_peer_reply() -> Result<()> {
+    let daemon = FakeDaemon::start().await?;
+    let (client, mut ws, origin) = accept_client(&daemon).await;
+    let _events = client.subscribe(&origin).await?;
+    let mut reconnects = client.on_reconnect();
+    let server = async {
+        recv_json(&mut ws).await;
+        client.close().await.unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
+        client.closed().await;
+        client.close().await.unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(client.get_network_info(), server)
+    })
+    .await?;
+    assert!(matches!(result, Err(DaemonError::ReceiveFailed)));
+    assert!(matches!(
+        client.subscribe(&origin).await,
+        Err(DaemonError::ConnectionClosed)
+    ));
+    assert!(reconnects.try_recv().is_err());
+    Ok(())
+}

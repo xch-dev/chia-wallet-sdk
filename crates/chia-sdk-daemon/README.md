@@ -83,3 +83,9 @@ tokio::spawn(async move {
     }
 });
 ```
+
+Keep a Rust client clone alive while reading events. Dropping the last client now stops
+the reader and reconnect attempts, even if a broadcast receiver still exists. In the
+language bindings, RPC clients and subscriptions hold their own client clones.
+Use `close()` to stop all handles together. It makes a best-effort close handshake
+without waiting for a peer reply.
