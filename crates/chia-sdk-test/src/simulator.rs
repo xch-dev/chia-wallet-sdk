@@ -268,9 +268,8 @@ impl Simulator {
 
     /// Hints the coin with id `coin_id` with `hint`, as if it had been created with that memo.
     ///
-    /// This is done even if [`SimulatorConfig::save_hints`] is `false`. The coin should already be
-    /// in the coin set, since [`Simulator::lookup_puzzle_hashes`] expects every hinted coin to
-    /// exist.
+    /// This is done even if [`SimulatorConfig::save_hints`] is `false`.
+    /// Lookups ignore hinted coins until they exist in the coin set.
     pub fn hint_coin(&mut self, coin_id: Bytes32, hint: Bytes32) {
         self.data
             .hinted_coins
@@ -516,11 +515,6 @@ impl Simulator {
     /// Returns the states of all coins (spent and unspent) with one of the given puzzle hashes.
     ///
     /// If `include_hints` is `true`, coins hinted with one of the puzzle hashes are included too.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `include_hints` is `true` and a coin that was hinted with
-    /// [`Simulator::hint_coin`] doesn't exist.
     pub fn lookup_puzzle_hashes(
         &self,
         puzzle_hashes: IndexSet<Bytes32>,
@@ -538,7 +532,9 @@ impl Simulator {
             for puzzle_hash in puzzle_hashes {
                 if let Some(hinted_coins) = self.data.hinted_coins.get(&puzzle_hash) {
                     for coin_id in hinted_coins {
-                        coin_states.insert(*coin_id, self.data.coin_states[coin_id]);
+                        if let Some(state) = self.data.coin_states.get(coin_id) {
+                            coin_states.insert(*coin_id, *state);
+                        }
                     }
                 }
             }
@@ -586,6 +582,16 @@ mod tests {
     use crate::{sign_transaction, to_program, to_puzzle};
 
     use super::*;
+
+    #[test]
+    fn hint_lookup_skips_missing_coins() {
+        let mut sim = Simulator::new();
+        let hint = Bytes32::new([1; 32]);
+        sim.hint_coin(Bytes32::default(), hint);
+        let coin = sim.new_coin(Bytes32::default(), 1);
+        sim.hint_coin(coin.coin_id(), hint);
+        assert_eq!(sim.unspent_coins(hint, true), vec![coin]);
+    }
 
     #[test]
     fn test_custom_network_constants() -> anyhow::Result<()> {
