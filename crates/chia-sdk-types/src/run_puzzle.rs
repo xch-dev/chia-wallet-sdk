@@ -1,3 +1,5 @@
+use std::sync::{LazyLock, atomic::{AtomicBool, Ordering}};
+
 use chia_consensus::{
     consensus_constants::ConsensusConstants, flags::ConsensusFlags,
     spendbundle_validation::get_flags_for_height_and_constants,
@@ -215,32 +217,24 @@ pub fn run_puzzle_with_flags(
     }
 }
 
-/// Returns whether [`run_puzzle`] and [`run_puzzle_with_cost`] use the debug dialect.
-///
-/// The debug dialect behaves like the normal Chia dialect, except that it also implements the
-/// debug print operator emitted by Rue's `debug` statements, which prints the value to stderr.
-///
-/// It's enabled when this crate is compiled with debug assertions (such as in the default `dev`
-/// profile), or when the `DEBUG_CLVM` environment variable is set to `true`, `yes`, or `1`
-/// (case-insensitive) at compile time. The variable is read with [`option_env!`], so setting it
-/// when the program runs has no effect.
-pub fn is_debug_dialect_enabled() -> bool {
-    if cfg!(debug_assertions) || cfg!(test) {
-        return true;
-    }
+static DEBUG_DIALECT: LazyLock<AtomicBool> = LazyLock::new(|| {
+    AtomicBool::new(option_env!("DEBUG_CLVM").is_some_and(|value| {
+        value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
+    }))
+});
 
-    match option_env!("DEBUG_CLVM") {
-        Some(value) => {
-            // Convert the value to lowercase for case-insensitive comparison
-            let lowercased_value = value.to_lowercase();
-            // Consider "true", "yes", "1" as enabled
-            lowercased_value == "true" || lowercased_value == "yes" || lowercased_value == "1"
-        }
-        None => {
-            // Environment variable is not set, so it's not "enabled"
-            false
-        }
-    }
+/// Enables or disables Rue debug print operators process-wide, including during signing
+/// and simulator validation. Only enable this for local debugging of trusted puzzles.
+pub fn set_debug_dialect_enabled(enabled: bool) {
+    DEBUG_DIALECT.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether puzzle execution supports Rue debug print operators that write to stderr.
+///
+/// All profiles default to the Chia dialect unless `DEBUG_CLVM` was set to `true`, `yes`
+/// or `1` (case insensitive) at compile time. [`set_debug_dialect_enabled`] overrides it.
+pub fn is_debug_dialect_enabled() -> bool {
+    DEBUG_DIALECT.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -253,11 +247,11 @@ mod tests {
     use super::*;
 
     /// Runs the program with the flags, and checks that the release dialect agrees with the
-    /// debug dialect that tests use.
+    /// debug dialect.
     fn run(source: &str, flags: ClvmFlags) -> Result<NodePtr, EvalErr> {
         let mut allocator = Allocator::new();
         let puzzle = assemble(&mut allocator, source).expect("valid program");
-        let result = run_puzzle_with_flags(&mut allocator, puzzle, NodePtr::NIL, 0, flags);
+        let result = run_program(&mut allocator, &DebugDialect::new(flags, true), puzzle, NodePtr::NIL, 0);
         let release = run_program(
             &mut allocator,
             &ChiaDialect::new(flags),

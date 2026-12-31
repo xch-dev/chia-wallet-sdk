@@ -72,3 +72,12 @@ pub fn minimum_fee(cost: u64) -> Result<u64> {
 pub fn recommended_fee(cost: u64, market_fee_per_cost: Option<f64>) -> Result<u64> {
     Ok(chia_sdk_driver::recommended_fee(cost, market_fee_per_cost))
 }
+
+pub fn is_debug_dialect_enabled() -> Result<bool> {
+    Ok(chia_sdk_types::is_debug_dialect_enabled())
+}
+
+pub fn set_debug_dialect_enabled(enabled: bool) -> Result<()> {
+    chia_sdk_types::set_debug_dialect_enabled(enabled);
+    Ok(())
+}
