@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chia_protocol::{Bytes32, Coin};
 use chia_puzzles::CAT_PUZZLE_HASH;
 
@@ -40,7 +42,7 @@ pub(crate) fn is_replaceable_revocable(
     asset: &ParsedAsset,
     clawback: Option<ClawbackInfo>,
     custody: &CustodyInfo,
-    p2_puzzle_hashes: &[Bytes32],
+    p2_puzzle_hashes: &HashSet<Bytes32>,
 ) -> bool {
     let ParsedAsset::Cat(cat) = asset else {
         return false;

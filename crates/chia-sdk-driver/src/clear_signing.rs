@@ -2,8 +2,7 @@
 //!
 //! A vault's custody signs a delegated puzzle hash, which on its own says nothing about what the transaction does.
 //! [`parse_vault_transaction`] takes the delegated spend, the vault's launcher id, and the untrusted [`Reveals`] of
-//! the rest of the transaction, and returns a [`VaultTransaction`] that only contains facts that are guaranteed by
-//! the signature (if the transaction is valid at all):
+//! the rest of the transaction, and returns a [`VaultTransaction`] describing the following effects and revealed paths.
 //!
 //! - The vault's own output ([`VaultOutput`]) and [`DropCoin`]s.
 //! - The [`VerifiedSpend`]s that the vault authorizes with messages, and the coins they create ([`ParsedChild`]),
@@ -15,10 +14,27 @@
 //! - The [`VaultAuthorization`]s of controlled vaults, if the vault being signed for authorizes the spend of a vault
 //!   that it controls, and the [`SigningVault`] that the message to sign should be calculated from.
 //!
-//! Anything that can't be verified is left out, and anything linked to the vault that can't be verified is an error.
-//! See [`parse_vault_transaction`] for exactly what is and isn't guaranteed.
+//! A required spend can have several possible paths. See [`parse_vault_transaction`] and [`VerifiedSpend`]
+//! for the limits on treating the revealed children as guaranteed outputs.
+//!
+//! # Verification invariants
+//!
+//! A commitment is conditional on a valid transaction using the exact signing context. An effect is
+//! bound only if it holds in every such transaction. A requirement to spend a coin says nothing about
+//! its outputs unless its possible paths fix them. A required payment need not be funded by the signer.
+//! Never derive a deadline from a spend that depends on that deadline, or let a preview justify a fee,
+//! an announcement or the inclusion of another spend. Every vault authorization needs an explanation.
+//!
+//! The verified effects must survive reveal reordering and unrelated additions within the parsing
+//! limits. Removing evidence can remove a claim or fail parsing, never establish a stronger claim.
+//! A repeated reveal cannot change its coin's meaning. Each asset must balance, keeping unexplained
+//! value separate from possible contributions by third parties. Work, space and arithmetic must be
+//! bounded even for invalid inputs. The trusted keys, addresses, vault ownership and signing context
+//! come from the caller. Labels, hints and bundle membership are never sources of authority.
 
 mod children;
+#[cfg(feature = "clear-signing-core")]
+mod core;
 mod delegated_spend;
 mod facts;
 mod inner_spend;

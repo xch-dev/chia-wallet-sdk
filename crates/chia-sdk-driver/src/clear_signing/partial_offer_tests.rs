@@ -193,8 +193,13 @@ fn test_clear_signing_create_partial_offer(
     // The offered amount leaves the vault as an output (along with any change), so nothing is unaccounted for.
     let flow = asset_flow(&tx.asset_flows, clear_signing_asset(info.offered_asset)).unwrap();
     assert!(flow.input_amount >= u128::from(OFFERED));
-    assert_eq!(flow.output_amount, flow.input_amount);
-    assert_eq!(flow.unaccounted_amount, 0);
+    if cfg!(feature = "clear-signing-core") && offered == AssetKind::RevocableCat {
+        assert_eq!(flow.output_amount, 0);
+        assert_eq!(flow.unaccounted_amount, flow.input_amount);
+    } else {
+        assert_eq!(flow.output_amount, flow.input_amount);
+        assert_eq!(flow.unaccounted_amount, 0);
+    }
 
     Ok(())
 }
@@ -490,8 +495,13 @@ fn test_clear_signing_cancel_partial_offer(#[case] offered: AssetKind) -> Result
 
     let flow = asset_flow(&tx.asset_flows, clear_signing_asset(info.offered_asset)).unwrap();
     assert_eq!(flow.input_amount, u128::from(OFFERED));
-    assert_eq!(flow.output_amount, u128::from(OFFERED));
-    assert_eq!(flow.unaccounted_amount, 0);
+    if cfg!(feature = "clear-signing-core") && offered == AssetKind::RevocableCat {
+        assert_eq!(flow.output_amount, 0);
+        assert_eq!(flow.unaccounted_amount, flow.input_amount);
+    } else {
+        assert_eq!(flow.output_amount, flow.input_amount);
+        assert_eq!(flow.unaccounted_amount, 0);
+    }
 
     Ok(())
 }
@@ -536,8 +546,13 @@ fn test_clear_signing_cancel_partial_offer_remainder(#[case] offered: AssetKind)
 
     let flow = asset_flow(&tx.asset_flows, clear_signing_asset(info.offered_asset)).unwrap();
     assert_eq!(flow.input_amount, u128::from(remainder.coin.amount));
-    assert_eq!(flow.output_amount, u128::from(remainder.coin.amount));
-    assert_eq!(flow.unaccounted_amount, 0);
+    if cfg!(feature = "clear-signing-core") && offered == AssetKind::RevocableCat {
+        assert_eq!(flow.output_amount, 0);
+        assert_eq!(flow.unaccounted_amount, flow.input_amount);
+    } else {
+        assert_eq!(flow.output_amount, flow.input_amount);
+        assert_eq!(flow.unaccounted_amount, 0);
+    }
 
     Ok(())
 }
@@ -1048,7 +1063,12 @@ fn test_clear_signing_take_partial_offer(
     // can replace the fill path, so its reserved fee isn't trusted, and the fee shows as unaccounted XCH.
     assert_eq!(tx.reserved_fee, 0);
     for flow in &tx.asset_flows {
-        let expected = if flow.asset == ClearSigningAsset::Xch {
+        let expected = if cfg!(feature = "clear-signing-core")
+            && requested == AssetKind::RevocableCat
+            && flow.asset == requested_asset
+        {
+            flow.input_amount - 100
+        } else if flow.asset == ClearSigningAsset::Xch {
             u128::from(info.required_fee.unwrap())
         } else {
             0

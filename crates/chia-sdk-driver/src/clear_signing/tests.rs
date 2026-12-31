@@ -106,7 +106,14 @@ pub(super) fn issue_asset(
         let cat = cat_asset_flow(&tx.asset_flows);
         assert_eq!(cat.issued_amount, u128::from(amount));
         assert_eq!(cat.melted_amount, 0);
-        assert_eq!(cat.unaccounted_amount, 0);
+        assert_eq!(
+            cat.unaccounted_amount,
+            if cfg!(feature = "clear-signing-core") && hidden_puzzle_hash.is_some() {
+                u128::from(amount)
+            } else {
+                0
+            }
+        );
 
         (id, Some(asset_id))
     } else {
@@ -1938,7 +1945,9 @@ fn test_clear_signing_push_through(#[case] earliest_time: Option<u64>) -> Result
 
     // Unless the vault asserts that the clawback has expired, the clawback coin could be clawed back to the sender
     // instead, so the push-through can't be shown.
-    if earliest_time.is_none_or(|time| time < clawback.seconds) {
+    if cfg!(feature = "clear-signing-core")
+        || earliest_time.is_none_or(|time| time < clawback.seconds)
+    {
         assert_eq!(tx.spends.len(), 1);
         assert!(tx.spends[0].clawback.is_none());
         return Ok(());
@@ -2024,6 +2033,12 @@ fn test_clear_signing_push_through_partially_expired() -> Result<()> {
     )?;
 
     // Only the clawback that the vault asserted the expiry of can be shown.
+    // Expiry permits the receiver path too. No assertion requires this child.
+    if cfg!(feature = "clear-signing-core") {
+        assert_eq!(tx.spends.len(), 1);
+        assert!(tx.spends[0].clawback.is_none());
+        return Ok(());
+    }
     assert_eq!(tx.spends.len(), 2);
     assert_eq!(tx.spends[1].asset.coin(), expired_coin);
 
@@ -2155,6 +2170,12 @@ fn test_clear_signing_push_through_ephemeral_clawback() -> Result<()> {
         result.delegated_spend,
     )?;
 
+    // Expiry permits the receiver path too. No assertion requires this child.
+    if cfg!(feature = "clear-signing-core") {
+        assert_eq!(tx.spends.len(), 1);
+        assert!(tx.spends[0].clawback.is_none());
+        return Ok(());
+    }
     assert_eq!(tx.spends.len(), 2);
     assert_eq!(tx.spends[1].asset.coin(), clawback_coin);
     assert_eq!(tx.spends[1].children.len(), 1);
@@ -2715,6 +2736,20 @@ fn test_clear_signing_receiver_path_without_message(
     let mut push_through_bundle = vault_spend_bundle;
     clawback.push_through_coin_spend(&mut ctx, clawback_coin)?;
     push_through_bundle.coin_spends.extend(ctx.take());
+    #[cfg(feature = "clear-signing-core")]
+    {
+        let mut alternative =
+            Reveals::from_coin_spends(&mut ctx, &push_through_bundle.coin_spends)?;
+        alternative.reveal_clawback(clawback);
+        let other = parse_vault_transaction(
+            alternative,
+            &mut ctx,
+            alice.info.launcher_id,
+            result.delegated_spend,
+        )?;
+        assert!(other.spends.iter().all(|s| s.asset.coin() != clawback_coin));
+        assert_eq!(other.asset_flows, tx.asset_flows);
+    }
     sim.new_transaction(push_through_bundle)?;
 
     assert_eq!(sim.unspent_coins(bob.p2_puzzle_hash, false), bob_coins);
@@ -3182,6 +3217,12 @@ fn test_clear_signing_push_through_message_bound_expiry() -> Result<()> {
         result.delegated_spend,
     )?;
 
+    // Expiry permits the receiver path too. No assertion requires this child.
+    if cfg!(feature = "clear-signing-core") {
+        assert_eq!(tx.spends.len(), 1);
+        assert!(tx.spends[0].clawback.is_none());
+        return Ok(());
+    }
     assert_eq!(tx.spends.len(), 2);
     assert_eq!(tx.spends[1].asset.coin(), clawback_coin);
 
@@ -3328,6 +3369,18 @@ fn test_clear_signing_revocable_cat_conditions_arent_trusted(#[case] revoke: boo
     assert_eq!(spend.revoked, revoke);
     assert_eq!(tx.reserved_fee, 0);
 
+    if cfg!(feature = "clear-signing-core") {
+        let flow = cat_asset_flow(&tx.asset_flows);
+        assert_eq!(
+            (
+                flow.input_amount,
+                flow.output_amount,
+                flow.unaccounted_amount
+            ),
+            (1, 0, 1)
+        );
+        assert!(iter_final_children(&tx.spends).next().is_none());
+    }
     // The other path receives the vault's message instead, and outputs other conditions.
     let messages: Vec<Bytes> = parse_delegated_spend(&ctx, result.delegated_spend)?
         .into_iter()
@@ -3402,7 +3455,16 @@ fn test_clear_signing_revocable_cat_asserts_expiry(#[case] vault_issuer: bool) -
     };
     spend.add_conditions(Conditions::new().assert_seconds_absolute(clawback.seconds));
 
-    let vault_conditions = Conditions::new().assert_concurrent_spend(clawback_coin.coin_id());
+    // Require the receiver coin independently so only the issuer's
+    // authority to establish the deadline varies between the two cases.
+    let receiver = Coin::new(
+        clawback_coin.coin_id(),
+        clawback.receiver_puzzle_hash,
+        clawback.amount,
+    );
+    let vault_conditions = Conditions::new()
+        .assert_concurrent_spend(clawback_coin.coin_id())
+        .assert_concurrent_spend(receiver.coin_id());
 
     let mut result =
         alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
@@ -4115,6 +4177,7 @@ fn test_clear_signing_unbound_p2_conditions_or_singleton_cant_assert_expiry(
         P2ConditionsOrSingletonReveal::FixedPath
     )]
     reveal: P2ConditionsOrSingletonReveal,
+    #[values(false, true)] require_receiver: bool,
 ) -> Result<()> {
     let mut sim = Simulator::new();
     let mut ctx = SpendContext::new();
@@ -4140,7 +4203,17 @@ fn test_clear_signing_unbound_p2_conditions_or_singleton_cant_assert_expiry(
         .required
         .push(Condition::assert_seconds_absolute(clawback.seconds));
 
-    let vault_conditions = Conditions::new().assert_concurrent_spend(clawback_coin.coin_id());
+    let mut vault_conditions = Conditions::new().assert_concurrent_spend(clawback_coin.coin_id());
+    // Even a trusted expiry permits both the receiver and push-through
+    // paths. Only the extra assertion requires this particular output.
+    if require_receiver {
+        let receiver = Coin::new(
+            clawback_coin.coin_id(),
+            clawback.receiver_puzzle_hash,
+            clawback.amount,
+        );
+        vault_conditions = vault_conditions.assert_concurrent_spend(receiver.coin_id());
+    }
 
     let mut result =
         alice.partial_custom_spend(&mut sim, &mut ctx, &actions, spends, vault_conditions)?;
@@ -4164,6 +4237,7 @@ fn test_clear_signing_unbound_p2_conditions_or_singleton_cant_assert_expiry(
             .iter()
             .any(|spend| spend.asset.coin() == clawback_coin),
         reveal.is_message_bound(version)
+            && (require_receiver || !cfg!(feature = "clear-signing-core"))
     );
 
     Ok(())
@@ -6624,6 +6698,7 @@ fn test_clear_signing_descendant_binds_nonce(
             .iter()
             .any(|spend| spend.asset.coin() == intermediate_coin),
         asserted
+            && !(cfg!(feature = "clear-signing-core") && asset_kind == AssetKind::RevocableCat)
     );
     assert_eq!(tx.received_payments.len(), 1);
     assert_eq!(
@@ -6701,11 +6776,12 @@ fn test_clear_signing_descendant_push_through_doesnt_bind_nonce() -> Result<()> 
         result.delegated_spend,
     )?;
 
-    assert!(
+    assert_eq!(
         tx.spends
             .iter()
             .any(|spend| spend.asset.coin() == clawback_coin
-                && spend.clawback == Some(ClawbackInfo::new(clawback, ClawbackPath::PushThrough)))
+                && spend.clawback == Some(ClawbackInfo::new(clawback, ClawbackPath::PushThrough))),
+        !cfg!(feature = "clear-signing-core")
     );
     assert_eq!(tx.received_payments.len(), 2);
 
@@ -6893,7 +6969,11 @@ fn test_clear_signing_pre_split_settlement_amount(
     let info = pre_split_info(&tx);
     assert_eq!(info.settlement_amount, 600);
     assert_eq!(info.fixed_conditions, fixed_conditions.into_vec());
-    assert_eq!(tx.linked_offer.unwrap().reserved_fee, 100);
+    if cfg!(feature = "clear-signing-core") && asset_kind == AssetKind::RevocableCat {
+        assert!(tx.linked_offer.is_none());
+    } else {
+        assert_eq!(tx.linked_offer.unwrap().reserved_fee, 100);
+    }
 
     Ok(())
 }
@@ -7363,7 +7443,7 @@ fn fund_bag(
 
 /// The child that the vault sent to the p2 puzzle hash, rather than the change.
 fn sent_child(tx: &VaultTransaction, p2_puzzle_hash: Bytes32) -> &ParsedChild {
-    let mut children = iter_final_children(&tx.spends).filter(|child| {
+    let mut children = tx.spends.iter().flat_map(|s| &s.children).filter(|child| {
         child.memos.p2_puzzle_hash == p2_puzzle_hash
             || child
                 .memos
@@ -7479,10 +7559,14 @@ fn test_clear_signing_secure_the_bag(
     // The root is only counted once, rather than also counting its payments
     let flow = asset_flow(&tx.asset_flows, asset_from_bag(bag.asset())).unwrap();
     assert_eq!(flow.input_amount, 1000);
-    assert_eq!(flow.output_amount, 1000);
+    let conditional = cfg!(feature = "clear-signing-core") && hidden_puzzle_hash.is_some();
+    assert_eq!(flow.output_amount, if conditional { 0 } else { 1000 });
     assert_eq!(flow.paid_amount, 0);
-    assert_eq!(flow.unaccounted_amount, 0);
-    assert_eq!(iter_final_children(&tx.spends).count(), 1);
+    assert_eq!(flow.unaccounted_amount, if conditional { 1000 } else { 0 });
+    assert_eq!(
+        iter_final_children(&tx.spends).count(),
+        usize::from(!conditional)
+    );
 
     // The root can be unrolled to every payment
     let root = match &child.asset {

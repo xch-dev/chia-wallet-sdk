@@ -129,6 +129,8 @@ pub struct RevealedControlledVault {
 #[derive(Debug, Clone)]
 pub struct Reveals {
     coin_spends: IndexMap<Bytes32, RevealedCoinSpend>,
+    #[cfg(feature = "clear-signing-core")]
+    solutions: HashMap<Bytes32, chia_protocol::Program>,
     p2_puzzles: HashMap<TreeHash, RevealedP2Puzzle>,
     bags: HashMap<(Bytes32, BagAsset), Arc<SecureTheBag>>,
     requested_payments: RequestedPayments,
@@ -160,6 +162,8 @@ impl Reveals {
 
         Self {
             coin_spends: IndexMap::new(),
+            #[cfg(feature = "clear-signing-core")]
+            solutions: HashMap::new(),
             p2_puzzles: HashMap::new(),
             bags: HashMap::new(),
             requested_payments: RequestedPayments::default(),
@@ -253,6 +257,20 @@ impl Reveals {
         if coin_spend.coin.parent_coin_info == Bytes32::default() {
             self.record_settlement_payment(allocator, puzzle, solution)?;
         } else {
+            // Do not let reveal order choose between two solutions for the same coin.
+            // Retain the bounded wire encoding to avoid walking a shared CLVM tree.
+            #[cfg(feature = "clear-signing-core")]
+            {
+                let previous = self
+                    .solutions
+                    .entry(coin_spend.coin.coin_id())
+                    .or_insert_with(|| coin_spend.solution.clone());
+                if *previous != coin_spend.solution {
+                    return Err(DriverError::Custom(
+                        "conflicting solutions for the same coin".into(),
+                    ));
+                }
+            }
             self.coin_spends.insert(
                 coin_spend.coin.coin_id(),
                 RevealedCoinSpend {

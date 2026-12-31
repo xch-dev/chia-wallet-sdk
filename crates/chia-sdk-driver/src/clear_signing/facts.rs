@@ -4,6 +4,7 @@ use std::{
 };
 
 use chia_protocol::Bytes32;
+use indexmap::IndexSet;
 
 /// Conditions that are known to be output if the transaction is valid, collected from the vault spend and the
 /// verified spends while parsing a [`VaultTransaction`](crate::VaultTransaction).
@@ -17,7 +18,7 @@ pub struct Facts {
     actual_earliest_time: Option<u64>,
     required_expiration_time: Option<u64>,
     reserved_fees: u128,
-    asserted_puzzle_announcements: HashSet<Bytes32>,
+    pub(super) asserted_puzzle_announcements: IndexSet<Bytes32>,
     asserted_spends: HashSet<Bytes32>,
 }
 

@@ -795,7 +795,11 @@ fn test_revisiting_unasserted_coins_is_charged() -> Result<()> {
     let many = cost_to_parse(|limits| {
         parse_with_conditions(&mut ctx, &alice, conditions(200), &coin_spends, limits)
     })?;
+    #[cfg(not(feature = "clear-signing-core"))]
     assert!(many - none >= 200 * CHILD_COST + u64::from(LINKS / 2) * 200 * STEP_COST);
+    // The graph charges each additional creation edge once, independent of the chain length.
+    #[cfg(feature = "clear-signing-core")]
+    assert!(many - none >= 200 * (CHILD_COST + STEP_COST));
 
     Ok(())
 }
@@ -1066,7 +1070,13 @@ fn test_push_through_scans_are_charged() -> Result<()> {
     // Each round scans every revealed coin spend, so the cost of the unrelated reveals grows with the chain.
     let short = cost(&mut ctx, 1, &unrelated)? - cost(&mut ctx, 1, &[])?;
     let long = cost(&mut ctx, 10, &unrelated)? - cost(&mut ctx, 10, &[])?;
+    #[cfg(not(feature = "clear-signing-core"))]
     assert!(long - short >= 9 * u64::from(UNRELATED) * STEP_COST);
+    #[cfg(feature = "clear-signing-core")]
+    {
+        assert!(short >= u64::from(UNRELATED) * STEP_COST);
+        assert_eq!(long, short);
+    }
 
     Ok(())
 }
@@ -1457,5 +1467,103 @@ fn test_agg_sigs_in_cat_children_memos_are_charged() -> Result<()> {
 
     assert!(revealed - unrevealed >= AGG_SIGS * AGG_SIG_COST);
 
+    Ok(())
+}
+
+#[test]
+fn concurrent_spend_does_not_commit_to_a_solution() -> Result<()> {
+    let mut ctx = SpendContext::new();
+    let mut sim = Simulator::new();
+    let vault = TestVault::mint(&mut sim, &mut ctx, 0)?;
+    // Puzzle 1 returns its solution. Even a child with the right parent, amount and puzzle
+    // can pay two entirely different destinations while satisfying the same assertion.
+    let puzzle = ctx.alloc(&1)?;
+    let hash = ctx.tree_hash(puzzle).into();
+    let child = Coin::new(linked_coin(&vault).coin_id(), hash, 999);
+    let conditions = Conditions::new()
+        .create_coin(hash, 999, Memos::None)
+        .assert_concurrent_spend(child.coin_id())
+        .reserve_fee(1);
+    let unrelated = valid_coin_spend(&mut ctx, 100)?;
+    let spend = |ctx: &mut SpendContext, byte| -> Result<CoinSpend> {
+        let payment = Conditions::new().create_coin(Bytes32::new([byte; 32]), 999, Memos::None);
+        Ok(CoinSpend::new(
+            child,
+            ctx.serialize(&puzzle)?,
+            ctx.serialize(&payment)?,
+        ))
+    };
+    let a = spend(&mut ctx, 1)?;
+    let b = spend(&mut ctx, 2)?;
+    for extra in [
+        vec![],
+        vec![a.clone()],
+        vec![b.clone()],
+        vec![a.clone(), unrelated.clone()],
+        vec![unrelated, a.clone()],
+        vec![a.clone(), a],
+    ] {
+        let tx = parse_with_conditions(
+            &mut ctx,
+            &vault,
+            conditions.clone(),
+            &extra,
+            ClearSigningLimits::default(),
+        )??;
+        assert_eq!(tx.reserved_fee, 1);
+        assert_eq!(tx.spends.len(), 1);
+        assert_eq!(tx.spends[0].children.len(), 1);
+        assert_eq!(tx.spends[0].children[0].asset.coin(), child);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "clear-signing-core")]
+#[test]
+fn conflicting_reveals_fail_in_either_order() -> Result<()> {
+    let mut ctx = SpendContext::new();
+    let first = valid_coin_spend(&mut ctx, 1)?;
+    let mut second = first.clone();
+    second.solution = ctx.serialize(&42)?;
+    for spends in [[first.clone(), second.clone()], [second, first]] {
+        assert!(matches!(
+            Reveals::from_coin_spends(&mut ctx, &spends),
+            Err(DriverError::Custom(_))
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "clear-signing-core")]
+#[test]
+fn unsupported_outgoing_message_only_blocks_a_linked_spend() -> Result<()> {
+    let mut ctx = SpendContext::new();
+    let mut sim = Simulator::new();
+    let vault = TestVault::mint(&mut sim, &mut ctx, 0)?;
+    let mode = MessageFlags::PUZZLE.encode(MessageSide::Sender)
+        | MessageFlags::COIN.encode(MessageSide::Receiver);
+    let target = ctx.alloc(&Bytes32::new([43; 32]))?;
+    let conditions = Conditions::new().send_message(mode, Bytes::default(), vec![target]);
+    let error = parse_with_conditions(
+        &mut ctx,
+        &vault,
+        conditions.clone(),
+        &[],
+        ClearSigningLimits::default(),
+    )?
+    .unwrap_err();
+    assert!(matches!(error, DriverError::Custom(s) if s.contains("SEND_MESSAGE")));
+
+    let puzzle = ctx.alloc(&clvm_quote!(conditions))?;
+    let coin = Coin::new(Bytes32::new([42; 32]), ctx.tree_hash(puzzle).into(), 10);
+    let unrelated = CoinSpend::new(coin, ctx.serialize(&puzzle)?, ctx.serialize(&())?);
+    let tx = parse_with_conditions(
+        &mut ctx,
+        &vault,
+        Conditions::new(),
+        &[unrelated],
+        ClearSigningLimits::default(),
+    )??;
+    assert_eq!(tx.spends.len(), 1);
     Ok(())
 }
