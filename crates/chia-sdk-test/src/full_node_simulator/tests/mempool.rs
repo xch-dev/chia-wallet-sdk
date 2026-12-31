@@ -340,3 +340,112 @@ fn moving_the_clock_past_an_expiry_removes_the_item() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+const LARGE_SPEND_OUTPUTS: u64 = 1500;
+const LARGE_SPEND_AMOUNT: u64 = LARGE_SPEND_OUTPUTS * LARGE_SPEND_OUTPUTS;
+
+/// Creates coins with amounts from 1 to [`LARGE_SPEND_OUTPUTS`], which costs roughly a third of
+/// the block cost limit, so only three of these fit in a block.
+fn large_spend(
+    coin: Coin,
+    puzzle_reveal: Program,
+    puzzle_hash: Bytes32,
+) -> anyhow::Result<SpendBundle> {
+    let conditions = (1..=LARGE_SPEND_OUTPUTS)
+        .map(|amount| CreateCoin::<NodePtr>::new(puzzle_hash, amount, Memos::None))
+        .collect::<Vec<_>>();
+    Ok(SpendBundle::new(
+        vec![CoinSpend::new(coin, puzzle_reveal, to_program(conditions)?)],
+        Signature::default(),
+    ))
+}
+
+fn mempool_size(sim: &FullNodeSimulator) -> u32 {
+    sim.get_blockchain_state()
+        .blockchain_state
+        .unwrap()
+        .mempool_size
+}
+
+#[test]
+fn farm_block_respects_block_cost_limit() -> anyhow::Result<()> {
+    let mut sim = FullNodeSimulator::new();
+    let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
+
+    for _ in 0..4 {
+        let coin = sim.new_coin(puzzle_hash, LARGE_SPEND_AMOUNT);
+        let spend_bundle = large_spend(coin, puzzle_reveal.clone(), puzzle_hash)?;
+        assert!(sim.push_tx(spend_bundle).success);
+    }
+
+    sim.farm_block(1);
+    let spends = sim
+        .get_block_spends(sim.header_hash())
+        .block_spends
+        .unwrap();
+    assert_eq!(spends.len(), 3);
+    assert_eq!(
+        sim.get_blockchain_state()
+            .blockchain_state
+            .unwrap()
+            .mempool_size,
+        1
+    );
+
+    sim.farm_block(1);
+    assert_eq!(
+        sim.get_blockchain_state()
+            .blockchain_state
+            .unwrap()
+            .mempool_size,
+        0
+    );
+
+    Ok(())
+}
+
+#[test]
+fn farm_block_defers_child_of_transaction_that_does_not_fit() -> anyhow::Result<()> {
+    let mut sim = FullNodeSimulator::new();
+    let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
+
+    let mut parent = None;
+    for _ in 0..4 {
+        let coin = sim.new_coin(puzzle_hash, LARGE_SPEND_AMOUNT);
+        assert!(
+            sim.push_tx(large_spend(coin, puzzle_reveal.clone(), puzzle_hash)?)
+                .success
+        );
+        parent = Some(coin);
+    }
+
+    // The last large transaction doesn't fit in the next block, so neither can its child.
+    let child = Coin::new(parent.unwrap().coin_id(), puzzle_hash, 1);
+    assert!(
+        sim.push_tx(spend_to_child(child, puzzle_reveal, puzzle_hash, 1)?)
+            .success
+    );
+
+    sim.farm_block(1);
+    let spends = sim
+        .get_block_spends(sim.header_hash())
+        .block_spends
+        .unwrap();
+    assert_eq!(spends.len(), 3);
+    assert_eq!(mempool_size(&sim), 2);
+
+    sim.farm_block(1);
+    let spends = sim
+        .get_block_spends(sim.header_hash())
+        .block_spends
+        .unwrap();
+    assert_eq!(spends.len(), 2);
+    assert!(
+        spends
+            .iter()
+            .any(|spend| spend.coin.coin_id() == child.coin_id())
+    );
+    assert_eq!(mempool_size(&sim), 0);
+
+    Ok(())
+}
