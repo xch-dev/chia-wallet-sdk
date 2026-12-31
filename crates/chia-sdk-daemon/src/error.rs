@@ -11,8 +11,8 @@ pub enum DaemonError {
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
-    /// The daemon didn't respond within the timeout passed to `DaemonClient::connect`.
-    #[error("Request timed out after {0:?}")]
+    /// Connection setup or an RPC response exceeded the timeout passed to `DaemonClient::connect`.
+    #[error("Daemon operation timed out after {0:?}")]
     Timeout(Duration),
 
     /// The connection was lost and hasn't been re-established yet.

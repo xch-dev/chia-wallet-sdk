@@ -85,8 +85,15 @@ async fn expect_registration(ws: &mut ServerSocket, origin: Option<&str>) -> Str
 
 /// Accepts a connection and reads the client's registration of its own origin.
 async fn accept_client(daemon: &FakeDaemon) -> (DaemonClient, ServerSocket, String) {
+    accept_with_timeout(daemon, TIMEOUT).await
+}
+
+async fn accept_with_timeout(
+    daemon: &FakeDaemon,
+    timeout: Duration,
+) -> (DaemonClient, ServerSocket, String) {
     let url = daemon.url();
-    let connect = Box::pin(DaemonClient::connect(&url, Connector::Plain, TIMEOUT));
+    let connect = Box::pin(DaemonClient::connect(&url, Connector::Plain, timeout));
     let (client, mut ws) = within(async { tokio::join!(connect, daemon.accept()) }).await;
     let client = client.unwrap();
 
@@ -407,5 +414,114 @@ async fn close_finishes_without_peer_reply() -> Result<()> {
         Err(DaemonError::ConnectionClosed)
     ));
     assert!(reconnects.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn silent_handshake_times_out() -> Result<()> {
+    let daemon = FakeDaemon::start().await?;
+    let timeout = Duration::from_millis(200);
+    let result = within(Box::pin(DaemonClient::connect(
+        &daemon.url(),
+        Connector::Plain,
+        timeout,
+    )))
+    .await;
+    assert!(matches!(result, Err(DaemonError::Timeout(d)) if d == timeout));
+    Ok(())
+}
+
+#[tokio::test]
+async fn reconnect_retries_a_silent_handshake_after_backoff() -> Result<()> {
+    let daemon = FakeDaemon::start().await?;
+    let (client, ws, origin) = accept_with_timeout(&daemon, Duration::from_secs(1)).await;
+    client.set_max_reconnect_attempts(Some(2));
+    let mut reconnects = client.on_reconnect();
+    let start = tokio::time::Instant::now();
+    drop(ws);
+    let (_silent, _) = within(daemon.listener.accept()).await?;
+    let mut ws = within(daemon.accept()).await;
+    assert!(start.elapsed() >= Duration::from_secs(2));
+    assert_eq!(
+        within(expect_registration(&mut ws, Some(&origin))).await,
+        origin
+    );
+    within(reconnects.recv()).await?;
+    assert!(reconnects.try_recv().is_err());
+    assert_network_info(&client, &mut ws, &origin).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lowering_retry_limit_during_backoff_stops_the_next_attempt() -> Result<()> {
+    let daemon = FakeDaemon::start().await?;
+    let (client, ws, _) = accept_client(&daemon).await;
+    drop(ws);
+    let (failed, _) = within(daemon.listener.accept()).await?;
+    drop(failed);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    client.set_max_reconnect_attempts(Some(1));
+    tokio::select! {
+        () = within(client.closed()) => {},
+        _ = daemon.listener.accept() => panic!("exceeded the updated retry limit"),
+    }
+    Ok(())
+}
+
+async fn large_subscription(daemon: &FakeDaemon) -> (DaemonClient, ServerSocket, String, String) {
+    let (client, mut ws, origin) = accept_with_timeout(daemon, Duration::from_secs(3)).await;
+    // Exceed the loopback send buffer so the peer can stall a registration.
+    let service = "x".repeat(12 * 1024 * 1024);
+    within(async {
+        let (events, registered) = tokio::join!(
+            client.subscribe(&service),
+            expect_registration(&mut ws, Some(&origin))
+        );
+        events.unwrap();
+        assert!(registered == service);
+    })
+    .await;
+    (client, ws, origin, service)
+}
+
+#[tokio::test]
+async fn stalled_registration_exhausts_the_attempt() -> Result<()> {
+    let daemon = FakeDaemon::start().await?;
+    let (client, ws, origin, _) = large_subscription(&daemon).await;
+    client.set_max_reconnect_attempts(Some(1));
+    let mut reconnects = client.on_reconnect();
+    drop(ws);
+    let mut stalled = within(daemon.accept()).await;
+    assert_eq!(
+        within(expect_registration(&mut stalled, Some(&origin))).await,
+        origin
+    );
+    within(client.closed()).await;
+    assert!(reconnects.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_service_write_does_not_announce_reconnect() -> Result<()> {
+    let daemon = FakeDaemon::start().await?;
+    let (client, ws, origin, service) = large_subscription(&daemon).await;
+    client.set_max_reconnect_attempts(Some(2));
+    let mut reconnects = client.on_reconnect();
+    drop(ws);
+    let mut broken = within(daemon.accept()).await;
+    assert_eq!(
+        within(expect_registration(&mut broken, Some(&origin))).await,
+        origin
+    );
+    drop(broken);
+    let mut ws = within(daemon.accept()).await;
+    assert_eq!(
+        within(expect_registration(&mut ws, Some(&origin))).await,
+        origin
+    );
+    assert!(within(expect_registration(&mut ws, Some(&origin))).await == service);
+    within(reconnects.recv()).await?;
+    assert!(reconnects.try_recv().is_err());
+    assert_network_info(&client, &mut ws, &origin).await;
     Ok(())
 }

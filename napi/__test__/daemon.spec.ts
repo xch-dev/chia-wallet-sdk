@@ -381,3 +381,17 @@ test("daemon client rejects an invalid timeout", async (t) => {
     },
   );
 });
+
+test("daemon client times out during a stalled TLS handshake", async (t) => {
+  const server = createTcpServer((socket) => {
+    socket.on("error", () => socket.destroy());
+    socket.resume();
+  });
+  t.teardown(() => server.close());
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  await t.throwsAsync(
+    DaemonClient.connect(`wss://127.0.0.1:${port}`, connector(), 0.25),
+    { message: /timed out/ },
+  );
+});
