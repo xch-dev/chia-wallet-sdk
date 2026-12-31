@@ -44,13 +44,28 @@ impl ChiaRpcClient for RpcClientImpl {
         B: Serialize + Send,
         R: DeserializeOwned + Send,
     {
-        match self {
-            RpcClientImpl::Coinset(client) => Ok(client.make_post_request(endpoint, body).await?),
+        let result = match self {
+            RpcClientImpl::Coinset(client) => client.make_post_request(endpoint, body).await,
             #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
-            RpcClientImpl::FullNode(client) => Ok(client.make_post_request(endpoint, body).await?),
+            RpcClientImpl::FullNode(client) => client.make_post_request(endpoint, body).await,
             #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
-            RpcClientImpl::Daemon(client) => Ok(client.make_post_request(endpoint, body).await?),
-        }
+            RpcClientImpl::Daemon(client) => {
+                return Ok(client.make_post_request(endpoint, body).await?);
+            }
+        };
+        result.map_err(|error| {
+            let timed_out = error.is_timeout();
+            // Fetch abort reasons are strings in reqwest's WASM backend.
+            #[cfg(target_arch = "wasm32")]
+            let timed_out = timed_out
+                || std::error::Error::source(&error)
+                    .is_some_and(|cause| cause.to_string().contains("reqwest::errors::TimedOut"));
+            if timed_out {
+                bindy::Error::Custom("HTTP RPC request timed out".into())
+            } else {
+                error.into()
+            }
+        })
     }
 }
 

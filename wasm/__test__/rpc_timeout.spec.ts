@@ -22,7 +22,9 @@ test("HTTP timeout covers the response body", async (t) => {
     const result = await rpc.getNetworkInfo();
     t.is(result.error, "rejected");
     t.timeout(5000);
-    await t.throwsAsync(rpc.withTimeout(0.5).getNetworkInfo());
+    await t.throwsAsync(rpc.withTimeout(0.5).getNetworkInfo(), {
+      message: /timed out/,
+    });
     t.is(requests, 2);
   } finally {
     server.closeAllConnections();

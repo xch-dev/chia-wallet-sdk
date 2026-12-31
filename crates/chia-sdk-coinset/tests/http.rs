@@ -57,10 +57,9 @@ async fn push_tx_preserves_rpc_errors_and_program_prefixes() {
         Program::from(vec![1]),
         Program::from(vec![128]),
     );
-    let response = client
-        .push_tx(SpendBundle::new(vec![spend], Default::default()))
-        .await
-        .unwrap();
+    let mut bundle = SpendBundle::aggregate(&[]);
+    bundle.coin_spends.push(spend);
+    let response = client.push_tx(bundle).await.unwrap();
     assert!(!response.success);
     assert_eq!(response.error.as_deref(), Some("rejected"));
     let json = request.await.unwrap();

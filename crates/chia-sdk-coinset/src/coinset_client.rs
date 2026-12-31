@@ -5,7 +5,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::ChiaRpcClient;
 
-pub(crate) const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// A [`ChiaRpcClient`] for the [coinset.org](https://coinset.org) API, or any other server
 /// that accepts full node RPC requests without client authentication.
