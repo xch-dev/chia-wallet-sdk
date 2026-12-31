@@ -4839,10 +4839,13 @@ export declare class SigningVault {
 export declare class Simulator {
   clone(): Simulator
   constructor()
+  static withTimestamps(start: bigint, step: bigint): Simulator
+  static withRealTime(): Simulator
   static withSeed(seed: bigint): Simulator
   static withConstants(constants: ConsensusConstants): Simulator
   constants(): ConsensusConstants
   aggSigConstants(): AggSigConstants
+  timestamp(): bigint
   height(): number
   nextTimestamp(): bigint
   headerHash(): Buffer
