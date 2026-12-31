@@ -1,6 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use reqwest::{Certificate, Client, Identity, Url, redirect::Policy};
+use reqwest::{Certificate, Client, ClientBuilder, Identity, Url, redirect::Policy};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::ChiaRpcClient;
@@ -60,7 +60,7 @@ impl FullNodeClient {
         cert_bytes: &[u8],
         key_bytes: &[u8],
     ) -> reqwest::Result<Self> {
-        Self::build(base_url, cert_bytes, key_bytes, None)
+        Self::build(Client::builder(), base_url, cert_bytes, key_bytes, None)
     }
 
     /// Verifies the server against only the specified private CA, even on loopback.
@@ -75,6 +75,7 @@ impl FullNodeClient {
         ca_cert_bytes: &[u8],
     ) -> reqwest::Result<Self> {
         Self::build(
+            Client::builder(),
             base_url,
             cert_bytes,
             key_bytes,
@@ -83,6 +84,7 @@ impl FullNodeClient {
     }
 
     fn build(
+        builder: ClientBuilder,
         base_url: String,
         cert_bytes: &[u8],
         key_bytes: &[u8],
@@ -94,7 +96,9 @@ impl FullNodeClient {
         #[cfg(not(feature = "native-tls"))] // rustls
         let identity = Identity::from_pem(&[key_bytes, cert_bytes].concat())?;
 
-        let builder = Client::builder().https_only(true).redirect(Policy::none());
+        let builder = builder.https_only(true).redirect(Policy::custom(|attempt| {
+            attempt.error("Full node RPC redirects are disabled. Use the final HTTPS URL.")
+        }));
         // Select the backend matching the identity even when Cargo enables both.
         #[cfg(feature = "native-tls")]
         let builder = builder.tls_backend_native();
@@ -160,23 +164,4 @@ impl ChiaRpcClient for FullNodeClient {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::is_loopback;
-
-    #[test]
-    fn only_https_loopback_hosts_skip_verification() {
-        for host in ["localhost", "LOCALHOST", "127.1.2.3", "[::1]"] {
-            assert!(is_loopback(&format!("https://{host}:8555")));
-        }
-        for url in [
-            "invalid",
-            "http://localhost",
-            "https://localhost.example.org",
-            "https://localhost@node.example",
-            "https://192.168.1.1",
-            "https://[::2]",
-        ] {
-            assert!(!is_loopback(url));
-        }
-    }
-}
+mod tests;

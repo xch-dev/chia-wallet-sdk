@@ -1,9 +1,5 @@
-#![cfg(all(
-    any(feature = "native-tls", feature = "rustls"),
-    not(target_arch = "wasm32")
-))]
-
-use chia_sdk_coinset::{ChiaRpcClient, FullNodeClient};
+use super::{FullNodeClient, is_loopback};
+use crate::ChiaRpcClient;
 use chia_ssl::ChiaCertificate;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
 use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs8KeyDer};
@@ -59,6 +55,29 @@ async fn full_node_trust_modes() {
     let cert = identity.cert_pem.as_bytes();
     let key = identity.key_pem.as_bytes();
 
+    // Resolve a remote hostname to the fixture without changing the TLS policy.
+    for trusted in [false, true] {
+        let (url, ca) = server(OK);
+        let addr = url.strip_prefix("https://").unwrap().parse().unwrap();
+        let builder = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("node.example", addr);
+        let client = FullNodeClient::build(
+            builder,
+            url.replace("127.0.0.1", "node.example"),
+            cert,
+            key,
+            trusted.then(|| reqwest::Certificate::from_pem(ca.as_bytes()).unwrap()),
+        )
+        .unwrap();
+        let result = client.get_network_info().await;
+        if trusted {
+            assert!(result.unwrap().success);
+        } else {
+            assert!(result.unwrap_err().is_connect());
+        }
+    }
+
     let (url, ca) = server(OK);
     let client = FullNodeClient::with_ca_cert(url, cert, key, ca.as_bytes()).unwrap();
     assert!(client.get_network_info().await.unwrap().success);
@@ -75,8 +94,25 @@ async fn full_node_trust_modes() {
         "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n",
     );
     let client = FullNodeClient::with_base_url(url, cert, key).unwrap();
-    assert!(client.get_network_info().await.unwrap_err().is_decode());
+    assert!(client.get_network_info().await.unwrap_err().is_redirect());
 
     let client = FullNodeClient::with_base_url("http://localhost:8555".into(), cert, key).unwrap();
     assert!(client.get_network_info().await.unwrap_err().is_builder());
+}
+
+#[test]
+fn only_https_loopback_hosts_skip_verification() {
+    for host in ["localhost", "LOCALHOST", "127.1.2.3", "[::1]"] {
+        assert!(is_loopback(&format!("https://{host}:8555")));
+    }
+    for url in [
+        "invalid",
+        "http://localhost",
+        "https://localhost.example.org",
+        "https://localhost@node.example",
+        "https://192.168.1.1",
+        "https://[::2]",
+    ] {
+        assert!(!is_loopback(url));
+    }
 }
