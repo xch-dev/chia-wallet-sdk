@@ -11,6 +11,7 @@ pub(in crate::clear_signing) enum FlowKey {
     Xch,
     Cat(Bytes32, Option<Bytes32>),
     Nft(Bytes32),
+    Did(Bytes32),
 }
 
 pub(in crate::clear_signing) fn asset_flow_key(asset: ClearSigningAsset) -> FlowKey {
@@ -20,6 +21,7 @@ pub(in crate::clear_signing) fn asset_flow_key(asset: ClearSigningAsset) -> Flow
             asset_id,
             hidden_puzzle_hash,
         } => FlowKey::Cat(asset_id, hidden_puzzle_hash),
+        ClearSigningAsset::Did { launcher_id } => FlowKey::Did(launcher_id),
         ClearSigningAsset::Nft { launcher_id, .. } => FlowKey::Nft(launcher_id),
     }
 }
@@ -30,7 +32,7 @@ pub(in crate::clear_signing) fn check_flows(
 ) -> Result<(), DriverError> {
     let invalid = || DriverError::Custom("clear signing asset totals do not balance".into());
     let mut seen = HashSet::new();
-    let mut cat_issued = 0_u128;
+    let mut converted = 0_u128;
     let mut cat_melted = 0_u128;
     let mut xch_issued = 0;
     let mut xch_melted = 0;
@@ -45,11 +47,19 @@ pub(in crate::clear_signing) fn check_flows(
                 xch_melted = flow.melted_amount;
             }
             FlowKey::Cat(..) => {
-                cat_issued = cat_issued
+                converted = converted
                     .checked_add(flow.issued_amount)
                     .ok_or_else(invalid)?;
                 cat_melted = cat_melted
                     .checked_add(flow.melted_amount)
+                    .ok_or_else(invalid)?;
+            }
+            FlowKey::Did(_) => {
+                if flow.melted_amount != 0 {
+                    return Err(invalid());
+                }
+                converted = converted
+                    .checked_add(flow.issued_amount)
                     .ok_or_else(invalid)?;
             }
             FlowKey::Nft(_) if flow.issued_amount != 0 || flow.melted_amount != 0 => {
@@ -83,7 +93,7 @@ pub(in crate::clear_signing) fn check_flows(
     // Check both sides of each conversion independently of per-asset
     // surpluses. XCH may also fund NFT launches. External payments never
     // explain an unmatched conversion.
-    if cat_melted != xch_issued || cat_issued > xch_melted {
+    if cat_melted != xch_issued || converted > xch_melted {
         return Err(invalid());
     }
     Ok(())

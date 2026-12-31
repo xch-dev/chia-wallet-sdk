@@ -1053,6 +1053,7 @@ export declare class ClearSigningAsset {
   clone(): ClearSigningAsset
   isXch(): boolean
   asCat(): ClearSigningCat | null
+  asDid(): Buffer | null
   asNft(): ClearSigningNft | null
 }
 
@@ -3188,6 +3189,7 @@ export declare class ParsedAsset {
   coin(): Coin
   asXch(): Coin | null
   asCat(): Cat | null
+  asDid(): Did | null
   asNft(): Nft | null
   asBulletin(): Bulletin | null
 }
@@ -5330,7 +5332,7 @@ export declare class WalletSpend {
 
 export declare class WalletTransaction {
   clone(): WalletTransaction
-  constructor(committedSpends: Array<WalletSpend>, previewSpends: Array<WalletSpend>, unsupportedCoinIds: Array<Uint8Array>, unsupportedSigningCoinIds: Array<Uint8Array>, changeCoinIds: Array<Uint8Array>, unmatchedAssertions: Array<Uint8Array>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, reservedFee: bigint, earliestTime?: bigint | undefined | null, expirationTime?: bigint | undefined | null, bundleFee?: bigint | undefined | null)
+  constructor(committedSpends: Array<WalletSpend>, previewSpends: Array<WalletSpend>, unsupportedCoinIds: Array<Uint8Array>, unsupportedSigningCoinIds: Array<Uint8Array>, didLauncherIds: Array<Uint8Array>, changeCoinIds: Array<Uint8Array>, unmatchedAssertions: Array<Uint8Array>, assertedPayments: Array<AssertedNotarizedPayment>, receivedPayments: Array<AssertedPayment>, externalPayments: Array<AssertedPayment>, assetFlows: Array<AssetFlow>, reservedFee: bigint, earliestTime?: bigint | undefined | null, expirationTime?: bigint | undefined | null, bundleFee?: bigint | undefined | null)
   get committedSpends(): Array<WalletSpend>
   set committedSpends(value: Array<WalletSpend>)
   get previewSpends(): Array<WalletSpend>
@@ -5339,6 +5341,8 @@ export declare class WalletTransaction {
   set unsupportedCoinIds(value: Array<Uint8Array>)
   get unsupportedSigningCoinIds(): Array<Buffer>
   set unsupportedSigningCoinIds(value: Array<Uint8Array>)
+  get didLauncherIds(): Array<Buffer>
+  set didLauncherIds(value: Array<Uint8Array>)
   get changeCoinIds(): Array<Buffer>
   set changeCoinIds(value: Array<Uint8Array>)
   get unmatchedAssertions(): Array<Buffer>

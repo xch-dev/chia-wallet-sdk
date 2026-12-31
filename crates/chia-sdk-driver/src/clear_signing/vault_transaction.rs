@@ -211,10 +211,10 @@ pub struct AssetFlow {
     /// out by asserted payments instead. Unbound custody children are excluded, as are children
     /// of revocable CATs with `clear-signing-core`.
     pub output_amount: u128,
-    /// The amount created by issuances: CATs issued with a TAIL, or for XCH, the value of CATs melted back into XCH.
+    /// The amount created by issuances: new wallet DIDs, CATs issued with a TAIL, or for XCH, the value of CATs melted back into XCH.
     pub issued_amount: u128,
     /// The amount destroyed by issuances: CATs melted with a TAIL, or for XCH, the value that was turned into CATs
-    /// or NFTs (for example, by issuing a CAT or minting an NFT from an XCH coin).
+    /// or singletons (for example, by issuing a CAT or minting an NFT from an XCH coin).
     pub melted_amount: u128,
     /// The total amount of asserted payments to the vault's [known p2 puzzle hashes](VaultTransaction::p2_puzzle_hashes).
     pub received_amount: u128,
@@ -1614,8 +1614,8 @@ pub(super) struct AssetFlowTotals {
     asset: ClearSigningAsset,
     pub(super) input_amount: u128,
     pub(super) output_amount: u128,
-    issued_amount: u128,
-    melted_amount: u128,
+    pub(super) issued_amount: u128,
+    pub(super) melted_amount: u128,
     pub(super) received_amount: u128,
     pub(super) paid_amount: u128,
 }
@@ -1808,6 +1808,8 @@ type FlowKey = Option<Bytes32>;
 #[cfg(not(feature = "clear-signing-core"))]
 fn asset_flow_key(asset: ClearSigningAsset) -> FlowKey {
     match asset {
+        #[cfg(feature = "wallet-clear-signing")]
+        ClearSigningAsset::Did { launcher_id } => Some(launcher_id),
         ClearSigningAsset::Xch => None,
         ClearSigningAsset::Cat { asset_id, .. }
         | ClearSigningAsset::Nft {
@@ -1823,6 +1825,10 @@ pub(super) fn asset_from_parsed(asset: &ParsedAsset) -> ClearSigningAsset {
         ParsedAsset::Cat(cat) => ClearSigningAsset::Cat {
             asset_id: cat.info.asset_id,
             hidden_puzzle_hash: cat.info.hidden_puzzle_hash,
+        },
+        #[cfg(feature = "wallet-clear-signing")]
+        ParsedAsset::Did(did) => ClearSigningAsset::Did {
+            launcher_id: did.info.launcher_id,
         },
         ParsedAsset::Nft(nft) => ClearSigningAsset::Nft {
             launcher_id: nft.info.launcher_id,

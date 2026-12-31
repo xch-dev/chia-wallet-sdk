@@ -18,9 +18,9 @@ use crate::{
 /// A coin created by a verified spend.
 #[derive(Debug, Clone)]
 pub struct ParsedChild {
-    /// The coin and the asset it holds. CAT and NFT children inherit the parent's asset, and every other child
-    /// (including even amount children of an NFT) is XCH. A bulletin coin that is created and spent in the same
-    /// transaction by a verified spend is reported as [`ParsedAsset::Bulletin`].
+    /// The coin and the asset it holds. CAT children and the continuing singleton of an NFT or a
+    /// supported DID launch inherit the parent's asset. Even NFT outputs are XCH. A bulletin coin
+    /// created and spent in the same transaction by a verified spend is reported as [`ParsedAsset::Bulletin`].
     pub asset: ParsedAsset,
     /// The destination and memos of the coin.
     pub memos: ParsedMemos,
@@ -174,6 +174,10 @@ pub fn parse_children(
                         transfer_type,
                     });
                 }
+                #[cfg(feature = "wallet-clear-signing")]
+                ParsedAsset::Did(did) => children.push(
+                    super::wallet_transaction::launch::did_child(reveals, ctx, did, *condition)?,
+                ),
                 // For NFTs, even amount children are XCH coins. If the amount is odd, it's the
                 // next NFT singleton coin in the lineage.
                 ParsedAsset::Nft(_) => {
@@ -301,8 +305,8 @@ pub(crate) fn charge_and_parse_memos(
 /// default [`max_cost`](crate::ClearSigningLimits::max_cost) is meant to take about 400 ms).
 pub(crate) const CHILD_COST: u64 = PUZZLE_HASH_COST;
 
-/// The bag asset is the asset of the child coin, or [`None`] if the child is an NFT, which can't be a bag.
-fn calculate_transfer_type(
+/// The bag asset is the asset of the child coin, or [`None`] for singleton outputs.
+pub(super) fn calculate_transfer_type(
     reveals: &mut Reveals,
     memos: &ParsedMemos,
     bag_asset: Option<BagAsset>,

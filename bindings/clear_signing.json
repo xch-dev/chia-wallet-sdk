@@ -94,6 +94,7 @@
       "preview_spends": "Vec<WalletSpend>",
       "unsupported_coin_ids": "Vec<Bytes32>",
       "unsupported_signing_coin_ids": "Vec<Bytes32>",
+      "did_launcher_ids": "Vec<Bytes32>",
       "change_coin_ids": "Vec<Bytes32>",
       "unmatched_assertions": "Vec<Bytes32>",
       "asserted_payments": "Vec<AssertedNotarizedPayment>",
@@ -441,6 +442,9 @@
       "as_cat": {
         "return": "Option<Cat>"
       },
+      "as_did": {
+        "return": "Option<Did>"
+      },
       "as_nft": {
         "return": "Option<Nft>"
       },
@@ -610,6 +614,9 @@
       },
       "as_cat": {
         "return": "Option<ClearSigningCat>"
+      },
+      "as_did": {
+        "return": "Option<Bytes32>"
       },
       "as_nft": {
         "return": "Option<ClearSigningNft>"

@@ -1075,7 +1075,10 @@ fn nft_receipt_must_match_the_signed_asset(
 #[rstest]
 #[case::did(crate::Action::create_empty_did())]
 #[case::cat(crate::Action::single_issue_cat(None, 100))]
-fn signed_launch_blocks_the_exact_eve(#[case] action: crate::Action) -> anyhow::Result<()> {
+fn signed_launch_verifies_the_exact_eve(
+    #[case] action: crate::Action,
+    #[values(0, 10)] fee: u64,
+) -> anyhow::Result<()> {
     use crate::{Action, Id, Relation, Spends};
     use indexmap::indexmap;
 
@@ -1085,7 +1088,7 @@ fn signed_launch_blocks_the_exact_eve(#[case] action: crate::Action) -> anyhow::
     let mut spends = Spends::new(alice.puzzle_hash);
     spends.add(alice.coin);
     // Sage spends the eve with the same standard key as the funding coin.
-    let deltas = spends.apply(ctx, &[Action::fee(0), action])?;
+    let deltas = spends.apply(ctx, &[Action::fee(fee), action])?;
     let outputs = spends.finish_with_keys(
         ctx,
         &deltas,
@@ -1107,11 +1110,97 @@ fn signed_launch_blocks_the_exact_eve(#[case] action: crate::Action) -> anyhow::
             .any(|r| matches!(r, RequiredSignature::Bls(sig)
         if sig.public_key == alice.pk && sig.appended_info.as_slice() == eve.as_ref()))
     );
-    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
-    assert_eq!(tx.committed_spends.len(), 1);
-    assert_eq!(tx.committed_spends[0].asset.coin(), alice.coin);
-    assert!(tx.unsupported_coin_ids.contains(&eve));
-    assert_eq!(tx.unsupported_signing_coin_ids, [eve]);
+    for supplied in [bundle.clone(), bundle.iter().rev().cloned().collect()] {
+        let tx = parse(ctx, &supplied, &alice, Reveals::default())?;
+        assert_eq!(tx.committed_spends.len(), 2);
+        assert!(tx.unsupported_coin_ids.is_empty());
+        assert!(tx.unsupported_signing_coin_ids.is_empty());
+        assert_eq!(tx.reserved_fee, fee);
+        assert_eq!(tx.bundle_fee, Some(u128::from(fee)));
+        let signed = tx
+            .committed_spends
+            .iter()
+            .find(|s| s.asset.coin().coin_id() == eve)
+            .unwrap();
+        let amount = if let Some(did) = outputs.dids.get(&id) {
+            assert_eq!(tx.did_launcher_ids, [did.info.launcher_id]);
+            assert_eq!(signed.children[0].asset, ParsedAsset::Did(*did));
+            1
+        } else {
+            assert!(tx.did_launcher_ids.is_empty());
+            assert_eq!(
+                signed.children[0].asset,
+                ParsedAsset::Cat(outputs.cats[&id][0])
+            );
+            100
+        };
+        for s in &tx.committed_spends {
+            assert!(requests.iter().any(|r|matches!(r, RequiredSignature::Bls(sig)
+                if sig.appended_info.as_slice() == s.asset.coin().coin_id().as_ref() && Some(sig.public_key)==s.signing_key && s.signing_message.as_deref()==Some(sig.message().as_slice()))));
+        }
+        assert_eq!(tx.change_coin_ids.len(), 2);
+        assert!(
+            tx.change_coin_ids
+                .contains(&signed.children[0].asset.coin().coin_id())
+        );
+        assert_eq!(tx.asset_flows.len(), 2);
+        for flow in &tx.asset_flows {
+            assert_eq!(flow.unaccounted_amount, 0);
+            if flow.asset == ClearSigningAsset::Xch {
+                assert_eq!(
+                    (flow.input_amount, flow.output_amount, flow.melted_amount),
+                    (1000, 1000 - amount - u128::from(fee), amount)
+                );
+            } else {
+                assert_eq!(
+                    (flow.input_amount, flow.output_amount, flow.issued_amount),
+                    (0, amount, amount)
+                );
+            }
+        }
+        assert!(
+            parse_wallet_transaction(
+                ctx,
+                &supplied,
+                &sim.agg_sig_constants(),
+                &[alice.pk],
+                &[],
+                Reveals::default()
+            )
+            .is_err()
+        );
+    }
+    for missing in 0..bundle.len() {
+        let mut partial = bundle.clone();
+        partial.remove(missing);
+        assert!(parse(ctx, &partial, &alice, Reveals::default()).is_err());
+    }
+    // The outer solution is unsigned. A different launcher solution or a
+    // purported different CAT ring must never make it into the summary.
+    let mut changed = bundle.clone();
+    if let Some(did) = outputs.dids.get(&id) {
+        let launcher = changed
+            .iter_mut()
+            .find(|s| s.coin.coin_id() == did.info.launcher_id)
+            .unwrap();
+        let ptr = ctx.alloc(&launcher.solution)?;
+        let mut solution: chia_puzzle_types::singleton::LauncherSolution<NodePtr> =
+            ctx.extract(ptr)?;
+        solution.key_value_list = ctx.alloc(&42)?;
+        launcher.solution = ctx.serialize(&solution)?;
+        assert!(parse(ctx, &changed, &alice, Reveals::default()).is_err());
+    } else {
+        let cat = changed
+            .iter_mut()
+            .find(|s| s.coin.coin_id() == eve)
+            .unwrap();
+        let ptr = ctx.alloc(&cat.solution)?;
+        let mut solution: chia_puzzle_types::cat::CatSolution<NodePtr> = ctx.extract(ptr)?;
+        solution.prev_subtotal = 1;
+        cat.solution = ctx.serialize(&solution)?;
+        let tx = parse(ctx, &changed, &alice, Reveals::default())?;
+        assert_eq!(tx.unsupported_signing_coin_ids, [eve]);
+    }
     sim.spend_coins(bundle, &[alice.sk])?;
     Ok(())
 }
@@ -1221,5 +1310,268 @@ fn pre_split_reveal_does_not_make_a_shared_payment_exclusive(
         assert_eq!(tx.received_payments[1].nonce_bound, !share_second);
         assert!(!tx.received_payments[0].nonce_bound);
     }
+    Ok(())
+}
+
+#[rstest]
+#[case::revocable_cat(0)]
+#[case::signature_tail(1)]
+#[case::recovery_did(2)]
+#[case::larger_did(3)]
+fn unsupported_launch_authorizations_stay_blocked(#[case] kind: u8) -> anyhow::Result<()> {
+    use crate::{Action, HashedPtr, Id, Relation, Spends};
+    use chia_puzzle_types::cat::EverythingWithSignatureTailArgs;
+    use indexmap::indexmap;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1000);
+    let bob = sim.bls(0);
+    let action = match kind {
+        0 => Action::single_issue_cat(Some(bob.puzzle_hash), 100),
+        1 => {
+            let tail = ctx.curry(EverythingWithSignatureTailArgs::new(bob.pk))?;
+            Action::issue_cat(Spend::new(tail, NodePtr::NIL), None, 100)
+        }
+        2 => Action::create_did(Some(bob.puzzle_hash), 1, HashedPtr::NIL, 1),
+        _ => Action::create_did(None, 1, HashedPtr::NIL, 3),
+    };
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(alice.coin);
+    let deltas = spends.apply(ctx, &[Action::fee(1), action])?;
+    let outputs = spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! { alice.puzzle_hash => alice.pk },
+    )?;
+    let id = Id::New(1);
+    let eve = if let Some(did) = outputs.dids.get(&id) {
+        did.coin.parent_coin_info
+    } else {
+        outputs.cats[&id][0].coin.parent_coin_info
+    };
+    let bundle = ctx.take();
+    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
+    assert_eq!(tx.unsupported_signing_coin_ids, [eve]);
+    assert_eq!(tx.committed_spends.len(), 1);
+    assert!(tx.did_launcher_ids.is_empty());
+    assert!(tx.asset_flows.iter().all(|f| f.issued_amount == 0));
+    sim.spend_coins(bundle, &[alice.sk, bob.sk])?;
+    Ok(())
+}
+
+#[rstest]
+#[case::did(crate::Action::create_empty_did())]
+#[case::cat(crate::Action::single_issue_cat(None, 100))]
+fn launch_with_multiple_funding_inputs(
+    #[case] action: crate::Action,
+    #[values(0, 7)] fee: u64,
+) -> anyhow::Result<()> {
+    use crate::{Action, Relation, Spends};
+    use indexmap::indexmap;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(60);
+    let bob = sim.bls(50);
+    let mut spends = Spends::new(bob.puzzle_hash);
+    spends.add(alice.coin);
+    spends.add(bob.coin);
+    let deltas = spends.apply(ctx, &[Action::fee(fee), action])?;
+    spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! { alice.puzzle_hash => alice.pk, bob.puzzle_hash => bob.pk },
+    )?;
+    let bundle = ctx.take();
+    let tx = parse_wallet_transaction(
+        ctx,
+        &bundle,
+        &sim.agg_sig_constants(),
+        &[alice.pk, bob.pk],
+        &[alice.puzzle_hash, bob.puzzle_hash],
+        Reveals::default(),
+    )?;
+    assert_eq!(tx.committed_spends.len(), 3);
+    assert!(tx.unsupported_signing_coin_ids.is_empty());
+    assert_eq!(tx.change_coin_ids.len(), 2);
+    assert_eq!(tx.bundle_fee, Some(u128::from(fee)));
+    assert_eq!(tx.reserved_fee, fee);
+    let xch = tx
+        .asset_flows
+        .iter()
+        .find(|f| f.asset == ClearSigningAsset::Xch)
+        .unwrap();
+    assert_eq!(xch.input_amount, 110);
+    assert_eq!(xch.output_amount + xch.melted_amount + u128::from(fee), 110);
+    assert!(tx.asset_flows.iter().all(|f| f.unaccounted_amount == 0));
+    sim.spend_coins(bundle, &[alice.sk, bob.sk])?;
+    Ok(())
+}
+
+#[rstest]
+fn revocable_launch_discloses_revoker_without_authorizing(
+    #[values(false, true)] same_key: bool,
+) -> anyhow::Result<()> {
+    use crate::{Action, Relation, Spends};
+    use indexmap::indexmap;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1000);
+    let change = sim.bls(0);
+    let revoker = if same_key {
+        alice.puzzle_hash
+    } else {
+        change.puzzle_hash
+    };
+    let mut spends = Spends::new(revoker);
+    spends.add(alice.coin);
+    let deltas = spends.apply(
+        ctx,
+        &[Action::fee(7), Action::single_issue_cat(Some(revoker), 100)],
+    )?;
+    spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! { alice.puzzle_hash => alice.pk, change.puzzle_hash => change.pk },
+    )?;
+    let bundle = ctx.take();
+    let tx = parse_wallet_transaction(
+        ctx,
+        &bundle,
+        &sim.agg_sig_constants(),
+        &[alice.pk, change.pk],
+        &[alice.puzzle_hash, change.puzzle_hash],
+        Reveals::default(),
+    )?;
+    assert_eq!(tx.committed_spends.len(), 1);
+    assert_eq!(tx.preview_spends.len(), 1);
+    let preview = &tx.preview_spends[0];
+    let ParsedAsset::Cat(cat) = &preview.asset else {
+        panic!("expected a CAT")
+    };
+    assert_eq!(cat.info.hidden_puzzle_hash, Some(revoker));
+    assert!(preview.signing_message.is_none());
+    assert_eq!(tx.unsupported_signing_coin_ids, [cat.coin.coin_id()]);
+    assert!(tx.asset_flows.iter().all(|f| f.issued_amount == 0));
+    sim.spend_coins(bundle, &[alice.sk, change.sk])?;
+    Ok(())
+}
+
+#[rstest]
+#[case::foreign_asset("unverified launch output")]
+#[case::foreign_change("unverified XCH change")]
+#[case::unlinked("concurrent launch link")]
+#[case::extra_signature("disconnected wallet launch")]
+#[case::unreserved("reserved fee")]
+fn launch_rejects_incomplete_guarantees(
+    #[case] expected: &str,
+    #[values(false, true)] did: bool,
+) -> anyhow::Result<()> {
+    use crate::{Action, FeeAction, Id, Relation, Spends};
+    use indexmap::indexmap;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1000);
+    let bob = sim.bls(0);
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(alice.coin);
+    let mut actions = vec![if did {
+        Action::create_empty_did()
+    } else {
+        Action::single_issue_cat(None, 100)
+    }];
+    let mut relation = Relation::AssertConcurrent;
+    match expected {
+        "unverified launch output" => actions.push(Action::send(
+            Id::New(0),
+            bob.puzzle_hash,
+            if did { 1 } else { 100 },
+            ctx.hint(bob.puzzle_hash)?,
+        )),
+        "unverified XCH change" => {
+            actions.push(Action::send(Id::Xch, bob.puzzle_hash, 20, Memos::None));
+        }
+        "concurrent launch link" => relation = Relation::None,
+        "disconnected wallet launch" => {
+            let other = sim.new_coin(alice.puzzle_hash, 2);
+            StandardLayer::new(alice.pk).spend(
+                ctx,
+                other,
+                Conditions::new().create_coin(alice.puzzle_hash, 2, Memos::None),
+            )?;
+        }
+        "reserved fee" => actions.push(Action::Fee(FeeAction {
+            amount: 7,
+            reserved: false,
+        })),
+        _ => unreachable!(),
+    }
+    let deltas = spends.apply(ctx, &actions)?;
+    spends.finish_with_keys(
+        ctx,
+        &deltas,
+        relation,
+        &indexmap! { alice.puzzle_hash => alice.pk },
+    )?;
+    let bundle = ctx.take();
+    let error = parse(ctx, &bundle, &alice, Reveals::default()).unwrap_err();
+    assert!(error.to_string().contains(expected), "{error}");
+    sim.spend_coins(bundle, &[alice.sk])?;
+    Ok(())
+}
+
+#[test]
+fn did_launch_requires_the_funding_announcement() -> anyhow::Result<()> {
+    use crate::{Action, Id, Relation, Spends};
+    use indexmap::indexmap;
+    let mut sim = Simulator::new();
+    let ctx = &mut SpendContext::new();
+    let alice = sim.bls(1);
+    let mut spends = Spends::new(alice.puzzle_hash);
+    spends.add(alice.coin);
+    let deltas = spends.apply(ctx, &[Action::create_empty_did()])?;
+    let outputs = spends.finish_with_keys(
+        ctx,
+        &deltas,
+        Relation::AssertConcurrent,
+        &indexmap! { alice.puzzle_hash => alice.pk },
+    )?;
+    let did = outputs.dids[&Id::New(0)];
+    let mut bundle = ctx.take();
+    let tx = parse(ctx, &bundle, &alice, Reveals::default())?;
+    assert_eq!(tx.did_launcher_ids, [did.info.launcher_id]);
+
+    // A placeholder prevents measuring a fee. There is no observed mismatch.
+    let payment = NotarizedPayment::new(
+        alice.coin.coin_id(),
+        vec![Payment::new(alice.puzzle_hash, 1, Memos::None)],
+    );
+    let placeholder =
+        SettlementLayer.construct_spend(ctx, SettlementPaymentsSolution::new(vec![payment]))?;
+    bundle.push(CoinSpend::new(
+        Coin::new(Bytes32::default(), SETTLEMENT_PAYMENT_HASH.into(), 0),
+        ctx.serialize(&placeholder.puzzle)?,
+        ctx.serialize(&placeholder.solution)?,
+    ));
+    assert!(matches!(parse(ctx,&bundle,&alice,Reveals::default()),
+        Err(DriverError::Custom(msg)) if msg.contains("cannot measure")));
+    bundle.pop();
+
+    // Keep the canonical launcher solution and both concurrent assertions.
+    // Only the funding signature's assertion of the launcher announcement is absent.
+    bundle.retain(|s| s.coin != alice.coin);
+    StandardLayer::new(alice.pk).spend(
+        ctx,
+        alice.coin,
+        Conditions::new()
+            .create_coin(chia_puzzles::SINGLETON_LAUNCHER_HASH.into(), 0, Memos::None)
+            .assert_concurrent_spend(did.coin.parent_coin_info),
+    )?;
+    bundle.extend(ctx.take());
+    assert!(matches!(parse(ctx,&bundle,&alice,Reveals::default()),
+        Err(DriverError::Custom(msg)) if msg.contains("launcher announcement")));
+    sim.spend_coins(bundle, &[alice.sk])?;
     Ok(())
 }
