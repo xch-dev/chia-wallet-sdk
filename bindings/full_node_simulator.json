@@ -17,6 +17,9 @@
           "secret_key": "SecretKey"
         }
       },
+      "mempool_min_fee_increase": {
+        "return": "u64"
+      },
       "height": {
         "return": "u32"
       },

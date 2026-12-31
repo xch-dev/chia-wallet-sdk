@@ -58,6 +58,10 @@ impl FullNodeSimulator {
         ))))
     }
 
+    pub fn mempool_min_fee_increase(&self) -> Result<u64> {
+        Ok(chia_sdk_test::MEMPOOL_MIN_FEE_INCREASE)
+    }
+
     pub fn height(&self) -> Result<u32> {
         Ok(self.0.lock().unwrap().height())
     }

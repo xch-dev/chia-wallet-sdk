@@ -315,11 +315,11 @@ async fn test_replace_by_fee() -> anyhow::Result<()> {
     let (peer, mut receiver) = connect_with_handshake(&sim, true).await?;
 
     let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
-    let coin = sim.lock().await.new_coin(puzzle_hash, 1_000);
+    let coin = sim.lock().await.new_coin(puzzle_hash, 10_001_000);
     peer.register_for_coin_updates(vec![coin.coin_id()], 0)
         .await?;
 
-    let original = spend(coin, &puzzle_reveal, &[(puzzle_hash, 1_000, None)])?;
+    let original = spend(coin, &puzzle_reveal, &[(puzzle_hash, 10_001_000, None)])?;
     let original_id = original.name();
     assert_eq!(peer.send_transaction(original).await?.status, 1);
 
@@ -327,7 +327,7 @@ async fn test_replace_by_fee() -> anyhow::Result<()> {
     let conflicting = spend(
         coin,
         &puzzle_reveal,
-        &[(Bytes32::new([1; 32]), 1_000, None)],
+        &[(Bytes32::new([1; 32]), 10_001_000, None)],
     )?;
     let ack = peer.send_transaction(conflicting).await?;
     assert_eq!(ack.status, 3);
@@ -377,12 +377,12 @@ async fn test_replacement_removes_dependent_transactions() -> anyhow::Result<()>
     let (peer, mut receiver) = connect_with_handshake(&sim, true).await?;
 
     let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
-    let coin = sim.lock().await.new_coin(puzzle_hash, 1_000);
+    let coin = sim.lock().await.new_coin(puzzle_hash, 10_001_000);
     peer.register_for_ph_updates(vec![puzzle_hash], 0).await?;
 
-    let parent = spend(coin, &puzzle_reveal, &[(puzzle_hash, 1_000, None)])?;
-    let child = Coin::new(coin.coin_id(), puzzle_hash, 1_000);
-    let dependent = spend(child, &puzzle_reveal, &[(puzzle_hash, 1_000, None)])?;
+    let parent = spend(coin, &puzzle_reveal, &[(puzzle_hash, 10_001_000, None)])?;
+    let child = Coin::new(coin.coin_id(), puzzle_hash, 10_001_000);
+    let dependent = spend(child, &puzzle_reveal, &[(puzzle_hash, 10_001_000, None)])?;
     let replacement = spend(coin, &puzzle_reveal, &[(puzzle_hash, 999, None)])?;
     let (parent_id, dependent_id, replacement_id) =
         (parent.name(), dependent.name(), replacement.name());
@@ -979,9 +979,9 @@ async fn test_hint_matches_are_removed_after_the_hinted_coin_is_gone() -> anyhow
 
     // The parent creates a hinted coin, the dependent spends it without a hint, and both match
     // only through the hint.
-    let coin = sim.lock().await.new_coin(puzzle_hash, 2);
-    let hinted = Coin::new(coin.coin_id(), puzzle_hash, 2);
-    let parent = spend(coin, &puzzle_reveal, &[(puzzle_hash, 2, Some(hint))])?;
+    let coin = sim.lock().await.new_coin(puzzle_hash, 10_000_002);
+    let hinted = Coin::new(coin.coin_id(), puzzle_hash, 10_000_002);
+    let parent = spend(coin, &puzzle_reveal, &[(puzzle_hash, 10_000_002, Some(hint))])?;
     let dependent = spend(hinted, &puzzle_reveal, &[(other_puzzle_hash, 2, None)])?;
     let (parent_id, dependent_id) = (parent.name(), dependent.name());
     assert_eq!(peer.send_transaction(parent).await?.status, 1);

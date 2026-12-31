@@ -14,6 +14,7 @@ import {
 
 test("full node simulator exposes prefarm rewards", (t) => {
   const sim = new FullNodeSimulator();
+  t.is(sim.mempoolMinFeeIncrease(), 10_000_000n);
   const prefarmPuzzleHash = sim.getPrefarmPuzzleHash();
 
   t.true(bytesEqual(sim.getFarmingPh(), prefarmPuzzleHash));
