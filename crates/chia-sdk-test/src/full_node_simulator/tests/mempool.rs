@@ -326,7 +326,7 @@ fn moving_the_clock_past_an_expiry_removes_the_item() -> anyhow::Result<()> {
     sim.pass_time(60);
     assert_eq!(sim.next_timestamp(), expires_at);
     let height = sim.height();
-    sim.farm_block(1);
+    sim.farm_empty_block();
 
     // The block was farmed without the expired item, which left the mempool.
     assert_eq!(sim.height(), height + 1);
@@ -338,5 +338,72 @@ fn moving_the_clock_past_an_expiry_removes_the_item() -> anyhow::Result<()> {
             .spent
     );
 
+    Ok(())
+}
+
+#[test]
+fn push_tx_rejects_skipped_relative_condition_on_unconfirmed_coin() -> anyhow::Result<()> {
+    let mut sim = FullNodeSimulator::new();
+    let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
+    let coin = sim.new_coin(puzzle_hash, 100);
+    assert!(
+        sim.push_tx(spend_to_child(
+            coin,
+            puzzle_reveal.clone(),
+            puzzle_hash,
+            99
+        )?)
+        .success
+    );
+
+    // A negative relative height is always true, but it still isn't allowed on a coin that would
+    // be created in the same block.
+    let child = Coin::new(coin.coin_id(), puzzle_hash, 99);
+    let assert_height_relative = 82_u64;
+    let spend_bundle = SpendBundle::new(
+        vec![CoinSpend::new(
+            child,
+            puzzle_reveal,
+            to_program([(assert_height_relative, (-1_i64, ()))])?,
+        )],
+        Signature::default(),
+    );
+    let response = sim.push_tx(spend_bundle);
+
+    assert!(!response.success);
+    assert_eq!(
+        response.error.as_deref(),
+        Some("Validation error: EphemeralRelativeCondition")
+    );
+
+    Ok(())
+}
+
+#[test]
+fn scheduled_time_does_not_change_birth_or_admission() -> anyhow::Result<()> {
+    use chia_sdk_types::conditions::AssertSecondsAbsolute;
+    let mut sim = FullNodeSimulator::new();
+    let peak = sim.next_timestamp() - 1;
+    sim.pass_time(60);
+    let (hash, puzzle) = to_puzzle(1)?;
+    let coin = sim.new_coin(hash, 1);
+    assert_eq!(
+        sim.get_coin_record_by_name(coin.coin_id())
+            .coin_record
+            .unwrap()
+            .timestamp,
+        peak
+    );
+    let bundle = SpendBundle::new(
+        vec![CoinSpend::new(
+            coin,
+            puzzle,
+            to_program([AssertSecondsAbsolute::new(peak + 1)])?,
+        )],
+        Signature::default(),
+    );
+    assert!(!sim.push_tx(bundle.clone()).success);
+    sim.farm_block(1);
+    assert!(sim.push_tx(bundle).success);
     Ok(())
 }

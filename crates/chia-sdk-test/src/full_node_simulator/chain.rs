@@ -13,6 +13,15 @@ use super::{
 };
 
 impl FullNodeSimulator {
+    /// Simulates a block mined by a peer without our pending transactions.
+    #[cfg(test)]
+    pub(crate) fn farm_empty_block(&mut self) {
+        let pending = std::mem::take(&mut self.mempool);
+        self.farm_block(1);
+        self.mempool = pending;
+        self.evict_invalid_mempool_items();
+    }
+
     pub(super) fn create_block_from_mempool(&mut self) -> BlockRecord {
         let previous_header_hash = self.header_hash();
         let height = self.state.height + 1;
@@ -284,9 +293,7 @@ impl FullNodeSimulator {
     /// The reason a mempool item that fails validation with `error` is removed: [`Expired`] if
     /// one of its `ASSERT_BEFORE_*` conditions no longer passes, otherwise [`Conflict`].
     ///
-    /// Items expire when the chain's clock is moved past their `ASSERT_BEFORE_SECONDS_*`
-    /// conditions with [`FullNodeSimulator::set_next_timestamp`] or
-    /// [`FullNodeSimulator::pass_time`].
+    /// Pending transactions expire when a new peak reaches their deadline.
     ///
     /// [`Expired`]: MempoolRemoveReason::Expired
     /// [`Conflict`]: MempoolRemoveReason::Conflict
@@ -339,17 +346,14 @@ impl FullNodeSimulator {
 
     /// Returns the timestamp that the next farmed block will have, in seconds.
     ///
-    /// Transactions are validated against this timestamp, both when they're pushed and when the
-    /// next block is farmed.
+    /// Transactions are checked against the existing peak until this block is farmed.
     pub fn next_timestamp(&self) -> u64 {
         self.state.next_timestamp
     }
 
     /// Sets the timestamp of the next farmed block, in seconds.
     ///
-    /// Use this to bring the chain's clock in line with the wall clock, or to move it past a
-    /// transaction's `ASSERT_BEFORE_SECONDS_*` condition. The next block leaves out transactions
-    /// that are no longer valid at its timestamp and removes them from the mempool.
+    /// A change takes effect for validation after farming a block.
     ///
     /// # Errors
     ///

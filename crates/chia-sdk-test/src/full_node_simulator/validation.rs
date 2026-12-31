@@ -4,13 +4,14 @@ use chia_consensus::{
 use chia_protocol::{Bytes32, Coin, SpendBundle};
 use chia_sdk_types::{consensus_flags, default_constants};
 use indexmap::{IndexMap, IndexSet};
+use std::collections::HashMap;
 
 use crate::{
     FullNodeSimulator, SimulatorError,
     full_node_simulator::{ValidatedBundle, ValidatedSpend},
     spend_bundle_validation::{
-        CoinRecord, ValidationClock, ValidationSettings, validate_conditions,
-        validate_relative_conditions, validate_reserve_fee,
+        ValidationClock, ValidationSettings, coin_record, ephemeral_coin_record,
+        has_relative_time_lock, validate_conditions, validate_reserve_fee, validate_time_locks,
     },
 };
 
@@ -54,7 +55,7 @@ impl FullNodeSimulator {
         let constants = default_constants(self.genesis_challenge, self.genesis_challenge);
         let clock = ValidationClock {
             height: self.state.height,
-            timestamp: self.state.next_timestamp,
+            timestamp: self.state.peak_timestamp(),
         };
         let validation = validate_conditions(
             &spend_bundle,
@@ -62,7 +63,6 @@ impl FullNodeSimulator {
                 constants: &constants,
                 max_cost: 11_000_000_000 / 2,
                 flags: consensus_flags(&constants, None) | ConsensusFlags::COMPUTE_FINGERPRINT,
-                clock,
             },
         )
         .map_err(SimulatorError::Validation)?;
@@ -111,6 +111,7 @@ impl FullNodeSimulator {
             );
         }
 
+        let mut removal_records = HashMap::new();
         for spend in &conds.spends {
             let coin_id = spend.coin_id;
             if !removals.insert(coin_id) {
@@ -120,38 +121,34 @@ impl FullNodeSimulator {
                 return Err(SimulatorError::Validation(ErrorCode::DoubleSpend));
             }
 
-            if let Some(record) = self.state.coins.get(&coin_id) {
+            let record = if let Some(record) = self.state.coins.get(&coin_id) {
                 if record.spent_block_index.is_some() {
                     return Err(SimulatorError::Validation(ErrorCode::DoubleSpend));
                 }
-
-                validate_relative_conditions(
-                    spend,
-                    CoinRecord {
-                        created_height: Some(record.confirmed_block_index),
-                        created_timestamp: Some(record.timestamp),
-                    },
-                    clock,
+                coin_record(
+                    record.coin,
+                    record.confirmed_block_index,
+                    record.coinbase,
+                    record.timestamp,
                 )
-                .map_err(SimulatorError::Validation)?;
             } else if additions.contains_key(&coin_id)
                 || overlay.is_some_and(|overlay| overlay.additions.contains(&coin_id))
                 || self.mempool_addition_coin(coin_id).is_some()
             {
-                validate_relative_conditions(
-                    spend,
-                    CoinRecord {
-                        created_height: Some(clock.height),
-                        created_timestamp: Some(clock.timestamp),
-                    },
-                    clock,
-                )
-                .map_err(SimulatorError::Validation)?;
+                // Parsing cannot see relative conditions across separate bundles.
+                if has_relative_time_lock(spend) {
+                    return Err(SimulatorError::Validation(
+                        ErrorCode::EphemeralRelativeCondition,
+                    ));
+                }
+                ephemeral_coin_record(spends[&coin_id].coin_spend.coin, clock)
             } else {
                 return Err(SimulatorError::Validation(ErrorCode::UnknownUnspent));
-            }
+            };
+            removal_records.insert(coin_id, record);
         }
 
+        validate_time_locks(&conds, &removal_records, clock).map_err(SimulatorError::Validation)?;
         validate_reserve_fee(&conds, validation.fee).map_err(SimulatorError::Validation)?;
 
         Ok(ValidatedBundle {
@@ -268,7 +265,7 @@ mod tests {
             let coin = sim.new_coin(puzzle_hash, 100);
             let condition = match expected_error {
                 ErrorCode::AssertBeforeSecondsAbsoluteFailed => {
-                    AssertBeforeSecondsAbsolute::new(sim.state.next_timestamp).into()
+                    AssertBeforeSecondsAbsolute::new(sim.state.peak_timestamp()).into()
                 }
                 _ => condition,
             };

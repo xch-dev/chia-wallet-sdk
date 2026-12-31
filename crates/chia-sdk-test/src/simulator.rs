@@ -7,12 +7,13 @@ use chia_sdk_types::consensus_flags;
 use indexmap::{IndexMap, IndexSet, indexset};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use std::collections::HashMap;
 
 use crate::{
     BlsPair, BlsPairWithCoin, SimulatorError, sign_transaction_with_constants,
     spend_bundle_validation::{
-        CoinRecord, ValidationClock, ValidationSettings, validate_conditions,
-        validate_relative_conditions,
+        ValidationClock, ValidationSettings, coin_record, ephemeral_coin_record,
+        validate_conditions, validate_time_locks,
     },
 };
 
@@ -419,7 +420,6 @@ impl Simulator {
                 constants: &self.config.constants,
                 max_cost: self.config.constants.max_block_cost_clvm / 2,
                 flags: consensus_flags(&self.config.constants, None),
-                clock,
             },
         )
         .map_err(SimulatorError::Validation)?;
@@ -453,49 +453,49 @@ impl Simulator {
                     .or_insert_with(IndexSet::new)
                     .insert(coin.coin_id());
             }
+        }
+        let mut removal_records = HashMap::new();
 
-            let coin = Coin::new(spend.parent_id, spend.puzzle_hash, spend.coin_amount);
+        for spend in &conds.spends {
+            let (coin_state, record) =
+                if let Some(coin_state) = self.data.coin_states.get(&spend.coin_id) {
+                    if coin_state.spent_height.is_some() {
+                        return Err(SimulatorError::Validation(ErrorCode::DoubleSpend));
+                    }
+                    let created_height = coin_state
+                        .created_height
+                        .ok_or(SimulatorError::Validation(ErrorCode::UnknownUnspent))?;
+                    let record = coin_record(
+                        coin_state.coin,
+                        created_height,
+                        false,
+                        *self
+                            .data
+                            .block_timestamps
+                            .get(&created_height)
+                            .ok_or(SimulatorError::Validation(ErrorCode::UnknownUnspent))?,
+                    );
+                    (*coin_state, record)
+                } else if let Some(coin_state) = added_coins.get(&spend.coin_id) {
+                    (*coin_state, ephemeral_coin_record(coin_state.coin, clock))
+                } else {
+                    return Err(SimulatorError::Validation(ErrorCode::UnknownUnspent));
+                };
 
-            let coin_state = self
-                .data
-                .coin_states
-                .get(&spend.coin_id)
-                .copied()
-                .unwrap_or(CoinState::new(coin, None, Some(self.data.height + 1)));
-
-            let created_timestamp = coin_state
-                .created_height
-                .and_then(|height| self.data.block_timestamps.get(&height).copied());
-            validate_relative_conditions(
-                spend,
-                CoinRecord {
-                    created_height: coin_state.created_height,
-                    created_timestamp,
+            removal_records.insert(spend.coin_id, record);
+            removed_coins.insert(
+                spend.coin_id,
+                CoinState {
+                    spent_height: Some(self.data.height + 1),
+                    ..coin_state
                 },
-                clock,
-            )
-            .map_err(SimulatorError::Validation)?;
-
-            removed_coins.insert(spend.coin_id, coin_state);
+            );
         }
 
-        // Validate removals.
-        for (coin_id, coin_state) in &mut removed_coins {
-            let height = self.data.height + 1;
-
-            if !self.data.coin_states.contains_key(coin_id) && !added_coins.contains_key(coin_id) {
-                return Err(SimulatorError::Validation(ErrorCode::UnknownUnspent));
-            }
-
-            if coin_state.spent_height.is_some() {
-                return Err(SimulatorError::Validation(ErrorCode::DoubleSpend));
-            }
-
-            coin_state.spent_height = Some(height);
-        }
+        validate_time_locks(&conds, &removal_records, clock).map_err(SimulatorError::Validation)?;
 
         // Update the coin data.
-        let mut updates = added_coins.clone();
+        let mut updates = added_coins;
         updates.extend(removed_coins);
 
         self.create_block();

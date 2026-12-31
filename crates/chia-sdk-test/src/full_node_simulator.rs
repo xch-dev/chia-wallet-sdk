@@ -252,7 +252,7 @@ impl FullNodeSimulator {
     /// [`FullNodeSimulator::revert_blocks`]. With the `serde` feature,
     /// `FullNodeSimulator::dump_state` leaves it out and fails if a block spends it.
     pub fn insert_coin(&mut self, coin: Coin) {
-        self.insert_coin_record(coin, false, self.state.height, self.state.next_timestamp);
+        self.insert_coin_record(coin, false, self.state.height, self.state.peak_timestamp());
     }
 
     /// Creates an unspent coin with a random parent coin id and adds it to the coin set.

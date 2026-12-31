@@ -164,8 +164,7 @@ impl PeerSimulator<FullNodeSimulator> {
     ///   create a coin they're subscribed to, by coin id, puzzle hash or hint. A new subscription
     ///   is followed by `MempoolItemsAdded` for the transactions already in the mempool that match
     ///   it. Transactions are removed with the reason `BlockInclusion` when farmed, `Expired`
-    ///   when the clock has been moved past an `ASSERT_BEFORE_SECONDS_*` condition (see
-    ///   [`FullNodeSimulator::pass_time`]) before a block is farmed, and `Conflict` when replaced
+    ///   when a pending transaction expires at the new peak, and `Conflict` when replaced
     ///   by fee or when they're otherwise no longer valid after a block (along with the
     ///   transactions that spend their outputs). Every valid transaction is included in the next
     ///   block, so `PoolFull` isn't used. Use

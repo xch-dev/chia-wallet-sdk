@@ -137,7 +137,7 @@ test("full node simulator validates signatures with the genesis challenge", (t) 
   t.true(sim.pushTx(spendBundle).success);
 });
 
-test("full node simulator drops transactions whose expiry has passed", (t) => {
+test("full node simulator checks expiry at the previous peak", (t) => {
   const sim = new FullNodeSimulator();
   const clvm = new Clvm();
   const puzzle = clvm.parse("1");
@@ -163,7 +163,19 @@ test("full node simulator drops transactions whose expiry has passed", (t) => {
   sim.farmBlock(1);
 
   t.is(sim.getBlockchainState().blockchainState?.mempoolSize, 0);
-  t.false(sim.getCoinRecordByName(coin.coinId()).coinRecord!.spent);
+  t.true(sim.getCoinRecordByName(coin.coinId()).coinRecord!.spent);
+  const late = sim.newCoin(puzzle.treeHash(), 0n);
+  const expired = new SpendBundle(
+    [
+      new CoinSpend(
+        late,
+        puzzle.serialize(),
+        clvm.parse(`((85 ${expiresAt}))`).serialize(),
+      ),
+    ],
+    Signature.infinity(),
+  );
+  t.false(sim.pushTx(expired).success);
 });
 
 test("full node simulator can serve rpc over http", async (t) => {
