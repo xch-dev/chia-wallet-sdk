@@ -47,6 +47,7 @@ type Response<T, E> = std::result::Result<T, E>;
 /// let options = PeerOptions {
 ///     rate_limit_factor: 0.9,
 ///     mempool_updates: true,
+///     ..PeerOptions::default()
 /// };
 /// # let _ = options;
 /// ```
@@ -70,6 +71,13 @@ pub struct PeerOptions {
     /// This only affects the handshake sent by `connect_peer` and `Client::connect`.
     /// `Peer::connect` and [`Peer::from_websocket`] don't send a handshake, so they ignore it.
     pub mempool_updates: bool,
+
+    /// Time to wait for a reply after sending a request. Defaults to 60 seconds.
+    pub request_timeout: Duration,
+
+    /// Time allowed separately for connection setup and the wallet handshake.
+    /// Defaults to 30 seconds per stage.
+    pub handshake_timeout: Duration,
 }
 
 impl Default for PeerOptions {
@@ -77,6 +85,8 @@ impl Default for PeerOptions {
         Self {
             rate_limit_factor: 0.6,
             mempool_updates: false,
+            request_timeout: Duration::from_mins(1),
+            handshake_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -94,8 +104,8 @@ impl Default for PeerOptions {
 /// Outgoing messages are rate limited according to [`PeerOptions::rate_limit_factor`]. If a
 /// message would exceed the limits, sending it waits until the next rate limit period.
 ///
-/// Requests don't have a timeout, so wrap them in [`tokio::time::timeout`] if needed. It's fine to
-/// stop waiting for a request, since a reply that arrives afterwards is discarded.
+/// The response deadline ([`PeerOptions::request_timeout`]) starts after sending. A timeout
+/// returns [`ClientError::RequestTimeout`]. Late replies to abandoned requests are discarded.
 ///
 /// [`Peer`] is cheap to clone, and clones share the same connection. The background task is
 /// stopped when the last clone is dropped.
@@ -152,6 +162,7 @@ pub struct Peer(Arc<PeerInner>);
 #[derive(Debug)]
 struct PeerInner {
     sink: Arc<Mutex<Option<Sink>>>,
+    request_timeout: Duration,
     inbound_handle: JoinHandle<()>,
     requests: Arc<RequestMap>,
     socket_addr: SocketAddr,
@@ -183,9 +194,12 @@ impl Peer {
         connector: Connector,
         options: PeerOptions,
     ) -> Result<(Self, mpsc::Receiver<Message>), ClientError> {
-        let (ws, _) =
-            tokio_tungstenite::connect_async_tls_with_config(uri, None, false, Some(connector))
-                .await?;
+        let (ws, _) = tokio::time::timeout(
+            options.handshake_timeout,
+            tokio_tungstenite::connect_async_tls_with_config(uri, None, false, Some(connector)),
+        )
+        .await
+        .map_err(|_| ClientError::HandshakeTimeout)??;
         Self::from_websocket(ws, options)
     }
 
@@ -242,6 +256,7 @@ impl Peer {
 
         let peer = Self(Arc::new(PeerInner {
             sink,
+            request_timeout: options.request_timeout,
             inbound_handle,
             requests,
             socket_addr,
@@ -493,7 +508,10 @@ impl Peer {
             () = self.0.requests.closed() => return Err(ClientError::ConnectionClosed),
             result = self.send_request(&mut message) => result?,
         };
-        receiver.await.map_err(|_| ClientError::ConnectionClosed)
+        tokio::time::timeout(self.0.request_timeout, receiver)
+            .await
+            .map_err(|_| ClientError::RequestTimeout)?
+            .map_err(|_| ClientError::ConnectionClosed)
     }
 
     async fn send_request(
@@ -700,6 +718,35 @@ pub(crate) mod tests {
         let message = timeout(Duration::from_secs(10), receiver.recv()).await?;
         assert!(message.is_none());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn response_deadline_starts_after_send_and_keeps_late_id() -> anyhow::Result<()> {
+        let options = PeerOptions {
+            request_timeout: Duration::from_secs(1),
+            ..PeerOptions::default()
+        };
+        let (peer, _, mut node) = connect(options).await?;
+        tokio::time::pause();
+        let guard = peer.0.sink.lock().await;
+        let first = request(&peer, coin_id(1));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert!(!first.is_finished());
+        drop(guard);
+        tokio::time::resume();
+        let id = timeout(Duration::from_secs(3), node.receive(coin_id(1))).await??;
+        assert!(matches!(
+            timeout(Duration::from_secs(3), first).await??,
+            Err(ClientError::RequestTimeout)
+        ));
+        let next = request(&peer, coin_id(2));
+        let next_id = node.receive(coin_id(2)).await?;
+        assert_ne!(id, next_id);
+        node.reply(id, coin_id(1)).await?;
+        node.reply(next_id, coin_id(2)).await?;
+        assert_reply(next, coin_id(2)).await
     }
 
     #[tokio::test]

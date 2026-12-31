@@ -68,6 +68,14 @@ pub enum ClientError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// The peer did not respond within the configured time after sending.
+    #[error("Timed out waiting for a peer response")]
+    RequestTimeout,
+
+    /// Connection setup or the wallet protocol handshake timed out.
+    #[error("Timed out connecting to the peer or completing the handshake")]
+    HandshakeTimeout,
+
     /// The connection closed before the peer responded to the handshake.
     #[error("Missing response during handshake")]
     MissingHandshake,
