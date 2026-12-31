@@ -8,7 +8,7 @@ use clvm_traits::FromClvm;
 use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::{Allocator, NodePtr};
 
-use crate::{DriverError, Layer, Puzzle, SpendContext};
+use crate::{CostBudget, DriverError, Layer, Puzzle, SpendContext};
 
 /// The p2 delegated conditions [`Layer`] allows a certain key to spend the coin.
 /// To do so, a list of conditions is passed in the solution, and their tree hash must be signed
@@ -62,6 +62,9 @@ impl Layer for P2DelegatedConditionsLayer {
         allocator: &Allocator,
         solution: NodePtr,
     ) -> Result<Self::Solution, DriverError> {
+        let (conditions, _) = <(NodePtr, NodePtr)>::from_clvm(allocator, solution)?;
+        CostBudget::for_runs(1).charge_conditions(allocator, conditions)?;
+
         Ok(P2DelegatedConditionsSolution::from_clvm(
             allocator, solution,
         )?)

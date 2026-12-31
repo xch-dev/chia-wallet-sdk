@@ -4,7 +4,7 @@ use chia_sdk_types::puzzles::SettlementPayment;
 use clvm_traits::FromClvm;
 use clvmr::{Allocator, NodePtr};
 
-use crate::{DriverError, Layer, Puzzle, SpendContext};
+use crate::{CostBudget, DriverError, Layer, Puzzle, SpendContext};
 
 /// The settlement [`Layer`] is the settlement payments puzzle, which is used to spend coins that
 /// are part of an offer.
@@ -41,6 +41,8 @@ impl Layer for SettlementLayer {
         allocator: &Allocator,
         solution: NodePtr,
     ) -> Result<Self::Solution, DriverError> {
+        // Many payments can share nodes, and each of them is copied.
+        CostBudget::for_runs(1).charge_copied(allocator, solution)?;
         Ok(FromClvm::from_clvm(allocator, solution)?)
     }
 }

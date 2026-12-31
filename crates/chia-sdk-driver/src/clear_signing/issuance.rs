@@ -3,7 +3,7 @@ use chia_sdk_types::{Condition, Mod, puzzles::EverythingWithSingletonTailArgs, t
 use clvm_traits::{FromClvm, ToClvm};
 use clvmr::{Allocator, NodePtr};
 
-use crate::{CurriedPuzzle, DriverError};
+use crate::{CostBudget, CurriedPuzzle, DriverError};
 
 /// A CAT TAIL run by a verified spend, which issues or melts some of the CAT.
 #[derive(Debug, Clone)]
@@ -60,7 +60,8 @@ pub struct RunCatTailInvocation {
 /// Parses the `RUN_CAT_TAIL` condition in the list, if there is one.
 ///
 /// The CAT puzzle treats every `CREATE_COIN` with the amount `-113` as a TAIL reveal, and runs the last one. So more
-/// than one, or a `MELT_SINGLETON` (which has the same amount), returns [`DriverError::InvalidTailReveal`].
+/// than one, or a `MELT_SINGLETON` (which has the same amount), returns [`DriverError::InvalidTailReveal`]. A TAIL
+/// that's too large to be revealed in a block returns [`DriverError::CostBudgetExceeded`].
 pub fn parse_run_cat_tail(
     allocator: &Allocator,
     conditions: &[Condition],
@@ -81,6 +82,8 @@ pub fn parse_run_cat_tail(
     let Some(run_cat_tail) = run_cat_tail else {
         return Ok(None);
     };
+
+    CostBudget::for_runs(1).charge_tree(allocator, run_cat_tail.program)?;
 
     let asset_id = tree_hash_ptr(allocator, run_cat_tail.program).into();
     let kind = classify_tail(allocator, run_cat_tail.program)?;
@@ -117,6 +120,8 @@ pub fn get_extra_delta_message(extra_delta: i64) -> Bytes {
 mod tests {
     use rstest::rstest;
 
+    use crate::cost_budget::shared_tree;
+
     use super::*;
 
     #[rstest]
@@ -135,6 +140,18 @@ mod tests {
         assert!(matches!(
             parse_run_cat_tail(&allocator, &conditions),
             Err(DriverError::InvalidTailReveal)
+        ));
+    }
+
+    #[test]
+    fn test_tail_reveal_with_shared_nodes() {
+        let mut allocator = Allocator::new();
+        let program = shared_tree(&mut allocator, 1000);
+        let conditions = [Condition::run_cat_tail(None, program, NodePtr::NIL)];
+
+        assert!(matches!(
+            parse_run_cat_tail(&allocator, &conditions),
+            Err(DriverError::CostBudgetExceeded)
         ));
     }
 }

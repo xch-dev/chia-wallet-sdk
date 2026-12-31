@@ -1,5 +1,6 @@
 use crate::{
     CatLayer, CatMaker, DriverError, HashedPtr, Layer, P2ParentLayer, Puzzle, Spend, SpendContext,
+    run_conditions,
 };
 use chia_protocol::{Bytes32, Coin};
 use chia_puzzle_types::{
@@ -8,9 +9,8 @@ use chia_puzzle_types::{
 };
 use chia_puzzles::CAT_PUZZLE_HASH;
 use chia_sdk_types::{
-    Conditions, Mod,
+    Mod,
     puzzles::{P2ParentArgs, P2ParentSolution},
-    run_puzzle,
 };
 use clvm_traits::{FromClvm, ToClvm};
 use clvm_utils::{ToTreeHash, TreeHash};
@@ -190,8 +190,7 @@ impl P2ParentCoin {
 
         let expected_puzzle_hash: Bytes32 = Self::puzzle_hash(asset_id).into();
 
-        let parent_output = run_puzzle(allocator, parent_puzzle.ptr(), parent_solution)?;
-        let parent_conditions = Conditions::<NodePtr>::from_clvm(allocator, parent_output)?;
+        let parent_conditions = run_conditions(allocator, parent_puzzle.ptr(), parent_solution)?;
 
         Ok(parent_conditions
             .iter()
@@ -221,7 +220,10 @@ mod tests {
 
     use chia_protocol::Bytes;
     use chia_sdk_test::{Benchmark, Simulator};
-    use chia_sdk_types::puzzles::{P2_PARENT_PUZZLE, P2_PARENT_PUZZLE_HASH};
+    use chia_sdk_types::{
+        Conditions,
+        puzzles::{P2_PARENT_PUZZLE, P2_PARENT_PUZZLE_HASH},
+    };
     use clvm_utils::tree_hash;
     use clvmr::serde::node_from_bytes;
     use rstest::rstest;

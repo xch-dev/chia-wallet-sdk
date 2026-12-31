@@ -7,9 +7,27 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum SignerError {
     /// Running the puzzle with its solution failed, for example because it raised an
-    /// exception or exceeded the maximum cost.
+    /// exception.
     #[error("Eval error: {0}")]
     Eval(#[from] EvalErr),
+
+    /// Running the puzzles and checking their `AGG_SIG_*` conditions cost more than the limit, which
+    /// is shared by all of the coin spends. It's what fits in a block, unless another limit was
+    /// passed to [`from_coin_spend_with_cost`](crate::RequiredSignature::from_coin_spend_with_cost).
+    ///
+    /// CLVM returns the same error for a `softfork` whose cost is 0 or lower than what it runs, so
+    /// that's also reported as this.
+    #[error(
+        "the total cost of the coin spends is over the limit (by default, what fits in a block), or the cost of a `softfork` in a puzzle is too low"
+    )]
+    CostExceeded,
+
+    /// There's no cost left to run the coin spend with. Either the limit was 0, or the coin spends
+    /// before it used exactly all of it, or one of them failed or went over it.
+    #[error(
+        "there's no cost left to run the coin spend: the limit was 0, or the coin spends before it used it up or failed"
+    )]
+    NoCostLeft,
 
     /// The puzzle reveal or solution couldn't be loaded into the [`Allocator`](clvmr::Allocator).
     #[error("To CLVM error: {0}")]

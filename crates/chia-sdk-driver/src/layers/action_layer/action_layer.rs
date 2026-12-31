@@ -1,4 +1,7 @@
-use std::{collections::HashMap, fmt::Debug};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Debug,
+};
 
 use chia_protocol::Bytes32;
 use chia_sdk_types::{
@@ -8,13 +11,13 @@ use chia_sdk_types::{
         DefaultFinalizer1stCurryArgs, DefaultFinalizer2ndCurryArgs, RESERVE_FINALIZER_PUZZLE_HASH,
         RawActionLayerSolution, ReserveFinalizer1stCurryArgs, ReserveFinalizer2ndCurryArgs,
     },
-    run_puzzle, tree_hash_ptr,
+    tree_hash_ptr,
 };
 use clvm_traits::{ClvmDecoder, FromClvm, ToClvm, clvm_tuple, match_tuple};
 use clvm_utils::{CurriedProgram, TreeHash};
 use clvmr::{Allocator, NodePtr, SExp};
 
-use crate::{DriverError, Layer, Puzzle, Spend, SpendContext};
+use crate::{CostBudget, DriverError, Layer, Puzzle, Spend, SpendContext};
 
 /// The finalizer of an [`ActionLayer`], which runs after all of the actions in a spend.
 ///
@@ -283,11 +286,12 @@ impl<S, P> ActionLayer<S, P> {
         // Only the last state is parsed, since the puzzle doesn't check the ones in between
         let initial_state = initial_state.to_clvm(allocator)?;
         let mut state_incl_ephemeral = (NodePtr::NIL, initial_state);
+        let mut budget = CostBudget::for_runs(1);
         for raw_action in solution.action_spends {
             let actual_solution =
                 clvm_tuple!(state_incl_ephemeral, raw_action.solution).to_clvm(allocator)?;
 
-            let output = run_puzzle(allocator, raw_action.puzzle, actual_solution)?;
+            let output = budget.run(allocator, raw_action.puzzle, actual_solution)?;
 
             (state_incl_ephemeral, _) =
                 <match_tuple!((NodePtr, NodePtr), NodePtr)>::from_clvm(allocator, output)?;
@@ -308,6 +312,8 @@ impl<S, P> ActionLayer<S, P> {
     /// proof of that selector is used. The proofs aren't checked. Values that the puzzle ignores,
     /// such as extra solutions and the unused bits of a proof's path, are left out.
     ///
+    /// An action that's repeated can be the same node each time, so if you hash the actions, only hash each node once.
+    ///
     /// # Errors
     ///
     /// Returns an error if the solution can't be parsed, a selector fails, or an action has no
@@ -316,12 +322,23 @@ impl<S, P> ActionLayer<S, P> {
         allocator: &mut Allocator,
         solution: NodePtr,
     ) -> Result<ActionLayerSolution<NodePtr>, DriverError> {
+        Self::parse_spend_solution_with_budget(allocator, &mut CostBudget::for_runs(1), solution)
+    }
+
+    /// Parses the solution of a spend like [`parse_spend_solution`](Self::parse_spend_solution), and
+    /// charges it to the budget.
+    pub(crate) fn parse_spend_solution_with_budget(
+        allocator: &mut Allocator,
+        budget: &mut CostBudget,
+        solution: NodePtr,
+    ) -> Result<ActionLayerSolution<NodePtr>, DriverError> {
         // The same shape as `RawActionLayerSolution`, but the puzzle never checks the puzzles or
         // the selectors before running them, so neither has a fixed type
         let (puzzles, (selectors_and_proofs, (mut remaining_solutions, finalizer_solution))) =
-            <(NodePtr, (Vec<(NodePtr, NodePtr)>, (NodePtr, NodePtr)))>::from_clvm(
-                allocator, solution,
-            )?;
+            <(
+                NodePtr,
+                (Vec<(NodePtr, Option<NodePtr>)>, (NodePtr, NodePtr)),
+            )>::from_clvm(allocator, solution)?;
 
         // The puzzle stops once it runs out of selectors, so anything could be after the solutions
         // that they need
@@ -336,32 +353,32 @@ impl<S, P> ActionLayer<S, P> {
 
         let mut actions = Vec::<NodePtr>::with_capacity(selectors_and_proofs.len());
         let mut proofs = Vec::<MerkleProof>::with_capacity(selectors_and_proofs.len());
-        let mut selector_proofs = HashMap::<Vec<u8>, MerkleProof>::new();
+        let mut selector_proofs = HashMap::<Vec<u8>, NodePtr>::new();
+        let mut charged_actions = HashSet::<NodePtr>::new();
 
         for (selector, proof) in selectors_and_proofs {
-            let proof = parse_merkle_proof(allocator, proof)?;
-
             // The puzzle compares selectors with `=`, which raises if either one is a pair
             let selector_atom = match allocator.sexp(selector) {
                 SExp::Atom => Some(allocator.atom(selector).as_ref().to_vec()),
                 SExp::Pair(..) => None,
             };
 
-            let proof = match proof {
-                Some(proof) => proof,
-                None => selector_atom
-                    .as_ref()
-                    .and_then(|atom| selector_proofs.get(atom))
-                    .ok_or(DriverError::InvalidMerkleProof)?
-                    .clone(),
-            };
+            let proof = proof
+                .or_else(|| selector_proofs.get(selector_atom.as_ref()?).copied())
+                .ok_or(DriverError::InvalidMerkleProof)?;
 
             if let Some(atom) = selector_atom {
-                selector_proofs.entry(atom).or_insert_with(|| proof.clone());
+                selector_proofs.entry(atom).or_insert(proof);
             }
 
-            actions.push(run_puzzle(allocator, selector, puzzles)?);
-            proofs.push(proof);
+            // The caller hashes the actions to identify them. Like the puzzle, it only has to do that once for an action that's
+            // repeated, and selectors that are paths return the same node.
+            let action = budget.run(allocator, selector, puzzles)?;
+            if charged_actions.insert(action) {
+                budget.charge_tree(allocator, action)?;
+            }
+            actions.push(action);
+            proofs.push(parse_merkle_proof(allocator, proof, budget)?);
         }
 
         Ok(Self::solution_from_selected_actions(
@@ -398,21 +415,22 @@ impl<S, P> ActionLayer<S, P> {
     }
 }
 
-/// Parses the merkle proof of an action, or [`None`] if the solution doesn't have one.
+/// Parses the merkle proof of an action. Many actions can share a proof, so it's charged to the
+/// budget for each one.
 ///
 /// The puzzle only uses as many bits of the path as there are siblings, so the path can be any value
 /// with the right bits at the end. The bits that aren't used are removed from the parsed proof.
 fn parse_merkle_proof(
     allocator: &Allocator,
     proof: NodePtr,
-) -> Result<Option<MerkleProof>, DriverError> {
-    let Some((path, siblings)) = Option::<(NodePtr, Vec<Bytes32>)>::from_clvm(allocator, proof)?
-    else {
-        return Ok(None);
-    };
+    budget: &mut CostBudget,
+) -> Result<MerkleProof, DriverError> {
+    budget.charge_copied(allocator, proof)?;
+
+    let (path, siblings) = <(NodePtr, Vec<Bytes32>)>::from_clvm(allocator, proof)?;
 
     if siblings.is_empty() {
-        return Ok(Some(MerkleProof::new(0, siblings)));
+        return Ok(MerkleProof::new(0, siblings));
     }
 
     let atom = allocator.decode_atom(&path)?;
@@ -427,7 +445,7 @@ fn parse_merkle_proof(
             .ok_or(DriverError::InvalidMerkleProof)?;
     }
 
-    Ok(Some(MerkleProof::new(bits, siblings)))
+    Ok(MerkleProof::new(bits, siblings))
 }
 
 impl<S, P> Layer for ActionLayer<S, P>
@@ -542,28 +560,33 @@ where
         allocator: &Allocator,
         solution: NodePtr,
     ) -> Result<Self::Solution, DriverError> {
-        let solution =
-            RawActionLayerSolution::<NodePtr, NodePtr, NodePtr>::from_clvm(allocator, solution)?;
+        // The same shape as `RawActionLayerSolution`, but the proofs are parsed for each action below,
+        // since actions can share them
+        let (puzzles, (selectors_and_proofs, (solutions, finalizer_solution))) =
+            <(
+                Vec<NodePtr>,
+                (Vec<(u32, Option<NodePtr>)>, (Vec<NodePtr>, NodePtr)),
+            )>::from_clvm(allocator, solution)?;
 
         // The puzzle fails if a selector has no solution
-        if solution.solutions.len() < solution.selectors_and_proofs.len() {
+        if solutions.len() < selectors_and_proofs.len() {
             return Err(DriverError::InvalidActionLayerSolution);
         }
 
-        let mut actions = Vec::<NodePtr>::with_capacity(solution.solutions.len());
-        let mut proofs = Vec::<MerkleProof>::with_capacity(solution.solutions.len());
-        let mut selector_proofs = HashMap::<u32, MerkleProof>::new();
+        let mut actions = Vec::<NodePtr>::with_capacity(solutions.len());
+        let mut proofs = Vec::<MerkleProof>::with_capacity(solutions.len());
+        let mut selector_proofs = HashMap::<u32, NodePtr>::new();
+        let mut budget = CostBudget::for_runs(1);
 
-        for (selector, proof) in solution.selectors_and_proofs {
-            let proof = if let Some(existing_proof) = selector_proofs.get(&selector) {
-                existing_proof.clone()
-            } else {
-                let proof = proof.ok_or(DriverError::InvalidMerkleProof)?;
-                selector_proofs.insert(selector, proof.clone());
-                proof
-            };
-
-            proofs.push(proof);
+        for (selector, proof) in selectors_and_proofs {
+            let proof = selector_proofs
+                .get(&selector)
+                .copied()
+                .or(proof)
+                .ok_or(DriverError::InvalidMerkleProof)?;
+            selector_proofs.insert(selector, proof);
+            budget.charge_copied(allocator, proof)?;
+            proofs.push(MerkleProof::from_clvm(allocator, proof)?);
 
             // The selector is the path to an item of the puzzles list, which is 2 for the first
             // item, and `2 * previous + 1` for each item after that. Anything else would pick
@@ -578,8 +601,7 @@ where
                 return Err(DriverError::InvalidActionLayerSolution);
             }
             actions.push(
-                *solution
-                    .puzzles
+                *puzzles
                     .get(index)
                     .ok_or(DriverError::InvalidActionLayerSolution)?,
             );
@@ -588,8 +610,8 @@ where
         Ok(Self::solution_from_selected_actions(
             actions,
             proofs,
-            &solution.solutions,
-            solution.finalizer_solution,
+            &solutions,
+            finalizer_solution,
         ))
     }
 

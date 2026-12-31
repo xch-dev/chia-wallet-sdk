@@ -1,8 +1,8 @@
-use chia_sdk_types::{Condition, Conditions};
+use chia_sdk_types::Conditions;
 use clvm_traits::{FromClvm, ToClvm, clvm_quote, match_quote};
 use clvmr::{Allocator, NodePtr};
 
-use crate::{DriverError, Layer, Puzzle, Spend, SpendContext};
+use crate::{CostBudget, DriverError, Layer, Puzzle, Spend, SpendContext};
 
 /// The conditions [`Layer`] is a quoted list of conditions, a puzzle that ignores its solution
 /// and always outputs the same [`Conditions`].
@@ -55,7 +55,8 @@ where
             return Ok(None);
         };
 
-        let (_q, conditions) = <match_quote!(Vec<Condition<T>>)>::from_clvm(allocator, puzzle.ptr)?;
+        let (_q, conditions) = <match_quote!(NodePtr)>::from_clvm(allocator, puzzle.ptr)?;
+        let conditions = CostBudget::for_runs(1).parse_conditions(allocator, conditions)?;
 
         Ok(Some(Self::new(
             Conditions::<T>::default().extend(conditions),

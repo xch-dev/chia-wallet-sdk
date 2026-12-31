@@ -137,6 +137,8 @@ impl Clvm {
     ///
     /// Each puzzle reveal must hash to its coin's puzzle hash. Secp verify operators are treated
     /// as successful while calculating, so the solutions can contain placeholder signatures.
+    ///
+    /// Fails if the coin spends cost more than a block in total, since they have to fit in one together.
     pub fn required_signatures(
         &self,
         coin_spends: Vec<CoinSpend>,
@@ -146,11 +148,19 @@ impl Clvm {
 
         let mut bls = Vec::new();
         let mut secp = Vec::new();
+        let mut remaining_cost = MAINNET_CONSTANTS.max_block_cost_clvm;
 
         for coin_spend in &coin_spends {
             let coin_id = coin_spend.coin.coin_id();
 
-            for item in RequiredSignature::from_coin_spend(&mut ctx, coin_spend, &constants.0)? {
+            let required_signatures = RequiredSignature::from_coin_spend_with_cost(
+                &mut ctx,
+                coin_spend,
+                &constants.0,
+                &mut remaining_cost,
+            )?;
+
+            for item in required_signatures {
                 match item {
                     RequiredSignature::Bls(item) => bls.push(RequiredBlsSignature {
                         coin_id,

@@ -12,7 +12,7 @@ use chia_sdk_types::{
         DELEGATION_LAYER_PUZZLE_HASH, DL_METADATA_UPDATER_PUZZLE_HASH, DelegationLayerArgs,
         DelegationLayerSolution,
     },
-    run_puzzle, tree_hash_ptr,
+    tree_hash_ptr,
 };
 use clvm_traits::{FromClvm, FromClvmError, ToClvm};
 use clvm_utils::{CurriedProgram, ToTreeHash, TreeHash};
@@ -20,13 +20,13 @@ use clvmr::{Allocator, NodePtr};
 use num_bigint::BigInt;
 
 use crate::{
-    DriverError, Layer, NftStateLayer, Puzzle, SingletonLayer, Spend, SpendContext,
-    run_metadata_updater,
+    CostBudget, DriverError, Layer, NftStateLayer, PUZZLE_HASH_COST, Puzzle, SingletonLayer, Spend,
+    SpendContext, run_metadata_updater_with_budget,
 };
 
 use super::{
     DatastoreInfo, DatastoreMetadata, DelegatedPuzzle, HintType, MetadataWithRootHash,
-    get_merkle_tree,
+    calculate_merkle_root, get_merkle_tree,
 };
 
 /// Everything that is required to spend a [`Datastore`] coin.
@@ -219,8 +219,9 @@ where
         };
 
         let mut delegated_puzzles = vec![];
+        let mut memos = memos.into_iter();
         while memos.len() > 1 {
-            delegated_puzzles.push(DelegatedPuzzle::from_memos(&mut memos)?);
+            delegated_puzzles.push(DelegatedPuzzle::from_memo_iter(&mut memos)?);
         }
 
         Ok(Datastore {
@@ -370,8 +371,9 @@ where
         let inner_puzzle = state_layer.inner_puzzle.ptr();
         let inner_solution = parent_solution.inner_solution.inner_solution;
 
-        let inner_output = run_puzzle(allocator, inner_puzzle, inner_solution)?;
-        let inner_conditions = Vec::<Condition>::from_clvm(allocator, inner_output)?;
+        // The delegated puzzle is run a second time below, on its own.
+        let mut budget = CostBudget::for_runs(2);
+        let inner_conditions = budget.run_conditions(allocator, inner_puzzle, inner_solution)?;
 
         let mut inner_create_coin_condition = None;
         let mut inner_new_metadata_condition = None;
@@ -394,12 +396,13 @@ where
 
         let (new_metadata, new_metadata_updater_puzzle_hash) =
             if let Some(inner_new_metadata_condition) = inner_new_metadata_condition {
-                let output = run_metadata_updater(
+                let output = run_metadata_updater_with_budget(
                     allocator,
                     &metadata,
                     state_layer.metadata_updater_puzzle_hash,
                     inner_new_metadata_condition.updater_puzzle_reveal,
                     inner_new_metadata_condition.updater_solution,
+                    &mut budget,
                 )?;
                 (output.new_metadata, output.new_updater_puzzle_hash)
             } else {
@@ -437,13 +440,11 @@ where
         // if the coin was re-created with memos, there is a delegation layer
         // and delegated puzzles have been updated (we can rebuild the list from memos)
 
-        let inner_memos = Vec::<Bytes>::from_clvm(
-            allocator,
-            match inner_create_coin_condition.memos {
-                Memos::Some(memos) => memos,
-                Memos::None => NodePtr::NIL,
-            },
-        )?;
+        let inner_memos = match inner_create_coin_condition.memos {
+            Memos::Some(memos) => memos,
+            Memos::None => NodePtr::NIL,
+        };
+        let inner_memos = budget.parse_atoms(allocator, inner_memos)?;
 
         if inner_memos.len() > 1 {
             // keep in mind that there's always the launcher id memo being added
@@ -454,6 +455,11 @@ where
                 new_metadata,
                 state_layer.inner_puzzle.tree_hash().into(),
                 inner_memos,
+            )?;
+
+            // Each delegated puzzle is hashed below.
+            budget.charge(
+                PUZZLE_HASH_COST.saturating_mul(datastore.info.delegated_puzzles.len() as u64),
             )?;
 
             // The memos are only hints, so make sure they match the coin that was created.
@@ -487,23 +493,26 @@ where
                 DelegationLayerSolution::<NodePtr, NodePtr>::from_clvm(allocator, inner_solution)?;
 
             // to get more info, we'll need to run the delegated puzzle (delegation layer's "inner" puzzle)
-            let output = run_puzzle(
-                allocator,
-                delegation_layer_solution.puzzle_reveal,
-                delegation_layer_solution.puzzle_solution,
-            )?;
+            let odd_create_coin = budget
+                .run_conditions(
+                    allocator,
+                    delegation_layer_solution.puzzle_reveal,
+                    delegation_layer_solution.puzzle_solution,
+                )?
+                .into_iter()
+                .filter_map(Condition::into_create_coin)
+                .find(|create_coin| create_coin.amount % 2 == 1);
 
-            let odd_create_coin = Vec::<NodePtr>::from_clvm(allocator, output)?
-                .iter()
-                .map(|cond| Condition::<NodePtr>::from_clvm(allocator, *cond))
-                .find(|cond| match cond {
-                    Ok(Condition::CreateCoin(create_coin)) => create_coin.amount % 2 == 1,
-                    _ => false,
-                });
+            // if there were any memos, the if above would have caught it since it processes
+            // output conditions of the state layer inner puzzle (i.e., it runs the delegation layer)
+            // therefore, this spend is either 'exiting' the delegation layer or re-creating it
+            let prev_deleg_layer_ph: Bytes32 = delegation_layer_maybe.tree_hash().into();
 
-            let Some(odd_create_coin) = odd_create_coin else {
-                // no CREATE_COIN was created by the innermost puzzle
-                // delegation layer therefore added one (assuming the spend is valid)]
+            let Some(odd_create_coin) = odd_create_coin
+                .filter(|create_coin| create_coin.puzzle_hash != prev_deleg_layer_ph)
+            else {
+                // either the innermost puzzle re-created the delegation layer with the same options, or
+                // it didn't create a coin and the delegation layer added one (assuming the spend is valid)
                 let info = DatastoreInfo {
                     launcher_id: singleton_layer.launcher_id,
                     metadata: new_metadata,
@@ -523,38 +532,8 @@ where
                 }));
             };
 
-            let odd_create_coin = odd_create_coin?;
-
-            // if there were any memos, the if above would have caught it since it processes
-            // output conditions of the state layer inner puzzle (i.e., it runs the delegation layer)
-            // therefore, this spend is either 'exiting' the delegation layer or re-creatign it
-            if let Condition::CreateCoin(create_coin) = odd_create_coin {
-                let prev_deleg_layer_ph = delegation_layer_maybe.tree_hash();
-
-                if create_coin.puzzle_hash == prev_deleg_layer_ph.into() {
-                    // owner is re-creating the delegation layer with the same options
-                    let info = DatastoreInfo {
-                        launcher_id: singleton_layer.launcher_id,
-                        metadata: new_metadata,
-                        owner_puzzle_hash, // owner puzzle was ran
-                        delegated_puzzles: parent_delegated_puzzles.to_vec(),
-                    };
-
-                    // the parent delegated puzzles must be the ones the delegation layer was created with
-                    if !info.matches_puzzle_hash(new_coin.puzzle_hash)? {
-                        return Err(DriverError::WrongPuzzleHash);
-                    }
-
-                    return Ok(Some(Datastore {
-                        coin: new_coin,
-                        proof: Proof::Lineage(singleton_layer.lineage_proof(cs.coin)),
-                        info,
-                    }));
-                }
-
-                // owner is exiting the delegation layer
-                owner_puzzle_hash = create_coin.puzzle_hash;
-            }
+            // owner is exiting the delegation layer
+            owner_puzzle_hash = odd_create_coin.puzzle_hash;
         }
 
         // all methods exhausted; this coin doesn't seem to have a delegation layer
@@ -634,7 +613,7 @@ impl<M> Datastore<M> {
         let new_puzzle_hash = if new_delegated_puzzles.is_empty() {
             new_inner_puzzle_hash
         } else {
-            let new_merkle_root = get_merkle_tree(ctx, new_delegated_puzzles.clone())?.root();
+            let new_merkle_root = calculate_merkle_root(ctx, &new_delegated_puzzles)?;
             DelegationLayerArgs::curry_tree_hash(
                 launcher_id,
                 new_inner_puzzle_hash,

@@ -6,7 +6,7 @@ use chia_puzzle_types::{
     offer::{NotarizedPayment, SettlementPaymentsSolution},
 };
 use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
-use chia_sdk_types::{Condition, conditions::TradePrice, run_puzzle};
+use chia_sdk_types::conditions::TradePrice;
 use clvm_traits::FromClvm;
 use clvmr::{Allocator, NodePtr};
 use indexmap::IndexMap;
@@ -150,8 +150,10 @@ impl OfferCoins {
     /// [`DriverError::IncompatibleAssetInfo`] if revocable and non-revocable CATs with the same
     /// asset id are combined, or [`DriverError::FeeOverflow`] if the total fee overflows.
     pub fn extend(&mut self, other: Self) -> Result<(), DriverError> {
+        let mut coin_ids: HashSet<Bytes32> = self.xch.iter().map(Coin::coin_id).collect();
+
         for coin in other.xch {
-            if self.xch.iter().any(|c| c.coin_id() == coin.coin_id()) {
+            if !coin_ids.insert(coin.coin_id()) {
                 return Err(DriverError::ConflictingOfferInputs);
             }
 
@@ -161,20 +163,23 @@ impl OfferCoins {
         for (asset_id, cats) in other.cats {
             let existing = self.cats.entry(asset_id).or_default();
 
-            for cat in cats {
-                // Revocable and non-revocable CATs with the same asset id are different assets, but
-                // offered amounts are keyed by asset id alone.
-                if existing
-                    .iter()
-                    .any(|c| c.info.hidden_puzzle_hash != cat.info.hidden_puzzle_hash)
-                {
-                    return Err(DriverError::IncompatibleAssetInfo);
-                }
+            // Revocable and non-revocable CATs with the same asset id are different assets, but
+            // offered amounts are keyed by asset id alone.
+            let hidden_puzzle_hashes: HashSet<Option<Bytes32>> = existing
+                .iter()
+                .chain(&cats)
+                .map(|cat| cat.info.hidden_puzzle_hash)
+                .collect();
 
-                if existing
-                    .iter()
-                    .any(|c| c.coin.coin_id() == cat.coin.coin_id())
-                {
+            if hidden_puzzle_hashes.len() > 1 {
+                return Err(DriverError::IncompatibleAssetInfo);
+            }
+
+            let mut coin_ids: HashSet<Bytes32> =
+                existing.iter().map(|cat| cat.coin.coin_id()).collect();
+
+            for cat in cats {
+                if !coin_ids.insert(cat.coin.coin_id()) {
                     return Err(DriverError::ConflictingOfferInputs);
                 }
 
@@ -236,9 +241,44 @@ impl OfferCoins {
         parent_puzzle: Puzzle,
         parent_solution: NodePtr,
     ) -> Result<(), DriverError> {
-        if let Some(cats) =
-            Cat::parse_children(allocator, parent_coin, parent_puzzle, parent_solution)?
-        {
+        self.parse_with_budget(
+            allocator,
+            asset_info,
+            spent_coin_ids,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            &mut Self::parse_budget(),
+        )
+    }
+
+    /// The budget for parsing the spends of an offer with [`parse_with_budget`](Self::parse_with_budget). The maker's
+    /// spends have to fit in a block together for the offer to be taken, and each one is run twice: its inner spend
+    /// (and metadata updater) to parse the child coins, and then the whole spend for the XCH coins and fee.
+    pub(crate) fn parse_budget() -> CostBudget {
+        CostBudget::for_runs(2)
+    }
+
+    /// Adds the settlement coins that the spend creates like [`parse`](Self::parse), drawing the cost of running it
+    /// from the budget.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn parse_with_budget(
+        &mut self,
+        allocator: &mut Allocator,
+        asset_info: &mut AssetInfo,
+        spent_coin_ids: &HashSet<Bytes32>,
+        parent_coin: Coin,
+        parent_puzzle: Puzzle,
+        parent_solution: NodePtr,
+        budget: &mut CostBudget,
+    ) -> Result<(), DriverError> {
+        if let Some(cats) = Cat::parse_children_with_budget(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            budget,
+        )? {
             for cat in cats {
                 check_not_old_settlement(cat.info.p2_puzzle_hash)?;
 
@@ -258,7 +298,7 @@ impl OfferCoins {
             parent_coin,
             parent_puzzle,
             parent_solution,
-            &mut CostBudget::unmetered(),
+            budget,
         )?;
 
         if let Some((nft, _)) = &nft {
@@ -286,8 +326,13 @@ impl OfferCoins {
             asset_info.insert_nft(nft.info.launcher_id, info)?;
         }
 
-        let option =
-            OptionContract::parse_child(allocator, parent_coin, parent_puzzle, parent_solution)?;
+        let option = OptionContract::parse_child_with_budget(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            budget,
+        )?;
 
         if let Some(option) = option {
             check_not_old_settlement(option.info.p2_puzzle_hash)?;
@@ -306,8 +351,13 @@ impl OfferCoins {
             asset_info.insert_option(option.info.launcher_id, info)?;
         }
 
-        let singleton =
-            MetadataSingleton::parse_child(allocator, parent_coin, parent_puzzle, parent_solution)?;
+        let singleton = MetadataSingleton::parse_child_with_budget(
+            allocator,
+            parent_coin,
+            parent_puzzle,
+            parent_solution,
+            budget,
+        )?;
 
         if let Some(singleton) = singleton {
             check_not_old_settlement(singleton.info.p2_puzzle_hash)?;
@@ -327,22 +377,28 @@ impl OfferCoins {
             asset_info.insert_metadata_singleton(singleton.info.launcher_id, info)?;
         }
 
-        // Prepaid royalties are informational, so unparseable settlement solutions are ignored
         if let Some((asset_id, settlement_solution)) =
             settlement_spend(allocator, parent_coin, parent_puzzle, parent_solution)?
-            && let Ok(solution) =
-                SettlementPaymentsSolution::from_clvm(allocator, settlement_solution)
         {
-            self.prepaid_royalties.fungible_mut(asset_id).extend(
-                solution
-                    .notarized_payments
-                    .into_iter()
-                    .filter(|notarized_payment| is_royalty_payment(allocator, notarized_payment)),
-            );
+            // Many payments can share nodes, and each of them is copied.
+            budget.charge_copied(allocator, settlement_solution)?;
+
+            // Prepaid royalties are informational, so unparseable settlement solutions are ignored
+            if let Ok(solution) =
+                SettlementPaymentsSolution::from_clvm(allocator, settlement_solution)
+            {
+                self.prepaid_royalties.fungible_mut(asset_id).extend(
+                    solution
+                        .notarized_payments
+                        .into_iter()
+                        .filter(|notarized_payment| {
+                            is_royalty_payment(allocator, notarized_payment)
+                        }),
+                );
+            }
         }
 
-        let output = run_puzzle(allocator, parent_puzzle.ptr(), parent_solution)?;
-        let conditions = Vec::<Condition>::from_clvm(allocator, output)?;
+        let conditions = budget.run_conditions(allocator, parent_puzzle.ptr(), parent_solution)?;
 
         for condition in conditions {
             if let Some(reserve_fee) = condition.as_reserve_fee() {

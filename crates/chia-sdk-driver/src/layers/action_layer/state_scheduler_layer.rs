@@ -8,7 +8,9 @@ use chia_sdk_types::{
 use clvm_traits::{FromClvm, clvm_quote, match_quote};
 use clvmr::{Allocator, NodePtr};
 
-use crate::{DriverError, Layer, Puzzle, SpendContext, XchandlesRegistryReceivedMessagePrefix};
+use crate::{
+    CostBudget, DriverError, Layer, Puzzle, SpendContext, XchandlesRegistryReceivedMessagePrefix,
+};
 
 /// The state scheduler [`Layer`] is a singleton inner puzzle that sends a new state to another
 /// singleton once a timestamp has passed.
@@ -97,8 +99,9 @@ impl Layer for StateSchedulerLayer {
             return Err(DriverError::NonStandardLayer);
         }
 
-        let (_q, conditions) =
-            <match_quote!(Vec<Condition<NodePtr>>)>::from_clvm(allocator, args.inner_puzzle)?;
+        let (_q, conditions) = <match_quote!(NodePtr)>::from_clvm(allocator, args.inner_puzzle)?;
+        let conditions =
+            CostBudget::for_runs(1).parse_conditions::<NodePtr>(allocator, conditions)?;
         let (
             Some(Condition::AssertSecondsAbsolute(assert_seconds_condition)),
             Some(Condition::CreateCoin(create_coin_condition)),

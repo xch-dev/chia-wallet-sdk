@@ -11,14 +11,18 @@ use chia_sdk_types::{
 };
 use clvm_traits::{FromClvm, ToClvm, clvm_quote};
 use clvm_utils::ToTreeHash;
-use clvmr::{Allocator, NodePtr, serde::node_from_bytes};
+use clvmr::{Allocator, NodePtr, SExp, serde::node_from_bytes};
 
 use crate::{
-    DriverError, Layer, MOfNLayer, Puzzle, Singleton, SingletonInfo, SingletonLayer, Spend,
-    SpendContext,
+    CostBudget, DriverError, Layer, MOfNLayer, Puzzle, Singleton, SingletonInfo, SingletonLayer,
+    Spend, SpendContext,
 };
 
 use super::{MedievalVaultHint, MedievalVaultInfo};
+
+/// The cost charged for each public key that's parsed from the memos of a vault, which is a bit less than what consensus
+/// charges for the 48 bytes that it takes up in a block.
+const PUBLIC_KEY_COST: u64 = 500_000;
 
 /// An m-of-n BLS multisig singleton.
 ///
@@ -175,8 +179,8 @@ impl MedievalVault {
             return Ok(None);
         };
 
-        let output = ctx.run(puzzle, solution)?;
-        let output = ctx.extract::<Conditions<NodePtr>>(output)?;
+        let mut budget = CostBudget::for_runs(1);
+        let output = budget.run_conditions(ctx, puzzle, solution)?;
         let recreate_condition = output
             .into_iter()
             .find(|c| matches!(c, Condition::CreateCoin(..)));
@@ -185,6 +189,12 @@ impl MedievalVault {
         };
 
         let (new_m, new_pubkeys) = if let Memos::Some(memos) = recreate_condition.memos {
+            if let Ok((_launcher_id, (_m, public_keys))) =
+                ctx.extract::<(NodePtr, (NodePtr, NodePtr))>(memos)
+            {
+                charge_public_keys(ctx, public_keys, &mut budget)?;
+            }
+
             if let Ok(memos) = ctx.extract::<MedievalVaultHint>(memos) {
                 (memos.m, memos.public_key_list)
             } else {
@@ -388,6 +398,25 @@ impl MedievalVault {
             inner_puzzle: innermost_delegated_puzzle_ptr,
         })
     }
+}
+
+/// Charges [`PUBLIC_KEY_COST`] for parsing each public key at the start of a list, up to the first item that isn't the
+/// size of one.
+fn charge_public_keys(
+    allocator: &Allocator,
+    mut list: NodePtr,
+    budget: &mut CostBudget,
+) -> Result<(), DriverError> {
+    while let SExp::Pair(item, rest) = allocator.sexp(list) {
+        if !matches!(allocator.sexp(item), SExp::Atom) || allocator.atom_len(item) != 48 {
+            break;
+        }
+
+        budget.charge(PUBLIC_KEY_COST)?;
+        list = rest;
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

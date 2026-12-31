@@ -37,7 +37,10 @@ use chia_sdk_driver::{
     OptionInfo, P2ParentCoin, RawPuzzle, SpendContext, SplitterLayer, StreamingPuzzleInfo,
 };
 
-use crate::{AsProgram, Program};
+use crate::{
+    AsProgram, Program,
+    parse_limit::{is_serializable, too_large_error},
+};
 
 #[derive(Clone)]
 pub struct Puzzle {
@@ -401,6 +404,10 @@ impl Puzzle {
         };
 
         let memos = if let Memos::Some(memos) = memos {
+            // The memos are copied, so they're limited to what can be serialized.
+            if !is_serializable(&ctx, memos) {
+                return Err(too_large_error("The memos of the coin are"));
+            }
             ctx.extract::<Vec<Bytes>>(memos)?
         } else {
             Vec::new()

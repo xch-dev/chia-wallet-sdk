@@ -16,14 +16,15 @@ use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
 use crate::{
-    Asset, DriverError, PrecommitCoin, PrecommitLayer, SingletonAction, Slot, Spend, SpendContext,
-    XchandlesConstants, XchandlesPrecommitValue, XchandlesRegistry,
+    Asset, CostBudget, DriverError, PrecommitCoin, PrecommitLayer, SingletonAction, Slot, Spend,
+    SpendContext, XchandlesConstants, XchandlesPrecommitValue, XchandlesRegistry,
     XchandlesRegistryCreatedAnnouncementPrefix, XchandlesRegistryReceivedMessagePrefix,
 };
 
 use super::{
     super::checked_add, XchandlesExpirePricingPuzzle, XchandlesPrecommitValueLog,
-    XchandlesRegisterActionLog, new_expiration, parse_pricing_solution, run_pricing_output,
+    XchandlesRegisterActionLog, new_expiration, parse_pricing_solution,
+    run_pricing_output_with_budget,
 };
 
 /// The `XCHandles` action that registers a new handle.
@@ -75,6 +76,7 @@ impl XchandlesRegisterAction {
     #[allow(clippy::type_complexity)]
     pub(crate) fn representable_slots(
         ctx: &mut SpendContext,
+        budget: &mut CostBudget,
         solution: NodePtr,
     ) -> Result<(Vec<XchandlesHandleSlotValue>, Vec<XchandlesHandleSlotValue>), DriverError> {
         let (handle_hash, (neighbors, (_, (pricing, (left, (right, (_, precommit))))))) = ctx
@@ -115,7 +117,7 @@ impl XchandlesRegisterAction {
             created.push(slot);
         }
 
-        if let Some(expiration) = new_expiration(ctx, &pricing) {
+        if let Some(expiration) = new_expiration(ctx, budget, &pricing)? {
             created.push(XchandlesHandleSlotValue::new(
                 0,
                 handle_hash,
@@ -190,6 +192,15 @@ impl XchandlesRegisterAction {
         ctx: &mut SpendContext,
         solution: NodePtr,
     ) -> Result<XchandlesRegisterActionLog, DriverError> {
+        Self::get_log_with_budget(ctx, &mut CostBudget::for_runs(1), solution)
+    }
+
+    /// Parses an action solution like [`get_log`](Self::get_log), and charges the pricing puzzle to the budget.
+    pub(crate) fn get_log_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        solution: NodePtr,
+    ) -> Result<XchandlesRegisterActionLog, DriverError> {
         let solution = ctx.extract::<XchandlesRegisterActionSolution<
             NodePtr,
             NodePtr,
@@ -218,10 +229,11 @@ impl XchandlesRegisterAction {
         );
 
         let pricing_solution =
-            parse_pricing_solution(ctx, solution.pricing_puzzle_and_solution.solution)?;
+            parse_pricing_solution(ctx, budget, solution.pricing_puzzle_and_solution.solution)?;
 
-        let (total_price, registered_time) = run_pricing_output(
+        let (total_price, registered_time) = run_pricing_output_with_budget(
             ctx,
+            budget,
             solution.pricing_puzzle_and_solution.puzzle,
             solution.pricing_puzzle_and_solution.solution,
         )?;

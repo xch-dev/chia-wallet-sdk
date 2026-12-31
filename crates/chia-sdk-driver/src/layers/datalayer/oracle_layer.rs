@@ -42,13 +42,14 @@ impl Layer for OracleLayer {
             return Ok(None);
         };
 
-        let (_q, conditions) =
-            <match_quote!(Vec<Condition<NodePtr>>)>::from_clvm(allocator, puzzle.ptr)?;
-        if conditions.len() != 2 {
+        let (_q, conditions) = <match_quote!(Vec<NodePtr>)>::from_clvm(allocator, puzzle.ptr)?;
+        let [create_coin, _announcement] = conditions[..] else {
             return Ok(None);
-        }
+        };
 
-        if let Some(Condition::CreateCoin(create_coin)) = conditions.first() {
+        if let Condition::CreateCoin(create_coin) =
+            Condition::<NodePtr>::from_clvm(allocator, create_coin)?
+        {
             Ok(Self::new(create_coin.puzzle_hash, create_coin.amount))
         } else {
             Ok(None)

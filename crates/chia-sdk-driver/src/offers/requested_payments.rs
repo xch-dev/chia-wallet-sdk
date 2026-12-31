@@ -9,9 +9,9 @@ use clvmr::{Allocator, NodePtr};
 use indexmap::IndexMap;
 
 use crate::{
-    Action, AssetInfo, CatAssetInfo, CatInfo, DriverError, Id, Layer, MetadataSingletonAssetInfo,
-    MetadataSingletonInfo, NftAssetInfo, NftInfo, OfferAmounts, OptionAssetInfo, OptionInfo,
-    Puzzle, SettlementLayer, SingletonInfo, SpendContext,
+    Action, AssetInfo, CatAssetInfo, CatInfo, CostBudget, DriverError, Id, Layer,
+    MetadataSingletonAssetInfo, MetadataSingletonInfo, NftAssetInfo, NftInfo, OfferAmounts,
+    OptionAssetInfo, OptionInfo, Puzzle, SettlementLayer, SingletonInfo, SpendContext,
 };
 
 /// Extra settlement information needed to recognize assertions during clear signing.
@@ -275,6 +275,8 @@ impl RequestedPayments {
     /// [`DriverError::UnsupportedSingletonPayment`] if a notarized payment of a singleton isn't a
     /// single payment with an odd amount, since even amounts don't pay the singleton. No payments are
     /// added if there's an error, but the asset info may have been.
+    ///
+    /// Returns [`DriverError::CostBudgetExceeded`] if the solution is too large to fit in a block.
     pub fn parse(
         &mut self,
         allocator: &Allocator,
@@ -282,6 +284,32 @@ impl RequestedPayments {
         puzzle: Puzzle,
         solution: NodePtr,
     ) -> Result<(), DriverError> {
+        self.parse_with_budget(
+            allocator,
+            asset_info,
+            puzzle,
+            solution,
+            &mut CostBudget::for_runs(1),
+        )
+    }
+
+    /// Parses the notarized payments like [`parse`](Self::parse), and charges them to the budget. All of the payments
+    /// that an offer requests are made in the same block.
+    pub(crate) fn parse_with_budget(
+        &mut self,
+        allocator: &Allocator,
+        asset_info: &mut AssetInfo,
+        puzzle: Puzzle,
+        solution: NodePtr,
+        budget: &mut CostBudget,
+    ) -> Result<(), DriverError> {
+        budget.charge_copied(allocator, solution)?;
+
+        // Each payment is a coin that the settlement payments puzzle creates.
+        for (_nonce, payments) in Vec::<(NodePtr, Vec<NodePtr>)>::from_clvm(allocator, solution)? {
+            budget.charge_created_coins(payments.len())?;
+        }
+
         let mut parsed = Self::new();
         parsed.parse_settlement(allocator, asset_info, puzzle, solution)?;
 
@@ -301,7 +329,8 @@ impl RequestedPayments {
         Ok(())
     }
 
-    /// Parses requested payments and identifies settlements needing extra clear-signing data.
+    /// Parses requested payments and identifies settlements needing extra clear-signing data. The solution must already
+    /// be limited, since many payments can share nodes.
     pub(crate) fn parse_settlement(
         &mut self,
         allocator: &Allocator,

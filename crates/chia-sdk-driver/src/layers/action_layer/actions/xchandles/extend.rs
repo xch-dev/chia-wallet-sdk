@@ -14,11 +14,11 @@ use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
 use crate::{
-    DriverError, SingletonAction, Slot, Spend, SpendContext, XchandlesConstants, XchandlesRegistry,
-    XchandlesRegistryCreatedAnnouncementPrefix,
+    CostBudget, DriverError, SingletonAction, Slot, Spend, SpendContext, XchandlesConstants,
+    XchandlesRegistry, XchandlesRegistryCreatedAnnouncementPrefix, ok_within_budget,
 };
 
-use super::{super::checked_add, XchandlesExtendActionLog, run_pricing_output};
+use super::{super::checked_add, XchandlesExtendActionLog, run_pricing_output_with_budget};
 
 /// The `XCHandles` action that extends the registration of a handle.
 ///
@@ -83,6 +83,15 @@ impl XchandlesExtendAction {
         ctx: &mut SpendContext,
         solution: NodePtr,
     ) -> Result<XchandlesExtendActionLog, DriverError> {
+        Self::get_log_with_budget(ctx, &mut CostBudget::for_runs(1), solution)
+    }
+
+    /// Parses an action solution like [`get_log`](Self::get_log), and charges the pricing puzzle to the budget.
+    pub(crate) fn get_log_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        solution: NodePtr,
+    ) -> Result<XchandlesExtendActionLog, DriverError> {
         // The CAT maker ignores its solution, so it can be anything
         let solution = ctx
             .extract::<XchandlesExtendActionSolution<NodePtr, NodePtr, NodePtr, NodePtr>>(
@@ -104,8 +113,9 @@ impl XchandlesExtendAction {
             solution.rest.resolved_launcher_id,
         );
 
-        let (total_price, registered_time) = run_pricing_output(
+        let (total_price, registered_time) = run_pricing_output_with_budget(
             ctx,
+            budget,
             solution.pricing_puzzle_and_solution.puzzle,
             solution.pricing_puzzle_and_solution.solution,
         )?;
@@ -133,6 +143,7 @@ impl XchandlesExtendAction {
     #[allow(clippy::type_complexity)]
     pub(crate) fn representable_slots(
         ctx: &mut SpendContext,
+        budget: &mut CostBudget,
         solution: NodePtr,
     ) -> Result<(Vec<XchandlesHandleSlotValue>, Vec<XchandlesHandleSlotValue>), DriverError> {
         let solution = ctx
@@ -155,13 +166,13 @@ impl XchandlesExtendAction {
         );
 
         let mut created_slot = spent_slot.with_counter(checked_add(solution.counter, 1)?);
-        let created_slot = run_pricing_output(ctx, pricing.puzzle, pricing.solution)
-            .and_then(|(_, registered_time)| checked_add(current_expiration, registered_time))
-            .ok()
-            .map(|expiration| {
-                created_slot.expiration = expiration;
-                created_slot
-            });
+        let expiration =
+            run_pricing_output_with_budget(ctx, budget, pricing.puzzle, pricing.solution)
+                .and_then(|(_, registered_time)| checked_add(current_expiration, registered_time));
+        let created_slot = ok_within_budget(expiration)?.map(|expiration| {
+            created_slot.expiration = expiration;
+            created_slot
+        });
 
         Ok((vec![spent_slot], Vec::from_iter(created_slot)))
     }

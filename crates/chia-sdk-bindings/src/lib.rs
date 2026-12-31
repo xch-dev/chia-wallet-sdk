@@ -30,6 +30,7 @@ mod merkle_tree;
 mod mips;
 mod mnemonic;
 mod offer;
+mod parse_limit;
 mod partial_offer;
 mod plot_nft;
 mod program;

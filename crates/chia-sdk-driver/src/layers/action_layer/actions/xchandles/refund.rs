@@ -14,14 +14,14 @@ use clvm_utils::{ToTreeHash, TreeHash};
 use clvmr::NodePtr;
 
 use crate::{
-    DriverError, PrecommitCoin, PrecommitLayer, SingletonAction, Slot, Spend, SpendContext,
-    XchandlesConstants, XchandlesPrecommitValue, XchandlesRegistry,
-    XchandlesRegistryCreatedAnnouncementPrefix,
+    CostBudget, DriverError, PrecommitCoin, PrecommitLayer, SingletonAction, Slot, Spend,
+    SpendContext, XchandlesConstants, XchandlesPrecommitValue, XchandlesRegistry,
+    XchandlesRegistryCreatedAnnouncementPrefix, ok_within_budget,
 };
 
 use super::{
     XchandlesPrecommitValueLog, XchandlesRefundActionLog, parse_pricing_solution,
-    run_pricing_output,
+    run_pricing_output_with_budget,
 };
 
 /// The `XCHandles` action that refunds a [`PrecommitCoin`] that can't be used for a registration.
@@ -110,6 +110,23 @@ impl XchandlesRefundAction {
         constants: &XchandlesConstants,
         conditions: NodePtr,
     ) -> Result<XchandlesRefundActionLog, DriverError> {
+        Self::get_log_with_budget(
+            ctx,
+            &mut CostBudget::for_runs(1),
+            solution,
+            constants,
+            conditions,
+        )
+    }
+
+    /// Parses an action solution like [`get_log`](Self::get_log), and charges the pricing puzzle to the budget.
+    pub(crate) fn get_log_with_budget(
+        ctx: &mut SpendContext,
+        budget: &mut CostBudget,
+        solution: NodePtr,
+        constants: &XchandlesConstants,
+        conditions: NodePtr,
+    ) -> Result<XchandlesRefundActionLog, DriverError> {
         let (pricing, (cat_maker, (handle, (_precommit_amount, (slot_value, other_data))))) =
             ctx.extract::<(
                 (NodePtr, (NodePtr, NodePtr)),
@@ -118,16 +135,21 @@ impl XchandlesRefundAction {
 
         // The puzzle accepts any precommit value that has a pricing puzzle which can be run
         let (pricing_puzzle_hash, (pricing_puzzle, pricing_solution)) = pricing;
-        let precommit_value = Self::precommit_value(
+        let precommit_value = ok_within_budget(Self::precommit_value(
             ctx,
+            budget,
             pricing_puzzle_hash,
             pricing_solution,
             cat_maker,
             handle,
             other_data,
-        )
-        .ok();
-        let precommitted_price = run_pricing_output(ctx, pricing_puzzle, pricing_solution).ok();
+        ))?;
+        let precommitted_price = ok_within_budget(run_pricing_output_with_budget(
+            ctx,
+            budget,
+            pricing_puzzle,
+            pricing_solution,
+        ))?;
 
         let spent_slot = ctx
             .extract::<Option<XchandlesHandleSlotValue>>(slot_value)
@@ -153,6 +175,7 @@ impl XchandlesRefundAction {
 
     fn precommit_value(
         ctx: &SpendContext,
+        budget: &mut CostBudget,
         pricing_puzzle_hash: NodePtr,
         pricing_solution: NodePtr,
         cat_maker: NodePtr,
@@ -161,11 +184,12 @@ impl XchandlesRefundAction {
     ) -> Result<XchandlesPrecommitValueLog, DriverError> {
         let cat_maker = ctx.extract::<PuzzleHashPuzzleAndSolution<NodePtr, NodePtr>>(cat_maker)?;
         let other_data = ctx.extract::<XchandlesOtherPrecommitData<NodePtr>>(other_data)?;
+        budget.charge_atom(ctx, handle)?;
 
         Ok(XchandlesPrecommitValueLog::new(
             cat_maker.puzzle_hash,
             ctx.extract(pricing_puzzle_hash)?,
-            parse_pricing_solution(ctx, pricing_solution)?,
+            parse_pricing_solution(ctx, budget, pricing_solution)?,
             ctx.extract(handle)?,
             ctx.extract(other_data.refund_and_secret.secret).ok(),
             other_data.launcher_ids.owner_launcher_id,

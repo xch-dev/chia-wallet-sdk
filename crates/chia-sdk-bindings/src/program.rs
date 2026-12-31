@@ -35,7 +35,7 @@ use num_bigint::BigInt;
 
 use crate::{
     AsProgram, ConsensusConstants, CurriedProgram, MipsMemo, NotarizedPayment, Output, Pair,
-    Payment, Puzzle, RewardDistributorLauncherSolutionInfo,
+    Payment, Puzzle, RewardDistributorLauncherSolutionInfo, parse_limit::check_size,
 };
 
 #[derive(Clone)]
@@ -388,8 +388,12 @@ impl Program {
         Ok(Puzzle::new(&self.0, value))
     }
 
+    /// Returns [`None`] if this isn't NFT metadata, and fails if the metadata is too large to serialize (2 MB).
     pub fn parse_nft_metadata(&self) -> Result<Option<NftMetadata>> {
         let ctx = self.0.lock().unwrap();
+        if !check_size::<NftMetadata>(&ctx, self.1, "The NFT metadata is")? {
+            return Ok(None);
+        }
         let value = NftMetadata::from_clvm(&**ctx, self.1);
         Ok(value.ok())
     }
@@ -404,8 +408,12 @@ impl Program {
             .transpose()
     }
 
+    /// Returns [`None`] if this isn't handle NFT metadata, and fails if the metadata is too large to serialize (2 MB).
     pub fn parse_handle_nft_metadata(&self) -> Result<Option<HandleNftMetadata>> {
         let ctx = self.0.lock().unwrap();
+        if !check_size::<HandleNftMetadata>(&ctx, self.1, "The handle NFT metadata is")? {
+            return Ok(None);
+        }
         let value = HandleNftMetadata::from_clvm(&**ctx, self.1);
         Ok(value.ok())
     }

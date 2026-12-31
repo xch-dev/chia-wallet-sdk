@@ -7,7 +7,9 @@ use chia_sdk_types::puzzles::{
 use clvm_traits::FromClvm;
 use clvmr::NodePtr;
 
-use crate::{DriverError, SpendContext, XchandlesRegistryState, decode_integer};
+use crate::{
+    CostBudget, DriverError, SpendContext, XchandlesRegistryState, decode_integer, ok_within_budget,
+};
 
 /// The revealed [`XchandlesPrecommitValue`](crate::XchandlesPrecommitValue) of a precommit coin
 /// used by an `XCHandles` register, expire, or refund action.
@@ -62,13 +64,18 @@ struct XchandlesPricingOutput {
     registered_time: u64,
 }
 
-/// Parses the solution of an `XCHandles` pricing puzzle.
+/// Parses the solution of an `XCHandles` pricing puzzle. Many actions can share a handle, so copying it is charged to
+/// the budget for each one.
 pub(super) fn parse_pricing_solution(
     ctx: &SpendContext,
+    budget: &mut CostBudget,
     solution: NodePtr,
 ) -> Result<XchandlesPricingSolution, DriverError> {
     let (buy_time, (current_expiration, (handle, num_periods))) =
         ctx.extract::<(u64, (u64, (NodePtr, NodePtr)))>(solution)?;
+
+    budget.charge_atom(ctx, handle)?;
+    budget.charge_atom(ctx, num_periods)?;
 
     Ok(XchandlesPricingSolution {
         buy_time,
@@ -90,21 +97,54 @@ pub fn run_pricing_output(
     puzzle: NodePtr,
     solution: NodePtr,
 ) -> Result<(u64, u64), DriverError> {
-    let output = ctx.run(puzzle, solution)?;
+    run_pricing_output_with_budget(ctx, &mut CostBudget::for_runs(1), puzzle, solution)
+}
+
+/// Runs a pricing puzzle like [`run_pricing_output`], and charges it to the budget.
+pub(crate) fn run_pricing_output_with_budget(
+    ctx: &mut SpendContext,
+    budget: &mut CostBudget,
+    puzzle: NodePtr,
+    solution: NodePtr,
+) -> Result<(u64, u64), DriverError> {
+    let output = budget.run(ctx, puzzle, solution)?;
     let output = ctx.extract::<XchandlesPricingOutput>(output)?;
     Ok((output.total_price, output.registered_time))
 }
 
 /// Computes the expiration of a new registration, or returns [`None`] if it can't be represented.
 /// The buy time can be negative, since consensus ignores a negative absolute time.
+///
+/// # Errors
+///
+/// Returns an error if running the pricing puzzle goes over the budget.
 pub(super) fn new_expiration(
     ctx: &mut SpendContext,
+    budget: &mut CostBudget,
     pricing: &PuzzleAndSolution<NodePtr, NodePtr>,
-) -> Option<u64> {
-    let (buy_time, _) = ctx.extract::<(NodePtr, NodePtr)>(pricing.solution).ok()?;
-    let buy_time = decode_integer::<i128>(ctx, buy_time).ok()?;
-    let (_, registered_time) = run_pricing_output(ctx, pricing.puzzle, pricing.solution).ok()?;
-    u64::try_from(buy_time.checked_add(registered_time.into())?).ok()
+) -> Result<Option<u64>, DriverError> {
+    let Ok((buy_time, _)) = ctx.extract::<(NodePtr, NodePtr)>(pricing.solution) else {
+        return Ok(None);
+    };
+
+    budget.charge_atom(ctx, buy_time)?;
+    let Ok(buy_time) = decode_integer::<i128>(ctx, buy_time) else {
+        return Ok(None);
+    };
+
+    let Some((_, registered_time)) = ok_within_budget(run_pricing_output_with_budget(
+        ctx,
+        budget,
+        pricing.puzzle,
+        pricing.solution,
+    ))?
+    else {
+        return Ok(None);
+    };
+
+    Ok(buy_time
+        .checked_add(registered_time.into())
+        .and_then(|expiration| u64::try_from(expiration).ok()))
 }
 
 /// Computes the coin id of a singleton with launcher id `owner_launcher_id` from a
@@ -461,5 +501,49 @@ impl XchandlesActionLog {
         if let Self::InitiateUpdate(log) = self {
             log.extend_created_update_slots(out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The numbers that can have any size are charged for before they're parsed, as well as the handle.
+    #[test]
+    fn test_pricing_values_are_charged() -> anyhow::Result<()> {
+        let ctx = &mut SpendContext::new();
+        let large = ctx.new_atom(&[&[0; 1000], &[1][..]].concat())?;
+
+        let max_cost = CostBudget::for_runs(1).remaining();
+        let mut budget = CostBudget::for_runs(1);
+        budget.charge_atom(ctx, large)?;
+        let large_cost = max_cost - budget.remaining();
+
+        let handle = "a".repeat(1001);
+        let solution = ctx.alloc(&(1, (2, (handle.as_str(), large))))?;
+        let mut budget = CostBudget::for_runs(1);
+        let pricing_solution = parse_pricing_solution(ctx, &mut budget, solution)?;
+        assert_eq!(pricing_solution.handle, handle);
+        assert_eq!(pricing_solution.num_periods, 1);
+        assert_eq!(max_cost - budget.remaining(), 2 * large_cost);
+
+        // (q 5 . 6)
+        let puzzle = ctx.alloc(&(1, (5, 6)))?;
+        let mut expiration_and_cost = |buy_time: NodePtr| -> Result<_, DriverError> {
+            let solution = ctx.alloc(&(buy_time, NodePtr::NIL))?;
+            let mut budget = CostBudget::for_runs(1);
+            let pricing = PuzzleAndSolution::new(puzzle, solution);
+            let expiration = new_expiration(ctx, &mut budget, &pricing)?;
+            Ok((expiration, max_cost - budget.remaining()))
+        };
+        let (expiration, cost) = expiration_and_cost(large)?;
+        assert_eq!(expiration, Some(7));
+        assert!(cost > large_cost);
+
+        let (expiration, small_cost) = expiration_and_cost(NodePtr::NIL)?;
+        assert_eq!(expiration, Some(6));
+        assert!(small_cost < large_cost);
+
+        Ok(())
     }
 }
