@@ -29,3 +29,8 @@ chia-protocol = { workspace = true, features = ["serde"] }
 [dev-dependencies]
 chia-traits = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+chia-ssl = { workspace = true }
+rcgen = "0.13.2"
+rustls = { workspace = true }

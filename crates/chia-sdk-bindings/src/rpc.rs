@@ -77,6 +77,23 @@ impl RpcClient {
     }
 
     #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
+    pub fn local_with_ca_cert(
+        base_url: String,
+        cert_bytes: Bytes,
+        key_bytes: Bytes,
+        ca_cert_bytes: Bytes,
+    ) -> Result<Self> {
+        Ok(Self(Arc::new(RpcClientImpl::FullNode(
+            chia_sdk_coinset::FullNodeClient::with_ca_cert(
+                base_url,
+                &cert_bytes,
+                &key_bytes,
+                &ca_cert_bytes,
+            )?,
+        ))))
+    }
+
+    #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
     pub fn local(cert_bytes: Bytes, key_bytes: Bytes) -> Result<Self> {
         Ok(Self(Arc::new(RpcClientImpl::FullNode(
             chia_sdk_coinset::FullNodeClient::new(&cert_bytes, &key_bytes)?,

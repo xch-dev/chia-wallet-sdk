@@ -4676,6 +4676,7 @@ export declare class RpcClient {
   constructor(coinsetUrl: string)
   static testnet11(): RpcClient
   static mainnet(): RpcClient
+  static localWithCaCert(baseUrl: string, certBytes: Uint8Array, keyBytes: Uint8Array, caCertBytes: Uint8Array): RpcClient
   static local(certBytes: Uint8Array, keyBytes: Uint8Array): RpcClient
   static localWithUrl(baseUrl: string, certBytes: Uint8Array, keyBytes: Uint8Array): RpcClient
   baseUrl(): string
