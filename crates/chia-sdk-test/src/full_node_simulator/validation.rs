@@ -46,7 +46,10 @@ impl FullNodeSimulator {
         self.validate_bundle_with_overlay(spend_bundle, Some(overlay), false)
     }
 
-    pub(super) fn validate_submission(&self, spend_bundle: SpendBundle) -> Result<ValidatedBundle, SimulatorError> {
+    pub(super) fn validate_submission(
+        &self,
+        spend_bundle: SpendBundle,
+    ) -> Result<ValidatedBundle, SimulatorError> {
         self.validate_bundle_with_overlay(spend_bundle, None, self.mempool_mode)
     }
 
@@ -66,7 +69,13 @@ impl FullNodeSimulator {
             ValidationSettings {
                 constants: &constants,
                 max_cost: 11_000_000_000 / 2,
-                flags: consensus_flags(&constants, None) | ConsensusFlags::COMPUTE_FINGERPRINT | if mempool_mode { chia_consensus::flags::MEMPOOL_MODE } else { ConsensusFlags::empty() },
+                flags: consensus_flags(&constants, None)
+                    | ConsensusFlags::COMPUTE_FINGERPRINT
+                    | if mempool_mode {
+                        chia_consensus::flags::MEMPOOL_MODE
+                    } else {
+                        ConsensusFlags::empty()
+                    },
                 clock,
             },
         )

@@ -410,7 +410,12 @@ impl Simulator {
             ValidationSettings {
                 constants: &self.config.constants,
                 max_cost: self.config.constants.max_block_cost_clvm / 2,
-                flags: consensus_flags(&self.config.constants, None) | if self.config.mempool_mode { chia_consensus::flags::MEMPOOL_MODE } else { chia_consensus::flags::ConsensusFlags::empty() },
+                flags: consensus_flags(&self.config.constants, None)
+                    | if self.config.mempool_mode {
+                        chia_consensus::flags::MEMPOOL_MODE
+                    } else {
+                        chia_consensus::flags::ConsensusFlags::empty()
+                    },
                 clock,
             },
         )

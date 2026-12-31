@@ -217,7 +217,9 @@ mod tests {
         CoinRecord, ValidationClock, parse_additions, validate_absolute_conditions,
         validate_relative_conditions, validate_reserve_fee,
     };
-    use crate::{FullNodeSimulator, Simulator, SimulatorConfig, SimulatorError, to_program, to_puzzle};
+    use crate::{
+        FullNodeSimulator, Simulator, SimulatorConfig, SimulatorError, to_program, to_puzzle,
+    };
 
     fn spend_with_condition(
         coin: Coin,
