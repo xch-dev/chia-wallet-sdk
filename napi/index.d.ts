@@ -5835,6 +5835,8 @@ export declare function fusionHint(): Buffer
 
 export declare function generateBytes(bytes: number): Buffer
 
+export declare function isDebugDialectEnabled(): boolean
+
 export declare function k1MemberHash(config: MemberConfig, publicKey: K1PublicKey, fastForward: boolean): Buffer
 
 export declare const enum MempoolRemoveReason {
@@ -5899,6 +5901,8 @@ export declare const enum RestrictionKind {
 }
 
 export declare function selectCoins(coins: Array<Coin>, amount: bigint): Array<Coin>
+
+export declare function setDebugDialectEnabled(enabled: boolean): void
 
 export declare function sha256(value: Uint8Array): Buffer
 

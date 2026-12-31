@@ -1,4 +1,14 @@
 {
+  "is_debug_dialect_enabled": {
+    "type": "function",
+    "return": "bool"
+  },
+  "set_debug_dialect_enabled": {
+    "type": "function",
+    "args": {
+      "enabled": "bool"
+    }
+  },
   "from_hex": {
     "type": "function",
     "args": {
