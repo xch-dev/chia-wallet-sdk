@@ -2097,6 +2097,7 @@ export declare class FullNodeSimulator {
   constructor()
   static withSeed(seed: bigint): FullNodeSimulator
   static withSecretKey(secretKey: SecretKey): FullNodeSimulator
+  mempoolMinFeeIncrease(): bigint
   height(): number
   headerHash(): Buffer
   headerHashOf(height: number): Buffer | null

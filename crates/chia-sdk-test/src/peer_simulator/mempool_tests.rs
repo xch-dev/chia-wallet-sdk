@@ -981,7 +981,11 @@ async fn test_hint_matches_are_removed_after_the_hinted_coin_is_gone() -> anyhow
     // only through the hint.
     let coin = sim.lock().await.new_coin(puzzle_hash, 10_000_002);
     let hinted = Coin::new(coin.coin_id(), puzzle_hash, 10_000_002);
-    let parent = spend(coin, &puzzle_reveal, &[(puzzle_hash, 10_000_002, Some(hint))])?;
+    let parent = spend(
+        coin,
+        &puzzle_reveal,
+        &[(puzzle_hash, 10_000_002, Some(hint))],
+    )?;
     let dependent = spend(hinted, &puzzle_reveal, &[(other_puzzle_hash, 2, None)])?;
     let (parent_id, dependent_id) = (parent.name(), dependent.name());
     assert_eq!(peer.send_transaction(parent).await?.status, 1);

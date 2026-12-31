@@ -94,7 +94,12 @@ fn push_tx_does_not_replace_conflict_that_is_not_a_superset() -> anyhow::Result<
     let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
     let coin_a = sim.new_coin(puzzle_hash, MEMPOOL_MIN_FEE_INCREASE + 100);
     let coin_b = sim.new_coin(puzzle_hash, 100);
-    let first_spend_a = spend_to_child(coin_a, puzzle_reveal.clone(), puzzle_hash, coin_a.amount - 1)?;
+    let first_spend_a = spend_to_child(
+        coin_a,
+        puzzle_reveal.clone(),
+        puzzle_hash,
+        coin_a.amount - 1,
+    )?;
     let first_spend_b = spend_to_child(coin_b, puzzle_reveal.clone(), puzzle_hash, 99)?;
     let first = SpendBundle::new(
         vec![
@@ -172,9 +177,19 @@ fn replacing_an_item_removes_the_items_that_spend_its_children() -> anyhow::Resu
     let mut sim = FullNodeSimulator::new();
     let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
     let coin = sim.new_coin(puzzle_hash, MEMPOOL_MIN_FEE_INCREASE + 100);
-    let parent = spend_to_child(coin, puzzle_reveal.clone(), puzzle_hash, MEMPOOL_MIN_FEE_INCREASE + 100)?;
+    let parent = spend_to_child(
+        coin,
+        puzzle_reveal.clone(),
+        puzzle_hash,
+        MEMPOOL_MIN_FEE_INCREASE + 100,
+    )?;
     let child = Coin::new(coin.coin_id(), puzzle_hash, MEMPOOL_MIN_FEE_INCREASE + 100);
-    let dependent = spend_to_child(child, puzzle_reveal.clone(), puzzle_hash, MEMPOOL_MIN_FEE_INCREASE + 100)?;
+    let dependent = spend_to_child(
+        child,
+        puzzle_reveal.clone(),
+        puzzle_hash,
+        MEMPOOL_MIN_FEE_INCREASE + 100,
+    )?;
     let replacement = spend_to_child(coin, puzzle_reveal, puzzle_hash, 99)?;
     let dependent_tx_id = dependent.name();
 
