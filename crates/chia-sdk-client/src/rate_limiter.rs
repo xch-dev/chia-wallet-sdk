@@ -5,7 +5,7 @@ use std::{
 
 use chia_protocol::{Message, ProtocolMessageTypes};
 
-use crate::RateLimits;
+use crate::{RateLimit, RateLimits};
 
 /// Tracks the messages sent or received in the current period, and checks them against
 /// [`RateLimits`].
@@ -82,6 +82,27 @@ impl RateLimiter {
         }
     }
 
+    fn limits(&self, kind: ProtocolMessageTypes) -> (RateLimit, bool) {
+        if let Some(limit) = self.rate_limits.tx.get(&kind) {
+            (*limit, false)
+        } else if let Some(limit) = self.rate_limits.other.get(&kind) {
+            (*limit, true)
+        } else {
+            (self.rate_limits.default_settings, false)
+        }
+    }
+
+    pub(crate) fn exceeds_size_limits(&self, message: &Message) -> bool {
+        let Ok(size) = u32::try_from(message.data.len()) else {
+            return true;
+        };
+        let size = f64::from(size);
+        let (limit, non_tx) = self.limits(message.msg_type);
+        size > limit.max_size
+            || size > total_size(limit) * self.limit_factor
+            || (non_tx && size > self.rate_limits.non_tx_max_total_size * self.limit_factor)
+    }
+
     /// Records a message and returns whether it's within the rate limits.
     ///
     /// A message that's rejected doesn't count towards the limits unless the limiter is for
@@ -113,13 +134,8 @@ impl RateLimiter {
         let mut new_non_tx_size = self.non_tx_size;
 
         let passed = 'checker: {
-            let mut limits = self.rate_limits.default_settings;
-
-            if let Some(tx_limits) = self.rate_limits.tx.get(&message.msg_type) {
-                limits = *tx_limits;
-            } else if let Some(other_limits) = self.rate_limits.other.get(&message.msg_type) {
-                limits = *other_limits;
-
+            let (limits, non_tx) = self.limits(message.msg_type);
+            if non_tx {
                 new_non_tx_count += 1.0;
                 new_non_tx_size += size;
 
@@ -132,9 +148,7 @@ impl RateLimiter {
                 }
             }
 
-            let max_total_size = limits
-                .max_total_size
-                .unwrap_or(limits.frequency * limits.max_size);
+            let max_total_size = total_size(limits);
 
             if new_message_count > limits.frequency * self.limit_factor {
                 break 'checker false;
@@ -163,6 +177,12 @@ impl RateLimiter {
 
         passed
     }
+}
+
+fn total_size(limit: RateLimit) -> f64 {
+    limit
+        .max_total_size
+        .unwrap_or(limit.frequency * limit.max_size)
 }
 
 fn time() -> u64 {
