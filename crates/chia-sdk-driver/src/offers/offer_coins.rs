@@ -9,7 +9,7 @@ use chia_puzzles::SETTLEMENT_PAYMENT_HASH;
 use chia_sdk_types::conditions::TradePrice;
 use clvm_traits::FromClvm;
 use clvmr::{Allocator, NodePtr};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, map::Entry};
 
 use crate::{
     AddAsset, AssetInfo, Cat, CatAssetInfo, CostBudget, DriverError, Layer, MetadataSingleton,
@@ -231,7 +231,9 @@ impl OfferCoins {
     /// [`prepaid_royalties`](Self::prepaid_royalties).
     ///
     /// Fails with [`DriverError::OldSettlementPayment`] if the spend creates a coin with the old
-    /// settlement payments puzzle, since the offer would be insecure.
+    /// settlement payments puzzle, since the offer would be insecure. Returns
+    /// [`DriverError::ConflictingOfferInputs`] for a second unspent settlement NFT or option
+    /// with the same launcher id and matching asset info.
     pub fn parse(
         &mut self,
         allocator: &mut Allocator,
@@ -309,14 +311,6 @@ impl OfferCoins {
             && !spent_coin_ids.contains(&nft.coin.coin_id())
             && nft.info.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
         {
-            self.nfts.insert(nft.info.launcher_id, nft);
-            self.nft_trade_prices.insert(
-                nft.info.launcher_id,
-                transfer
-                    .map(|transfer| transfer.trade_prices)
-                    .unwrap_or_default(),
-            );
-
             let info = NftAssetInfo::new(
                 nft.info.metadata,
                 nft.info.metadata_updater_puzzle_hash,
@@ -324,6 +318,17 @@ impl OfferCoins {
                 nft.info.royalty_basis_points,
             );
             asset_info.insert_nft(nft.info.launcher_id, info)?;
+
+            let Entry::Vacant(entry) = self.nfts.entry(nft.info.launcher_id) else {
+                return Err(DriverError::ConflictingOfferInputs);
+            };
+            entry.insert(nft);
+            self.nft_trade_prices.insert(
+                nft.info.launcher_id,
+                transfer
+                    .map(|transfer| transfer.trade_prices)
+                    .unwrap_or_default(),
+            );
         }
 
         let option = OptionContract::parse_child_with_budget(
@@ -342,13 +347,16 @@ impl OfferCoins {
             && !spent_coin_ids.contains(&option.coin.coin_id())
             && option.info.p2_puzzle_hash == SETTLEMENT_PAYMENT_HASH.into()
         {
-            self.options.insert(option.info.launcher_id, option);
-
             let info = OptionAssetInfo::new(
                 option.info.underlying_coin_id,
                 option.info.underlying_delegated_puzzle_hash,
             );
             asset_info.insert_option(option.info.launcher_id, info)?;
+
+            let Entry::Vacant(entry) = self.options.entry(option.info.launcher_id) else {
+                return Err(DriverError::ConflictingOfferInputs);
+            };
+            entry.insert(option);
         }
 
         let singleton = MetadataSingleton::parse_child_with_budget(
