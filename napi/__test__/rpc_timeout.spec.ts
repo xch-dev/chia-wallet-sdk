@@ -49,6 +49,13 @@ test("full node timeout covers TLS negotiation", async (t) => {
     await t.throwsAsync(rpc.withTimeout(0.5).getNetworkInfo(), {
       message: /timed out/,
     });
+    // The connection limit also applies when the request deadline is longer.
+    t.timeout(20000);
+    const started = Date.now();
+    await t.throwsAsync(rpc.withTimeout(30).getNetworkInfo(), {
+      message: /timed out/,
+    });
+    t.true(Date.now() - started >= 9000);
   } finally {
     server.close();
   }

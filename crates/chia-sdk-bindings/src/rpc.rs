@@ -58,8 +58,9 @@ impl ChiaRpcClient for RpcClientImpl {
             // Fetch abort reasons are strings in reqwest's WASM backend.
             #[cfg(target_arch = "wasm32")]
             let timed_out = timed_out
-                || std::error::Error::source(&error)
-                    .is_some_and(|cause| cause.to_string().contains("reqwest::errors::TimedOut"));
+                || std::error::Error::source(&error).is_some_and(|cause| {
+                    cause.to_string() == r#"JsValue("reqwest::errors::TimedOut")"#
+                });
             if timed_out {
                 bindy::Error::Custom("HTTP RPC request timed out".into())
             } else {

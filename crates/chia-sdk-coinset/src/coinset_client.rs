@@ -102,7 +102,7 @@ pub(crate) async fn post_json<R: DeserializeOwned, B: Serialize>(
         .send()
         .await?;
     // RPC servers can return a typed error even on a non-success HTTP status.
-    if let Some(status) = response.error_for_status_ref().err() {
+    if let Err(status) = response.error_for_status_ref() {
         let bytes = response.bytes().await?;
         return serde_json::from_slice(&bytes).map_err(|_| status);
     }
