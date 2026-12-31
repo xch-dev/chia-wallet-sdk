@@ -814,6 +814,12 @@ pub enum DriverError {
     )]
     WrongSigningVaultPuzzleHash,
 
+    /// The requested message or transition does not match the expected Legacy recovery start.
+    #[error(
+        "invalid Legacy recovery start: expected a coin-bound message, one recovery output preserving the odd amount, and only optional coin ID, amount or expiry assertions"
+    )]
+    InvalidLegacyRecoveryStart,
+
     /// When clear signing, a vault's coin or recreated child doesn't have an amount of 1, which
     /// every vault must have.
     #[error("a vault must be recreated with an amount of 1")]
