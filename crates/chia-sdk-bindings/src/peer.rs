@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use bindy::Result;
 use chia_protocol::{
@@ -56,6 +56,8 @@ impl Connector {
 pub struct PeerOptions {
     pub rate_limit_factor: f64,
     pub mempool_updates: bool,
+    pub request_timeout_secs: u32,
+    pub handshake_timeout_secs: u32,
 }
 
 impl PeerOptions {
@@ -67,6 +69,16 @@ impl PeerOptions {
 impl From<SdkPeerOptions> for PeerOptions {
     fn from(options: SdkPeerOptions) -> Self {
         Self {
+            request_timeout_secs: options
+                .request_timeout
+                .as_secs()
+                .try_into()
+                .unwrap_or(u32::MAX),
+            handshake_timeout_secs: options
+                .handshake_timeout
+                .as_secs()
+                .try_into()
+                .unwrap_or(u32::MAX),
             rate_limit_factor: options.rate_limit_factor,
             mempool_updates: options.mempool_updates,
         }
@@ -76,6 +88,8 @@ impl From<SdkPeerOptions> for PeerOptions {
 impl From<PeerOptions> for SdkPeerOptions {
     fn from(options: PeerOptions) -> Self {
         Self {
+            request_timeout: Duration::from_secs(options.request_timeout_secs.into()),
+            handshake_timeout: Duration::from_secs(options.handshake_timeout_secs.into()),
             rate_limit_factor: options.rate_limit_factor,
             mempool_updates: options.mempool_updates,
         }
@@ -360,9 +374,13 @@ mod tests {
         assert!(!options.mempool_updates);
 
         let options = SdkPeerOptions::from(PeerOptions {
+            request_timeout_secs: 12,
+            handshake_timeout_secs: 8,
             rate_limit_factor: 0.9,
             mempool_updates: true,
         });
+        assert_eq!(options.request_timeout, Duration::from_secs(12));
+        assert_eq!(options.handshake_timeout, Duration::from_secs(8));
         assert!(options.mempool_updates);
         assert!((options.rate_limit_factor - 0.9).abs() < f64::EPSILON);
     }

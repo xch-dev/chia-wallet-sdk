@@ -3530,6 +3530,10 @@ export declare class PeerOptions {
   set rateLimitFactor(value: number)
   get mempoolUpdates(): boolean
   set mempoolUpdates(value: boolean)
+  get requestTimeoutSecs(): number
+  set requestTimeoutSecs(value: number)
+  get handshakeTimeoutSecs(): number
+  set handshakeTimeoutSecs(value: number)
 }
 
 export declare class PeerSimulator {

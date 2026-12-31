@@ -37,6 +37,20 @@ pub async fn connect_peer(
 
 async fn handshake(
     peer: Peer,
+    receiver: mpsc::Receiver<Message>,
+    network_id: String,
+    options: PeerOptions,
+) -> Result<(Peer, mpsc::Receiver<Message>), ClientError> {
+    tokio::time::timeout(
+        options.handshake_timeout,
+        exchange_handshake(peer, receiver, network_id, options),
+    )
+    .await
+    .map_err(|_| ClientError::HandshakeTimeout)?
+}
+
+async fn exchange_handshake(
+    peer: Peer,
     mut receiver: mpsc::Receiver<Message>,
     network_id: String,
     options: PeerOptions,
@@ -146,6 +160,33 @@ mod tests {
         handshake(peer, receiver, "testnet11".to_string(), options).await?;
 
         server.await?
+    }
+
+    #[tokio::test]
+    async fn stalled_connect_and_wallet_exchange_time_out() -> anyhow::Result<()> {
+        let options = PeerOptions {
+            handshake_timeout: std::time::Duration::from_millis(250),
+            ..PeerOptions::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let uri = format!("ws://{addr}");
+        let (result, accepted) = tokio::join!(
+            Peer::connect_full_uri(&uri, Connector::Plain, options),
+            listener.accept()
+        );
+        let _stalled = accepted?;
+        assert!(matches!(result, Err(ClientError::HandshakeTimeout)));
+
+        let (ws, server) = tokio::join!(connect_async(format!("ws://{addr}")), async {
+            let (stream, _) = listener.accept().await?;
+            anyhow::Ok(accept_async(stream).await?)
+        });
+        let _server = server?;
+        let (peer, receiver) = Peer::from_websocket(ws?.0, options)?;
+        let result = handshake(peer, receiver, "testnet11".into(), options).await;
+        assert!(matches!(result, Err(ClientError::HandshakeTimeout)));
+        Ok(())
     }
 
     fn base_capabilities() -> Vec<(u16, String)> {

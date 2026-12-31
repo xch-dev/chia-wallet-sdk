@@ -172,6 +172,12 @@ test("mempool updates are off by default and can be enabled", (t) => {
   const options = new PeerOptions();
   t.false(options.mempoolUpdates);
   t.is(options.rateLimitFactor, 0.6);
+  t.is(options.requestTimeoutSecs, 60);
+  t.is(options.handshakeTimeoutSecs, 30);
+  options.requestTimeoutSecs = 12;
+  options.handshakeTimeoutSecs = 8;
+  t.is(options.clone().requestTimeoutSecs, 12);
+  t.is(options.clone().handshakeTimeoutSecs, 8);
 
   options.mempoolUpdates = true;
   t.true(options.mempoolUpdates);

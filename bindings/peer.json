@@ -37,7 +37,9 @@
     "no_wasm": true,
     "fields": {
       "rate_limit_factor": "f64",
-      "mempool_updates": "bool"
+      "mempool_updates": "bool",
+      "request_timeout_secs": "u32",
+      "handshake_timeout_secs": "u32"
     },
     "methods": {
       "new": {
