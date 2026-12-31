@@ -778,10 +778,13 @@ name = "chia-sdk-coinset"
 version = "0.40.0"
 dependencies = [
  "chia-protocol",
+ "chia-ssl",
  "chia-traits 0.55.0",
  "hex",
  "hex-literal 1.1.0",
+ "rcgen",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
