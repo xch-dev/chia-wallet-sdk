@@ -472,10 +472,6 @@ mod inner {
                 if max != u32::MAX && attempt >= max {
                     return Err(DaemonError::ReconnectFailed(max));
                 }
-                if attempt > 0 {
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(max_backoff);
-                }
                 attempt = attempt.saturating_add(1);
                 info!("Reconnecting to daemon (attempt {attempt})...");
 
@@ -511,6 +507,15 @@ mod inner {
                     Ok(Err(e)) => warn!("Reconnect attempt {attempt} failed: {e}"),
                     Err(_) => warn!("Reconnect attempt {attempt} timed out"),
                 }
+
+                // Skip the last sleep, but check again on wake in case the
+                // caller lowered the limit during backoff.
+                let max = inner.max_reconnect_attempts.load(Ordering::Relaxed);
+                if max != u32::MAX && attempt >= max {
+                    return Err(DaemonError::ReconnectFailed(max));
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(max_backoff);
             }
         }
     }
