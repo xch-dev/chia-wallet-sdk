@@ -1,7 +1,11 @@
+use std::time::Duration;
+
 use reqwest::Client;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::ChiaRpcClient;
+
+pub(crate) const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// A [`ChiaRpcClient`] for the [coinset.org](https://coinset.org) API, or any other server
 /// that accepts full node RPC requests without client authentication.
@@ -31,6 +35,7 @@ use crate::ChiaRpcClient;
 pub struct CoinsetClient {
     base_url: String,
     client: Client,
+    timeout: Duration,
 }
 
 impl CoinsetClient {
@@ -40,6 +45,7 @@ impl CoinsetClient {
     pub fn new(base_url: String) -> Self {
         Self {
             base_url,
+            timeout: DEFAULT_RPC_TIMEOUT,
             client: Client::new(),
         }
     }
@@ -52,6 +58,14 @@ impl CoinsetClient {
     /// Creates a client for the coinset.org mainnet API, `https://api.coinset.org`.
     pub fn mainnet() -> Self {
         Self::new("https://api.coinset.org".to_string())
+    }
+
+    /// Sets the per-request deadline including reading the response (default 60 seconds).
+    /// On WASM the maximum is 2,147,483,647 milliseconds.
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 }
 
@@ -67,8 +81,30 @@ impl ChiaRpcClient for CoinsetClient {
         B: Serialize + Send,
         R: DeserializeOwned + Send,
     {
-        let url = format!("{}/{}", self.base_url(), endpoint);
-        let res = self.client.post(&url).json(&body).send().await?;
-        res.json::<R>().await
+        post_json(&self.client, self.base_url(), endpoint, self.timeout, body).await
     }
+}
+
+pub(crate) async fn post_json<R: DeserializeOwned, B: Serialize>(
+    client: &Client,
+    base_url: &str,
+    endpoint: &str,
+    timeout: Duration,
+    body: B,
+) -> reqwest::Result<R> {
+    // Browser timers take signed 32-bit milliseconds.
+    #[cfg(target_arch = "wasm32")]
+    let timeout = timeout.min(Duration::from_millis(i32::MAX as u64));
+    let response = client
+        .post(format!("{base_url}/{endpoint}"))
+        .timeout(timeout)
+        .json(&body)
+        .send()
+        .await?;
+    // RPC servers can return a typed error even on a non-success HTTP status.
+    if let Err(status) = response.error_for_status_ref() {
+        let bytes = response.bytes().await?;
+        return serde_json::from_slice(&bytes).map_err(|_| status);
+    }
+    response.json().await
 }

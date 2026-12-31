@@ -1,7 +1,12 @@
+use std::time::Duration;
+
 use reqwest::{Client, Identity};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::ChiaRpcClient;
+use crate::{
+    ChiaRpcClient,
+    coinset_client::{DEFAULT_RPC_TIMEOUT, post_json},
+};
 
 /// A [`ChiaRpcClient`] for the RPC server of a Chia full node, which requires a client
 /// certificate.
@@ -30,10 +35,11 @@ use crate::ChiaRpcClient;
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FullNodeClient {
     base_url: String,
     client: Client,
+    timeout: Duration,
 }
 
 impl FullNodeClient {
@@ -62,11 +68,21 @@ impl FullNodeClient {
 
         Ok(Self {
             base_url,
+            timeout: DEFAULT_RPC_TIMEOUT,
             client: Client::builder()
                 .danger_accept_invalid_certs(true)
+                .connect_timeout(Duration::from_secs(10))
                 .identity(identity)
                 .build()?,
         })
+    }
+
+    /// Sets the per-request deadline including reading the response (default 60 seconds).
+    /// Connecting is also limited to 10 seconds.
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 }
 
@@ -82,8 +98,6 @@ impl ChiaRpcClient for FullNodeClient {
         B: Serialize + Send,
         R: DeserializeOwned + Send,
     {
-        let url = format!("{}/{}", self.base_url(), endpoint);
-        let res = self.client.post(&url).json(&body).send().await?;
-        res.json::<R>().await
+        post_json(&self.client, self.base_url(), endpoint, self.timeout, body).await
     }
 }

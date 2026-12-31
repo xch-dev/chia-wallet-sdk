@@ -44,13 +44,29 @@ impl ChiaRpcClient for RpcClientImpl {
         B: Serialize + Send,
         R: DeserializeOwned + Send,
     {
-        match self {
-            RpcClientImpl::Coinset(client) => Ok(client.make_post_request(endpoint, body).await?),
+        let result = match self {
+            RpcClientImpl::Coinset(client) => client.make_post_request(endpoint, body).await,
             #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
-            RpcClientImpl::FullNode(client) => Ok(client.make_post_request(endpoint, body).await?),
+            RpcClientImpl::FullNode(client) => client.make_post_request(endpoint, body).await,
             #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
-            RpcClientImpl::Daemon(client) => Ok(client.make_post_request(endpoint, body).await?),
-        }
+            RpcClientImpl::Daemon(client) => {
+                return Ok(client.make_post_request(endpoint, body).await?);
+            }
+        };
+        result.map_err(|error| {
+            let timed_out = error.is_timeout();
+            // Fetch abort reasons are strings in reqwest's WASM backend.
+            #[cfg(target_arch = "wasm32")]
+            let timed_out = timed_out
+                || std::error::Error::source(&error).is_some_and(|cause| {
+                    cause.to_string() == r#"JsValue("reqwest::errors::TimedOut")"#
+                });
+            if timed_out {
+                bindy::Error::Custom("HTTP RPC request timed out".into())
+            } else {
+                error.into()
+            }
+        })
     }
 }
 
@@ -94,6 +110,28 @@ impl RpcClient {
     #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
     pub(crate) fn from_daemon(client: chia_sdk_daemon::DaemonClient) -> Self {
         Self(Arc::new(RpcClientImpl::Daemon(client)))
+    }
+
+    /// Returns an HTTP client with a new per-request timeout in seconds.
+    pub fn with_timeout(&self, timeout_seconds: f64) -> Result<Self> {
+        let timeout = std::time::Duration::try_from_secs_f64(timeout_seconds)
+            .map_err(|error| bindy::Error::Custom(format!("Invalid timeout: {error}")))?;
+        let client = match self.0.as_ref() {
+            RpcClientImpl::Coinset(client) => {
+                RpcClientImpl::Coinset(client.clone().with_timeout(timeout))
+            }
+            #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
+            RpcClientImpl::FullNode(client) => {
+                RpcClientImpl::FullNode(client.clone().with_timeout(timeout))
+            }
+            #[cfg(any(feature = "napi", feature = "pyo3", feature = "uniffi"))]
+            RpcClientImpl::Daemon(_) => {
+                return Err(bindy::Error::Custom(
+                    "Set the timeout when connecting to the daemon".into(),
+                ));
+            }
+        };
+        Ok(Self(Arc::new(client)))
     }
 
     pub fn base_url(&self) -> Result<String> {
