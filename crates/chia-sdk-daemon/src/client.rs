@@ -230,7 +230,7 @@ mod inner {
             &self,
             service: &str,
         ) -> Result<broadcast::Receiver<DaemonEvent>, DaemonError> {
-            let mut subs = self.0.subscriptions.lock().await;
+            let mut subs = self.lock_connected(&self.0.subscriptions).await?;
             if !self.is_usable() {
                 return Err(DaemonError::ConnectionClosed);
             }
@@ -259,8 +259,23 @@ mod inner {
             };
 
             let msg = serde_json::to_string(&request)?;
-            let permit = self.0.writer.lock().await;
+            let permit = self.lock_connected(&self.0.writer).await?;
             self.write(&permit, msg).await
+        }
+
+        async fn lock_connected<'a, T>(
+            &self,
+            lock: &'a Mutex<T>,
+        ) -> Result<tokio::sync::MutexGuard<'a, T>, DaemonError> {
+            let mut connected = self.0.connected.subscribe();
+            if !self.is_usable() {
+                return Err(DaemonError::ConnectionClosed);
+            }
+            tokio::select! {
+                biased;
+                _ = connected.changed() => Err(DaemonError::ConnectionClosed),
+                guard = lock.lock() => Ok(guard),
+            }
         }
 
         // Serialize writes, but hold the socket lock for only one poll at a
@@ -363,7 +378,7 @@ mod inner {
             };
 
             let msg = serde_json::to_string(&request)?;
-            let permit = self.0.writer.lock().await;
+            let permit = self.lock_connected(&self.0.writer).await?;
             let (tx, rx) = oneshot::channel();
             {
                 // Serialize insertion with the disconnect drain. Holding the sink
@@ -602,11 +617,26 @@ mod inner {
         async fn shutdown_does_not_need_the_writer_permit() {
             let (client, mut server) = connect().await;
             let permit = client.0.writer.lock().await;
+            let subs = client.0.subscriptions.lock().await;
+            let request = client.get_network_info();
+            let subscription = client.subscribe("test");
+            tokio::pin!(request, subscription);
+            assert!(futures_util::poll!(&mut request).is_pending());
+            assert!(futures_util::poll!(&mut subscription).is_pending());
             tokio::time::timeout(Duration::from_secs(3), client.close())
                 .await
                 .unwrap()
                 .unwrap();
             assert!(client.0.sink.lock().unwrap().is_none());
+            assert!(matches!(
+                futures_util::poll!(&mut request),
+                std::task::Poll::Ready(Err(DaemonError::ConnectionClosed))
+            ));
+            assert!(matches!(
+                futures_util::poll!(&mut subscription),
+                std::task::Poll::Ready(Err(DaemonError::ConnectionClosed))
+            ));
+            drop(subs);
             drop(permit);
             assert!(matches!(
                 server.next().await,
