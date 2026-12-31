@@ -695,22 +695,28 @@ mod tests {
     #[tokio::test]
     async fn temporary_limit_is_retried() -> anyhow::Result<()> {
         let (peer, _, mut node) = connect(PeerOptions::default()).await?;
-        let mut limits = V2_RATE_LIMITS.clone();
-        let limit = limits
-            .tx
-            .get_mut(&ProtocolMessageTypes::RequestChildren)
-            .unwrap();
-        limit.max_total_size = Some(32.0);
-        limit.frequency = 0.0;
-        *peer.0.outbound_rate_limiter.lock().await = RateLimiter::new(false, 60, 1.0, limits);
-        let mut pending = request(&peer, coin_id(2));
+        let fresh = || {
+            let mut limits = V2_RATE_LIMITS.clone();
+            limits
+                .tx
+                .get_mut(&ProtocolMessageTypes::RequestChildren)
+                .unwrap()
+                .frequency = 1.0;
+            RateLimiter::new(false, u64::MAX, 1.0, limits)
+        };
+        *peer.0.outbound_rate_limiter.lock().await = fresh();
+        let first = request(&peer, coin_id(1));
+        let id = node.receive(coin_id(1)).await?;
+        node.reply(id, coin_id(1)).await?;
+        assert_reply(first, coin_id(1)).await?;
+
+        let pending = request(&peer, coin_id(2));
         assert!(
-            timeout(Duration::from_millis(50), &mut pending)
+            timeout(Duration::from_millis(100), node.receive(coin_id(2)))
                 .await
                 .is_err()
         );
-        *peer.0.outbound_rate_limiter.lock().await =
-            RateLimiter::new(false, 60, 1.0, V2_RATE_LIMITS.clone());
+        *peer.0.outbound_rate_limiter.lock().await = fresh();
         let id = timeout(Duration::from_secs(3), node.receive(coin_id(2))).await??;
         node.reply(id, coin_id(2)).await?;
         assert_reply(pending, coin_id(2)).await

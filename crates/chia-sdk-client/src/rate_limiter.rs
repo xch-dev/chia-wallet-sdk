@@ -191,3 +191,30 @@ fn time() -> u64 {
         .expect("Time went backwards")
         .as_secs()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::V2_RATE_LIMITS;
+
+    #[test]
+    fn scaled_size_budgets_include_the_boundary() {
+        let kind = ProtocolMessageTypes::RequestPeers;
+        for (per_type, combined) in [(62.0, 200.0), (200.0, 62.0)] {
+            let mut limits = V2_RATE_LIMITS.clone();
+            limits.tx.remove(&kind);
+            limits
+                .other
+                .insert(kind, RateLimit::new(10.0, 100.0, Some(per_type)));
+            limits.non_tx_max_total_size = combined;
+            let limiter = RateLimiter::new(false, 60, 0.5, limits);
+            let message = |size| Message {
+                msg_type: kind,
+                id: None,
+                data: vec![0; size].into(),
+            };
+            assert!(!limiter.exceeds_size_limits(&message(31)));
+            assert!(limiter.exceeds_size_limits(&message(32)));
+        }
+    }
+}
