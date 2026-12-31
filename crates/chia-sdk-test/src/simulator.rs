@@ -97,7 +97,10 @@ impl Simulator {
     /// ids, key pairs from [`Simulator::bls`], and header hashes.
     pub fn with_config(config: SimulatorConfig) -> Self {
         Self {
-            data: SimulatorData::new(ChaCha8Rng::seed_from_u64(config.seed), config.timestamp_mode),
+            data: SimulatorData::new(
+                ChaCha8Rng::seed_from_u64(config.seed),
+                config.timestamp_mode,
+            ),
             config,
         }
     }
@@ -151,7 +154,9 @@ impl Simulator {
             || !data.block_timestamps.keys().copied().eq(0..=data.height)
             || data.next_timestamp < data.block_timestamps[&data.height]
         {
-            return Err(bincode::error::DecodeError::Other("missing or inconsistent simulator block timestamps (legacy snapshots are unsupported)"));
+            return Err(bincode::error::DecodeError::Other(
+                "missing or inconsistent simulator block timestamps (legacy snapshots are unsupported)",
+            ));
         }
         Ok(Self { config, data })
     }
@@ -195,7 +200,9 @@ impl Simulator {
     ///
     /// Create a block to make this time effective for subsequent spends.
     pub fn next_timestamp(&self) -> u64 {
-        self.config.timestamp_mode.pending_timestamp(self.data.next_timestamp)
+        self.config
+            .timestamp_mode
+            .pending_timestamp(self.data.next_timestamp)
     }
 
     /// Returns the header hash of the most recent block.
@@ -261,8 +268,7 @@ impl Simulator {
     /// Returns [`SimulatorError::Validation`] with [`ErrorCode::TimestampTooFarInPast`] if `time`
     /// is earlier than the timestamp of the most recent block.
     pub fn set_next_timestamp(&mut self, time: u64) -> Result<(), SimulatorError> {
-        if time < self.timestamp()
-        {
+        if time < self.timestamp() {
             return Err(SimulatorError::Validation(ErrorCode::TimestampTooFarInPast));
         }
         self.data.next_timestamp = time;
@@ -576,7 +582,9 @@ impl Simulator {
         self.data.header_hashes.push(header_hash.into());
         let timestamp = self.next_timestamp();
         self.data.height += 1;
-        self.data.block_timestamps.insert(self.data.height, timestamp);
+        self.data
+            .block_timestamps
+            .insert(self.data.height, timestamp);
         self.data.next_timestamp = self.config.timestamp_mode.next_timestamp(timestamp);
     }
 }

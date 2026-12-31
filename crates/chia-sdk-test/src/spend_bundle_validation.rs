@@ -209,7 +209,8 @@ mod tests {
     use chia_consensus::validation_error::ErrorCode;
     use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend, Program, SpendBundle};
     use chia_sdk_types::conditions::{
-        AssertBeforeHeightAbsolute, AssertHeightAbsolute, AssertHeightRelative, AssertSecondsRelative, AssertSecondsAbsolute, Condition, Conditions, CreateCoin, Memos,
+        AssertBeforeHeightAbsolute, AssertHeightAbsolute, AssertHeightRelative,
+        AssertSecondsAbsolute, AssertSecondsRelative, Condition, Conditions, CreateCoin, Memos,
     };
     use clvmr::NodePtr;
 
@@ -217,7 +218,10 @@ mod tests {
         CoinRecord, ValidationClock, parse_additions, validate_absolute_conditions,
         validate_relative_conditions, validate_reserve_fee,
     };
-    use crate::{FullNodeSimulator, Simulator, SimulatorConfig, TimestampMode, SimulatorError, to_program, to_puzzle};
+    use crate::{
+        FullNodeSimulator, Simulator, SimulatorConfig, SimulatorError, TimestampMode, to_program,
+        to_puzzle,
+    };
 
     fn spend_with_condition(
         coin: Coin,

@@ -16,10 +16,12 @@ impl Simulator {
     }
 
     fn with_clock(timestamp_mode: chia_sdk_test::TimestampMode) -> Result<Self> {
-        Ok(Self(Arc::new(Mutex::new(chia_sdk_test::Simulator::with_config(SimulatorConfig {
-            timestamp_mode,
-            ..Default::default()
-        })))))
+        Ok(Self(Arc::new(Mutex::new(
+            chia_sdk_test::Simulator::with_config(SimulatorConfig {
+                timestamp_mode,
+                ..Default::default()
+            }),
+        ))))
     }
 
     pub fn with_timestamps(start: u64, step: u64) -> Result<Self> {

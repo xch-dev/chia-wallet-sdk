@@ -1535,7 +1535,7 @@ mod tests {
                 "create_precommit",
                 &[user_bls.sk.clone(), minter_bls.sk.clone()],
             )?;
-        sim.create_block();
+            sim.create_block();
 
             // call the 'register' action on CATalog
             slots.sort_unstable_by_key(|slot| slot.info.value);
@@ -2142,7 +2142,7 @@ mod tests {
                 "create_precommit",
                 &[user_bls.sk.clone(), minter_bls.sk.clone()],
             )?;
-        sim.create_block();
+            sim.create_block();
 
             // call the 'register' action on the registry
             slots.sort_unstable_by_key(|a| a.info.value);
