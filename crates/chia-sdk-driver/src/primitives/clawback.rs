@@ -98,6 +98,7 @@ pub struct VersionedBlob {
 ///
 /// // Once the timelock has passed, Bob can claim the coin.
 /// sim.pass_time(100);
+/// sim.create_block();
 /// let clawback_coin = Coin::new(alice.coin.coin_id(), clawback_puzzle_hash, 1);
 /// parsed.claim_coin_spend(ctx, clawback_coin, &StandardLayer::new(bob.pk), Conditions::new())?;
 /// sim.spend_coins(ctx.take(), &[bob.sk])?;
@@ -496,6 +497,8 @@ mod tests {
         let receiver_spend = clawback.receiver_spend(ctx, bob_inner)?;
         ctx.spend(clawback_coin, receiver_spend)?;
 
+        // The timelock is relative to the block the clawback coin was created in.
+        sim.create_block();
         sim.spend_coins(ctx.take(), &[bob.sk])?;
 
         Ok(())
@@ -530,6 +533,8 @@ mod tests {
 
         clawback.claim_coin_spend(ctx, clawback_coin, &bob_p2, Conditions::new())?;
 
+        // The timelock is relative to the block the clawback coin was created in.
+        sim.create_block();
         sim.spend_coins(ctx.take(), &[bob.sk])?;
 
         assert!(

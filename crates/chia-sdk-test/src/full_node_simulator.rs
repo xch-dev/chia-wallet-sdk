@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use bip39::Mnemonic;
 use chia_bls::{SecretKey, master_to_wallet_hardened};
 use chia_protocol::{BlockRecord, Bytes32, ClassgroupElement, Coin};
@@ -146,10 +144,7 @@ impl FullNodeSimulator {
         rng.fill(&mut node_id);
 
         let genesis_height = 1;
-        let genesis_timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let genesis_timestamp = crate::TimestampMode::RealTime.genesis_timestamp();
 
         let genesis_hash = Bytes32::default();
         let prefarm_coins = vec![

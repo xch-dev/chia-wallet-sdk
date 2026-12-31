@@ -81,6 +81,7 @@ function setup(sim: Simulator, clvm: Clvm) {
   );
 
   sim.spendCoins(clvm.coinSpends(), [house.sk]);
+  sim.createBlock(); // Let the locked NFTs mature before the next swap.
 
   return { house, user, fusion, nftA, nftB, locked };
 }
@@ -175,6 +176,7 @@ test("fuses and defuses without an offer file", (t) => {
     nonce,
   );
   sim.spendCoins(clvm.coinSpends(), [user.sk]);
+  sim.createBlock(); // Let the locked NFTs mature before the next swap.
 
   t.truthy(sim.coinState(fused.fusion.coin.coinId()));
   t.deepEqual(fused.unlocked[0].info.p2PuzzleHash, user.puzzleHash);

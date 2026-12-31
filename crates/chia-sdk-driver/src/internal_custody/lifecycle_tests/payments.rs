@@ -13,6 +13,7 @@ fn connected_payment_clawback_refund_absorption_and_completion_race() -> anyhow:
     sim.insert_coin(initial[0].coin);
     sim.create_block();
     sim.pass_time(1000);
+    sim.create_block();
     let facts = *verify_payment(ctx, &p, &initial, &selected, &constants(), 500_000_000)?
         .payment()
         .unwrap();
@@ -27,13 +28,15 @@ fn connected_payment_clawback_refund_absorption_and_completion_race() -> anyhow:
         .is_err()
     );
     let mut completion_branch = sim.clone();
-    completion_branch.pass_time(p.info().payment_clawback);
+    completion_branch.set_next_timestamp(sim.timestamp() + p.info().payment_clawback)?;
+    completion_branch.create_block();
     completion_branch.new_transaction(SpendBundle::new(
         vec![complete.clone()],
         Signature::default(),
     ))?;
     // A cancellation remains valid even after the completion delay has elapsed.
     sim.pass_time(p.info().payment_clawback + 1);
+    sim.create_block();
     let cancel =
         p.payment_clawback_spend(ctx, pending.coin, pending.destination, &selected, true)?;
     let verified = parse_internal_custody_operation(
@@ -64,6 +67,7 @@ fn connected_payment_clawback_refund_absorption_and_completion_race() -> anyhow:
     );
     let proof = child_proof(ctx, &p, initial[0].coin)?;
     sim.pass_time(p.info().withdrawal_timelock);
+    sim.create_block();
     let absorb = p.payment_spends(
         ctx,
         facts.vault_child,
@@ -104,8 +108,10 @@ fn pending_payment_keeps_original_policy_after_the_singleton_rekeys() -> anyhow:
     sim.insert_coin(input[0].coin);
     sim.create_block();
     sim.pass_time(1000);
+    sim.create_block();
     sim.new_transaction(SpendBundle::new(input.clone(), signature(v)))?;
     sim.pass_time(1000);
+    sim.create_block();
     let lineage = child_proof(ctx, &old, input[0].coin)?;
     let rekey = old.start_rekey_spend(
         ctx,
@@ -143,6 +149,7 @@ fn pending_payment_keeps_original_policy_after_the_singleton_rekeys() -> anyhow:
         sign_required(verified.required_signature().unwrap(), &selected),
     ))?;
     sim.pass_time(old.info().rekey_clawback);
+    sim.create_block();
     let lineage = child_proof(ctx, &old, facts.vault_child)?;
     let Proof::Lineage(parent) = lineage else {
         unreachable!()

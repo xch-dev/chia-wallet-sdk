@@ -85,6 +85,9 @@ mod tests;
 ///
 /// sim.spend_coins(ctx.take(), &[house.sk])?;
 ///
+/// // The locked NFT needs one block to mature before the swap.
+/// sim.create_block();
+///
 /// // The user offers side B, and requests side A
 /// let nonce = Offer::nonce(vec![nft_b.coin.coin_id()]);
 /// let hint = ctx.hint(user.puzzle_hash)?;

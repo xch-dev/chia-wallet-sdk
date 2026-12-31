@@ -32,7 +32,7 @@ use data::SimulatorData;
 /// aggregate signature, and timelock conditions. If it is valid, the result is added to a new
 /// block immediately. There is no mempool.
 ///
-/// The chain starts at height 0 with a timestamp of 0. Each new block increments the height by
+/// By default the chain starts at height 0 with a timestamp of 0. Each new block increments the height by
 /// one and the next timestamp by one second. You can move time forward with
 /// [`Simulator::pass_time`] and [`Simulator::set_next_timestamp`], and create an empty block with
 /// [`Simulator::create_block`].
@@ -54,9 +54,6 @@ use data::SimulatorData;
 /// let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
 /// let coin = sim.new_coin(puzzle_hash, 1_000);
 ///
-/// // Confirm the coin in a block so that it has a creation timestamp.
-/// sim.create_block();
-///
 /// // This spend can't be confirmed until 60 seconds after the coin was created.
 /// let solution = to_program((
 ///     AssertSecondsRelative::new(60),
@@ -66,12 +63,13 @@ use data::SimulatorData;
 ///
 /// assert!(sim.spend_coins(vec![coin_spend.clone()], &[]).is_err());
 ///
-/// sim.pass_time(60);
+/// sim.set_next_timestamp(60)?;
+/// sim.create_block();
 /// let updates = sim.spend_coins(vec![coin_spend], &[])?;
 ///
 /// // The updates include the spent coin and the newly created coin.
 /// assert_eq!(updates.len(), 2);
-/// assert_eq!(sim.coin_state(coin.coin_id()).unwrap().spent_height, Some(1));
+/// assert_eq!(sim.coin_state(coin.coin_id()).unwrap().spent_height, Some(2));
 /// assert_eq!(sim.children(coin.coin_id()).len(), 1);
 /// # Ok::<(), anyhow::Error>(())
 /// ```
@@ -99,7 +97,10 @@ impl Simulator {
     /// ids, key pairs from [`Simulator::bls`], and header hashes.
     pub fn with_config(config: SimulatorConfig) -> Self {
         Self {
-            data: SimulatorData::new(ChaCha8Rng::seed_from_u64(config.seed)),
+            data: SimulatorData::new(
+                ChaCha8Rng::seed_from_u64(config.seed),
+                config.timestamp_mode,
+            ),
             config,
         }
     }
@@ -138,7 +139,7 @@ impl Simulator {
     ///
     /// # Errors
     ///
-    /// Returns an error if the bytes aren't a valid `bincode` encoding of the simulator state.
+    /// Returns an error for invalid bytes or legacy snapshots with timestamps indexed one block early.
     #[cfg(feature = "serde")]
     pub fn deserialize_with_config(
         data: &[u8],
@@ -146,6 +147,17 @@ impl Simulator {
     ) -> Result<Self, bincode::error::DecodeError> {
         let data: SimulatorData =
             bincode::serde::decode_from_slice(data, bincode::config::standard())?.0;
+        // Old snapshots recorded block N at N-1 and mixed inserted coins with transaction
+        // outputs at the same height. Their birth times cannot be reconstructed reliably.
+        if data.block_timestamps.len() != data.header_hashes.len()
+            || data.height as usize != data.header_hashes.len().saturating_sub(1)
+            || !data.block_timestamps.keys().copied().eq(0..=data.height)
+            || data.next_timestamp < data.block_timestamps[&data.height]
+        {
+            return Err(bincode::error::DecodeError::Other(
+                "missing or inconsistent simulator block timestamps (legacy snapshots are unsupported)",
+            ));
+        }
         Ok(Self { config, data })
     }
 
@@ -154,7 +166,7 @@ impl Simulator {
     ///
     /// # Errors
     ///
-    /// Returns an error if the bytes aren't a valid `bincode` encoding of the simulator state.
+    /// Returns an error for invalid bytes or legacy snapshots with timestamps indexed one block early.
     #[cfg(feature = "serde")]
     pub fn deserialize(data: &[u8]) -> Result<Self, bincode::error::DecodeError> {
         Self::deserialize_with_config(data, SimulatorConfig::default())
@@ -174,16 +186,23 @@ impl Simulator {
 
     /// Returns the current height, which is the number of blocks created so far.
     ///
-    /// Coins created or spent now are recorded at this height.
+    /// Transactions are included at the following height.
     pub fn height(&self) -> u32 {
         self.data.height
     }
 
+    /// Returns the peak timestamp used to validate absolute and relative time conditions.
+    pub fn timestamp(&self) -> u64 {
+        self.data.block_timestamps[&self.height()]
+    }
+
     /// Returns the timestamp that the next block will have, in seconds.
     ///
-    /// Absolute and relative time conditions are checked against this value.
+    /// Create a block to make this time effective for subsequent spends.
     pub fn next_timestamp(&self) -> u64 {
-        self.data.next_timestamp
+        self.config
+            .timestamp_mode
+            .pending_timestamp(self.data.next_timestamp)
     }
 
     /// Returns the header hash of the most recent block.
@@ -249,11 +268,7 @@ impl Simulator {
     /// Returns [`SimulatorError::Validation`] with [`ErrorCode::TimestampTooFarInPast`] if `time`
     /// is earlier than the timestamp of the most recent block.
     pub fn set_next_timestamp(&mut self, time: u64) -> Result<(), SimulatorError> {
-        if self.data.height > 0
-            && let Some(last_block_timestamp) =
-                self.data.block_timestamps.get(&(self.data.height - 1))
-            && time < *last_block_timestamp
-        {
+        if time < self.timestamp() {
             return Err(SimulatorError::Validation(ErrorCode::TimestampTooFarInPast));
         }
         self.data.next_timestamp = time;
@@ -261,9 +276,9 @@ impl Simulator {
         Ok(())
     }
 
-    /// Moves the timestamp of the next block forward by `time` seconds.
+    /// Moves the timestamp of the next block forward by `time` seconds, saturating at [`u64::MAX`].
     pub fn pass_time(&mut self, time: u64) {
-        self.data.next_timestamp += time;
+        self.data.next_timestamp = self.next_timestamp().saturating_add(time);
     }
 
     /// Hints the coin with id `coin_id` with `hint`, as if it had been created with that memo.
@@ -378,7 +393,7 @@ impl Simulator {
     /// Validates a spend bundle and, if it's valid, adds its result to a new block.
     ///
     /// The bundle is validated with [`SimulatorConfig::constants`] against the current height and
-    /// [`Simulator::next_timestamp`]. This checks the CLVM, cost, aggregate signature, puzzle
+    /// [`Simulator::timestamp`]. This checks the CLVM, cost, aggregate signature, puzzle
     /// hashes, and timelock conditions. Every spent coin must exist and be unspent, unless it is
     /// created in the same bundle. `RESERVE_FEE` conditions are not checked.
     ///
@@ -396,7 +411,7 @@ impl Simulator {
     ) -> Result<IndexMap<Bytes32, CoinState>, SimulatorError> {
         let clock = ValidationClock {
             height: self.data.height,
-            timestamp: self.data.next_timestamp,
+            timestamp: self.timestamp(),
         };
         let validation = validate_conditions(
             &spend_bundle,
@@ -426,7 +441,7 @@ impl Simulator {
                 let coin = addition.coin;
                 added_coins.insert(
                     coin.coin_id(),
-                    CoinState::new(coin, None, Some(self.data.height)),
+                    CoinState::new(coin, None, Some(self.data.height + 1)),
                 );
 
                 let Some(hint) = addition.hint else {
@@ -446,7 +461,7 @@ impl Simulator {
                 .coin_states
                 .get(&spend.coin_id)
                 .copied()
-                .unwrap_or(CoinState::new(coin, None, Some(self.data.height)));
+                .unwrap_or(CoinState::new(coin, None, Some(self.data.height + 1)));
 
             let created_timestamp = coin_state
                 .created_height
@@ -466,7 +481,7 @@ impl Simulator {
 
         // Validate removals.
         for (coin_id, coin_state) in &mut removed_coins {
-            let height = self.data.height;
+            let height = self.data.height + 1;
 
             if !self.data.coin_states.contains_key(coin_id) && !added_coins.contains_key(coin_id) {
                 return Err(SimulatorError::Validation(ErrorCode::UnknownUnspent));
@@ -554,19 +569,19 @@ impl Simulator {
             .collect()
     }
 
-    /// Creates an empty block at the current height and [`Simulator::next_timestamp`].
+    /// Creates an empty block at the next height and [`Simulator::next_timestamp`].
     ///
-    /// This increments the height by one and the next timestamp by one second.
+    /// The following timestamp is scheduled according to [`TimestampMode`].
     pub fn create_block(&mut self) {
         let mut header_hash = [0; 32];
         self.data.rng.fill(&mut header_hash);
         self.data.header_hashes.push(header_hash.into());
+        let timestamp = self.next_timestamp();
+        self.data.height += 1;
         self.data
             .block_timestamps
-            .insert(self.data.height, self.data.next_timestamp);
-
-        self.data.height += 1;
-        self.data.next_timestamp += 1;
+            .insert(self.data.height, timestamp);
+        self.data.next_timestamp = self.config.timestamp_mode.next_timestamp(timestamp);
     }
 }
 
@@ -582,6 +597,28 @@ mod tests {
     use crate::{sign_transaction, to_program, to_puzzle};
 
     use super::*;
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn reject_legacy_timestamp_index() -> anyhow::Result<()> {
+        let mut sim = Simulator::new();
+        sim.set_next_timestamp(50)?;
+        sim.create_block();
+        assert_eq!(Simulator::deserialize(&sim.serialize()?)?.timestamp(), 50);
+        sim.data.block_timestamps = IndexMap::from([(0, 50)]);
+        assert!(Simulator::deserialize(&sim.serialize()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn advancing_time_saturates() {
+        let mut sim = Simulator::new();
+        sim.pass_time(u64::MAX);
+        sim.pass_time(1);
+        sim.create_block();
+        assert_eq!(sim.timestamp(), u64::MAX);
+        assert_eq!(sim.next_timestamp(), u64::MAX);
+    }
 
     #[test]
     fn hint_lookup_skips_missing_coins() {
@@ -622,7 +659,7 @@ mod tests {
         sim.spend_coins(coin_spends, &[alice.sk])?;
         assert_eq!(
             sim.coin_state(coin.coin_id()).unwrap().spent_height,
-            Some(0)
+            Some(1)
         );
 
         Ok(())
@@ -660,7 +697,7 @@ mod tests {
         sim.new_transaction(spend(coin))?;
         assert_eq!(
             sim.coin_state(coin.coin_id()).unwrap().spent_height,
-            Some(0)
+            Some(1)
         );
 
         Ok(())

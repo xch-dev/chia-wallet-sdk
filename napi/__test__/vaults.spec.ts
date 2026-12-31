@@ -597,7 +597,12 @@ test("single signer recovery vault", (t) => {
   mips.timelock(1n);
   mips.spendVault(vault);
 
-  sim.spendCoins(clvm.coinSpends(), []);
+  const recoverySpends = clvm.coinSpends();
+  t.throws(() => sim.spendCoins(recoverySpends, []), {
+    message: /AssertSecondsRelativeFailed/,
+  });
+  sim.createBlock();
+  sim.spendCoins(recoverySpends, []);
 
   // Make sure the vault is spendable after recovery
   vault = vault.child(oldCustodyHash, vault.coin.amount);

@@ -15,6 +15,23 @@ impl Simulator {
         Ok(Self::default())
     }
 
+    fn with_clock(timestamp_mode: chia_sdk_test::TimestampMode) -> Result<Self> {
+        Ok(Self(Arc::new(Mutex::new(
+            chia_sdk_test::Simulator::with_config(SimulatorConfig {
+                timestamp_mode,
+                ..Default::default()
+            }),
+        ))))
+    }
+
+    pub fn with_timestamps(start: u64, step: u64) -> Result<Self> {
+        Self::with_clock(chia_sdk_test::TimestampMode::Increment { start, step })
+    }
+
+    pub fn with_real_time() -> Result<Self> {
+        Self::with_clock(chia_sdk_test::TimestampMode::RealTime)
+    }
+
     pub fn with_seed(seed: u64) -> Result<Self> {
         Ok(Self(Arc::new(Mutex::new(
             chia_sdk_test::Simulator::with_config(SimulatorConfig {
@@ -45,6 +62,10 @@ impl Simulator {
     /// The `AGG_SIG_*` additional data that BLS signatures for this simulator must be made with.
     pub fn agg_sig_constants(&self) -> Result<AggSigConstants> {
         Ok(AggSigConstants(self.0.lock().unwrap().agg_sig_constants()))
+    }
+
+    pub fn timestamp(&self) -> Result<u64> {
+        Ok(self.0.lock().unwrap().timestamp())
     }
 
     pub fn height(&self) -> Result<u32> {

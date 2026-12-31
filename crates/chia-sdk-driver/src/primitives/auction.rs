@@ -139,6 +139,7 @@ mod tests;
 ///
 /// // After the end time, anyone can end the auction and unlock the NFT to the winner
 /// sim.set_next_timestamp(1_000)?;
+/// sim.create_block();
 ///
 /// let end_action = auction.end_action_spend(&mut ctx, &nft)?;
 /// let nft = auction.unlock_nft(&mut ctx, &nft)?;

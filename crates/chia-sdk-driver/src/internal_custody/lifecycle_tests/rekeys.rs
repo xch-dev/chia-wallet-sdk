@@ -21,6 +21,7 @@ fn connected_rekeys_cancel_or_finish_then_use_replacement_policy() -> anyhow::Re
                 .is_err()
         );
         sim.pass_time(1000);
+        sim.create_block();
         let verified = parse_internal_custody_operation(
             ctx,
             &old,
@@ -86,6 +87,7 @@ fn connected_rekeys_cancel_or_finish_then_use_replacement_policy() -> anyhow::Re
                 .is_err()
         );
         sim.pass_time(old.info().rekey_clawback);
+        sim.create_block();
         assert!(
             cancelled
                 .new_transaction(SpendBundle::new(finish.to_vec(), Signature::default()))
@@ -112,6 +114,7 @@ fn connected_rekeys_cancel_or_finish_then_use_replacement_policy() -> anyhow::Re
                 .is_err()
         );
         sim.pass_time(new.info().withdrawal_timelock);
+        sim.create_block();
         let selected: Vec<_> = new.keys()[..2].to_vec();
         let proof = child_proof(ctx, &old, vault_child)?;
         let payment = new.payment_spends(
@@ -160,6 +163,7 @@ fn launch_absorb_lock_resume_and_pay_at_the_higher_security_level() -> anyhow::R
     launch.push(CoinSpend::new(funding, reveal, to_program(conditions)?));
     sim.new_transaction(SpendBundle::new(launch, Signature::default()))?;
     sim.pass_time(p.info().withdrawal_timelock);
+    sim.create_block();
     let proof = Proof::Eve(chia_puzzle_types::EveProof {
         parent_parent_coin_info: launcher_coin.parent_coin_info,
         parent_amount: launcher_coin.amount,
@@ -243,6 +247,7 @@ fn launch_absorb_lock_resume_and_pay_at_the_higher_security_level() -> anyhow::R
     )?;
     sim.new_transaction(SpendBundle::new(resumed.to_vec(), Signature::default()))?;
     sim.pass_time(next.info().withdrawal_timelock);
+    sim.create_block();
     let proof = child_proof(ctx, &p, intermediate_singleton)?;
     let withdrawal = Some(InternalCustodyWithdrawal {
         amount: 100,
@@ -306,8 +311,10 @@ fn rekey_completion_uses_the_latest_singleton_and_original_pending_lineage() -> 
     sim.insert_coin(input[0].coin);
     sim.create_block();
     sim.pass_time(1000);
+    sim.create_block();
     sim.new_transaction(SpendBundle::new(input.clone(), signature(v)))?;
     sim.pass_time(1000);
+    sim.create_block();
     let original_lineage = child_proof(ctx, &old, input[0].coin)?;
     let payment = old.payment_spends(
         ctx,
@@ -396,6 +403,7 @@ fn extended_recovery_can_complete_or_be_vetoed_by_a_normal_quorum() -> anyhow::R
     sim.insert_coin(input[0].coin);
     sim.create_block();
     sim.pass_time(1000);
+    sim.create_block();
     sim.new_transaction(SpendBundle::new(input, signature(start)))?;
     let mut cancelled = sim.clone();
     let normal = keys(operation("normal-rekey"));
@@ -424,6 +432,7 @@ fn extended_recovery_can_complete_or_be_vetoed_by_a_normal_quorum() -> anyhow::R
             .is_err()
     );
     sim.pass_time(old.info().rekey_clawback);
+    sim.create_block();
     assert!(
         cancelled
             .new_transaction(SpendBundle::new(finish.clone(), Signature::default()))
