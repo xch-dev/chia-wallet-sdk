@@ -1692,24 +1692,28 @@ fn test_offer_singletons_share_budget(
     #[case] spend: fn(&mut SpendContext, NodePtr) -> anyhow::Result<ParentSpend>,
 ) -> anyhow::Result<()> {
     let mut ctx = SpendContext::new();
-    let conditions = Conditions::new().create_coin(SETTLEMENT, 1, Memos::None);
-    let puzzle = costly_puzzle(&mut ctx, conditions, block_cost() / 10 * 6)?;
+    let mut make_spend = |destination| -> anyhow::Result<CoinSpend> {
+        let conditions = Conditions::new().create_coin(destination, 1, Memos::None);
+        let puzzle = costly_puzzle(&mut ctx, conditions, block_cost() / 10 * 6)?;
+        let (coin, puzzle, solution) = spend(&mut ctx, puzzle)?;
+        Ok(CoinSpend::new(
+            coin,
+            ctx.serialize(&puzzle.ptr())?,
+            ctx.serialize(&solution)?,
+        ))
+    };
 
-    let (coin, puzzle, solution) = spend(&mut ctx, puzzle)?;
-    let coin_spend = CoinSpend::new(
-        coin,
-        ctx.serialize(&puzzle.ptr())?,
-        ctx.serialize(&solution)?,
-    );
-
-    let one = [coin_spend.clone()];
+    // Only one spend should offer this launcher, so a duplicate can't mask budget exhaustion.
+    let other = make_spend(Bytes32::default())?;
+    let one = [make_spend(SETTLEMENT)?];
     let (coins, _) = parse_offer_coins(&mut ctx, &one, 2 * block_cost())?;
     assert_eq!(
         coins.nfts.len() + coins.options.len() + coins.metadata_singletons.len(),
         1
     );
 
-    let both = [coin_spend.clone(), coin_spend];
+    let [offered] = one;
+    let both = [other, offered];
     assert!(matches!(
         parse_offer_coins(&mut ctx, &both, 2 * block_cost()),
         Err(DriverError::CostBudgetExceeded)

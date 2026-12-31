@@ -1244,14 +1244,17 @@ mod tests {
 
         let mut nft = outputs.nfts[&Id::New(0)];
         let mut option = outputs.options[&Id::New(1)];
-        for nonce in 1..=3 {
-            let spend = SettlementLayer.construct_spend(
-                &mut ctx,
+        let payment = |ctx: &mut SpendContext, nonce| {
+            SettlementLayer.construct_spend(
+                ctx,
                 SettlementPaymentsSolution::new(vec![NotarizedPayment::new(
                     Bytes32::new([nonce; 32]),
                     vec![Payment::new(settlement, 1, Memos::None)],
                 )]),
-            )?;
+            )
+        };
+        for nonce in 1..=3 {
+            let spend = payment(&mut ctx, nonce)?;
             nft = nft.spend(&mut ctx, spend)?;
             option = option.spend(&mut ctx, spend)?.unwrap();
         }
@@ -1279,6 +1282,23 @@ mod tests {
                     AssetInfo::new()
                 ),
                 Err(DriverError::ConflictingOfferInputs)
+            ));
+        }
+
+        // Conflicting asset details still take precedence over the duplicate launcher.
+        let spend = payment(&mut ctx, 4)?;
+        nft.info.royalty_basis_points = 100;
+        nft.coin.puzzle_hash = nft.info.puzzle_hash().into();
+        let _ = nft.spend(&mut ctx, spend)?;
+        option.info.underlying_coin_id = Bytes32::default();
+        option.coin.puzzle_hash = option.info.puzzle_hash().into();
+        let _ = option.spend(&mut ctx, spend)?;
+        for extra in ctx.take() {
+            let mut broken = bundle.clone();
+            broken.coin_spends.push(extra);
+            assert!(matches!(
+                Offer::from_spend_bundle(&mut ctx, &broken),
+                Err(DriverError::IncompatibleAssetInfo)
             ));
         }
         Ok(())
