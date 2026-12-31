@@ -209,7 +209,7 @@ mod tests {
     use chia_consensus::validation_error::ErrorCode;
     use chia_protocol::{Bytes, Bytes32, Coin, CoinSpend, Program, SpendBundle};
     use chia_sdk_types::conditions::{
-        AssertBeforeHeightAbsolute, AssertHeightAbsolute, Condition, Conditions, CreateCoin, Memos,
+        AssertBeforeHeightAbsolute, AssertHeightAbsolute, AssertHeightRelative, AssertSecondsRelative, AssertSecondsAbsolute, Condition, Conditions, CreateCoin, Memos,
     };
     use clvmr::NodePtr;
 
@@ -217,7 +217,7 @@ mod tests {
         CoinRecord, ValidationClock, parse_additions, validate_absolute_conditions,
         validate_relative_conditions, validate_reserve_fee,
     };
-    use crate::{FullNodeSimulator, Simulator, SimulatorError, to_program, to_puzzle};
+    use crate::{FullNodeSimulator, Simulator, SimulatorConfig, TimestampMode, SimulatorError, to_program, to_puzzle};
 
     fn spend_with_condition(
         coin: Coin,
@@ -308,6 +308,102 @@ mod tests {
                 ErrorCode::AssertBeforeHeightAbsoluteFailed
             ))
         ));
+
+        Ok(())
+    }
+
+    fn assert_validation_error<T: std::fmt::Debug>(
+        result: Result<T, SimulatorError>,
+        expected: ErrorCode,
+    ) {
+        match result {
+            Err(SimulatorError::Validation(error)) => assert_eq!(error, expected),
+            other => panic!("expected {expected:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn legacy_simulator_validates_time_locks_against_peak() -> anyhow::Result<()> {
+        let (puzzle_hash, puzzle_reveal) = to_puzzle(1)?;
+        let cases: [(Condition<NodePtr>, ErrorCode); 2] = [
+            (
+                AssertHeightRelative::new(1).into(),
+                ErrorCode::AssertHeightRelativeFailed,
+            ),
+            (
+                AssertSecondsRelative::new(1).into(),
+                ErrorCode::AssertSecondsRelativeFailed,
+            ),
+        ];
+
+        for (condition, expected) in cases {
+            let mut sim = Simulator::new();
+            let coin = sim.new_coin(puzzle_hash, 100);
+            let bundle = spend_with_condition(
+                coin,
+                puzzle_reveal.clone(),
+                puzzle_hash,
+                AssertHeightAbsolute::new(0).into(),
+            )?;
+            sim.new_transaction(bundle)?;
+
+            // The child is confirmed in the peak block, so the lock can't pass until the next one.
+            let child = Coin::new(coin.coin_id(), puzzle_hash, coin.amount - 1);
+            let bundle =
+                spend_with_condition(child, puzzle_reveal.clone(), puzzle_hash, condition)?;
+            assert_validation_error(sim.new_transaction(bundle.clone()), expected);
+
+            sim.create_block();
+            sim.new_transaction(bundle)?;
+        }
+
+        let mut sim = Simulator::new();
+        let coin = sim.new_coin(puzzle_hash, 100);
+        sim.set_next_timestamp(100)?;
+        let bundle = spend_with_condition(
+            coin,
+            puzzle_reveal,
+            puzzle_hash,
+            AssertSecondsAbsolute::new(100).into(),
+        )?;
+        assert_validation_error(
+            sim.new_transaction(bundle.clone()),
+            ErrorCode::AssertSecondsAbsoluteFailed,
+        );
+
+        sim.create_block();
+        assert_eq!(sim.timestamp(), 100);
+        sim.new_transaction(bundle)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_simulator_uses_timestamp_mode() -> anyhow::Result<()> {
+        let mut sim = Simulator::with_config(SimulatorConfig {
+            timestamp_mode: TimestampMode::Increment {
+                start: 1000,
+                step: 10,
+            },
+            ..Default::default()
+        });
+        assert_eq!(sim.timestamp(), 1000);
+        assert_eq!(sim.next_timestamp(), 1010);
+        sim.create_block();
+        assert_eq!(sim.timestamp(), 1010);
+        assert_eq!(sim.next_timestamp(), 1020);
+
+        let mut sim = Simulator::with_config(SimulatorConfig {
+            timestamp_mode: TimestampMode::Fixed(500),
+            ..Default::default()
+        });
+        sim.create_block();
+        assert_eq!(sim.timestamp(), 500);
+        sim.pass_time(5);
+        sim.create_block();
+        assert_eq!(sim.timestamp(), 505);
+        assert_eq!(sim.next_timestamp(), 505);
+        assert!(sim.set_next_timestamp(504).is_err());
 
         Ok(())
     }

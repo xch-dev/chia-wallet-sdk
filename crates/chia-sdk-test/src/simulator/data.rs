@@ -16,15 +16,16 @@ pub struct SimulatorData {
 }
 
 impl SimulatorData {
-    pub(crate) fn new(rng: ChaCha8Rng) -> Self {
+    pub(crate) fn new(rng: ChaCha8Rng, mode: super::TimestampMode) -> Self {
+        let genesis = mode.genesis_timestamp();
         Self {
             rng,
             height: 0,
-            next_timestamp: 0,
+            next_timestamp: mode.next_timestamp(genesis),
             header_hashes: vec![Bytes32::default()],
             coin_states: IndexMap::new(),
             coin_spends: IndexMap::new(),
-            block_timestamps: IndexMap::new(),
+            block_timestamps: IndexMap::from([(0, genesis)]),
             hinted_coins: IndexMap::new(),
         }
     }

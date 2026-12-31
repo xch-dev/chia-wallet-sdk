@@ -327,6 +327,7 @@ fn python_higher_threshold_recoveries_match_bytes_signatures_and_consensus() -> 
             }
             sim.create_block();
             sim.pass_time(1000);
+            sim.create_block();
             sim.new_transaction(SpendBundle::new(input, signature(v)))?;
         }
     }

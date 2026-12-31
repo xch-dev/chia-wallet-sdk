@@ -546,6 +546,7 @@ fn test_clear_signing_finish_recovery(
     );
 
     sim.pass_time(recovering.timelock);
+    sim.create_block();
     let coin_states = sim.new_transaction(spend_bundle)?;
 
     // The vault is recreated with the recovered custody.

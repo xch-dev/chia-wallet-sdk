@@ -5,6 +5,16 @@
       "new": {
         "type": "constructor"
       },
+      "with_timestamps": {
+        "type": "factory",
+        "args": {
+          "start": "u64",
+          "step": "u64"
+        }
+      },
+      "with_real_time": {
+        "type": "factory"
+      },
       "with_seed": {
         "type": "factory",
         "args": {
@@ -22,6 +32,9 @@
       },
       "agg_sig_constants": {
         "return": "AggSigConstants"
+      },
+      "timestamp": {
+        "return": "u64"
       },
       "height": {
         "return": "u32"

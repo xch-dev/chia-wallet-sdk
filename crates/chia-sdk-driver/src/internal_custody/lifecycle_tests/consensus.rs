@@ -18,6 +18,7 @@ fn independent_consensus_accepts_every_reference_operation_and_staged_lock() -> 
         }
         sim.create_block();
         sim.pass_time(1000);
+        sim.create_block();
         if v["name"] == "lock" {
             assert!(
                 sim.new_transaction(SpendBundle::new(input.clone(), signature(v)))
@@ -65,6 +66,7 @@ fn cli_fee_announcement_binds_an_independent_fee_sponsor() -> anyhow::Result<()>
         let fee = CoinSpend::new(sponsor, reveal, to_program(conditions)?);
         sim.create_block();
         sim.pass_time(1000);
+        sim.create_block();
         assert!(
             sim.new_transaction(SpendBundle::new(vec![fee.clone()], Signature::default()))
                 .is_err()
@@ -104,14 +106,15 @@ fn relative_time_boundaries_reject_early_and_accept_at_the_deadline() -> anyhow:
         for spend in &input {
             sim.insert_coin(spend.coin);
         }
-        sim.create_block();
         sim.set_next_timestamp(delay - 1)?;
+        sim.create_block();
         assert!(
             sim.new_transaction(SpendBundle::new(input.clone(), signature(v)))
                 .is_err(),
             "{name} accepted early"
         );
         sim.set_next_timestamp(delay)?;
+        sim.create_block();
         sim.new_transaction(SpendBundle::new(input, signature(v)))
             .map_err(|e| anyhow::anyhow!("{name} at deadline: {e:?}"))?;
     }

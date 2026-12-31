@@ -98,6 +98,7 @@ fn fixture(a_count: usize, b_count: usize, royalty_basis_points: u16) -> Result<
         .collect::<Result<_, _>>()?;
 
     sim.spend_coins(ctx.take(), std::slice::from_ref(&house.sk))?;
+    sim.create_block(); // Locked NFTs require one block before the next swap.
 
     Ok(Fixture {
         sim,
@@ -206,6 +207,7 @@ fn take(
     coin_spends: Vec<CoinSpend>,
 ) -> Result<(), SimulatorError> {
     sim.new_transaction(offer.take(SpendBundle::new(coin_spends, Signature::default())))?;
+    sim.create_block(); // Locked NFTs require one block before the next swap.
     Ok(())
 }
 
@@ -451,6 +453,7 @@ fn test_swap_nft_with_assigned_owner() -> Result<()> {
     let locked = nft_a.transfer(ctx, &p2, fusion.info.p2_puzzle_hash(), Conditions::new())?;
     assert!(locked.info.current_owner.is_some());
     sim.spend_coins(ctx.take(), std::slice::from_ref(&house.sk))?;
+    sim.create_block(); // Locked NFTs require one block before the next swap.
 
     // The maker's assertion would be for the NFT without an owner, so an offer can't be taken
     let offer = make_offer(ctx, &user, &side_b, &[locked], user.puzzle_hash)?;
@@ -521,6 +524,7 @@ fn test_lock_nft_removes_owner() -> Result<()> {
     let locked = fusion.lock_nft(ctx, nft_a, &p2, Conditions::new())?;
     assert_eq!(locked.info.current_owner, None);
     sim.spend_coins(ctx.take(), std::slice::from_ref(&house.sk))?;
+    sim.create_block(); // Locked NFTs require one block before the next swap.
 
     let offer = make_offer(ctx, &user, &side_b, &[locked], user.puzzle_hash)?;
     let swap = fusion.take_offer(ctx, &offer, &[locked])?;
@@ -561,6 +565,7 @@ fn test_hints_and_parsing() -> Result<()> {
         Conditions::new(),
     )?;
     sim.spend_coins(ctx.take(), std::slice::from_ref(&house.sk))?;
+    sim.create_block(); // Locked NFTs require one block before the next swap.
 
     // The launcher is hinted, and it can be parsed to recover the fusion and its sides
     let launcher_id = fusion.info.launcher_id;

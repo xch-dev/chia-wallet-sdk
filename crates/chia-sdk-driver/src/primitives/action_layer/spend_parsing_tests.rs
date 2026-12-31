@@ -1210,6 +1210,7 @@ fn test_mempool_item_with_odd_reserve_solution() -> anyhow::Result<()> {
             sim.insert_coin(coin);
         }
         sim.set_next_timestamp(FIRST_EPOCH + 30)?;
+        sim.create_block();
         anyhow::Ok(sim)
     };
     simulator()?.spend_coins(spends.clone(), &[])?;
@@ -2782,6 +2783,7 @@ fn test_actual_slots_after_several_spends(
     let ctx = &mut SpendContext::new();
     let mut sim = Simulator::new();
     sim.set_next_timestamp(FIRST_EPOCH + 50)?;
+    sim.create_block();
 
     let parent = active_distributor(CAT_STAKING);
     let slot = parent.created_slot_value_to_slot(
@@ -2912,6 +2914,7 @@ fn test_actual_reward_slot_after_several_spends() -> anyhow::Result<()> {
     let ctx = &mut SpendContext::new();
     let mut sim = Simulator::new();
     sim.set_next_timestamp(FIRST_EPOCH + 50)?;
+    sim.create_block();
 
     let (mut distributor, slot) = reward_distributor(MANAGED);
     let constants = distributor.info.constants;
@@ -3003,6 +3006,7 @@ fn test_mempool_item_with_unusual_cats(#[values(1, 2)] hidden: u8) -> anyhow::Re
     let ctx = &mut SpendContext::new();
     let mut sim = Simulator::new();
     sim.set_next_timestamp(FIRST_EPOCH + 50)?;
+    sim.create_block();
 
     let parent = active_distributor(MANAGED);
     let mut distributor = parent.child(parent.info.state);

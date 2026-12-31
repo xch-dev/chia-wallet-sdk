@@ -422,6 +422,7 @@ fn absorption_and_claim_only_pass_independent_consensus() -> anyhow::Result<()> 
         deposits.sort_by_key(Coin::coin_id);
         sim.create_block();
         sim.pass_time(policy.info().withdrawal_timelock + 1);
+        sim.create_block();
         let withdrawal = (outgoing > 0).then_some(crate::InternalCustodyWithdrawal {
             amount: outgoing,
             destination: [9; 32].into(),
@@ -487,6 +488,7 @@ fn absorption_and_claim_only_pass_independent_consensus() -> anyhow::Result<()> 
                 .is_err()
             );
             sim.pass_time(facts.clawback_seconds + 1);
+            sim.create_block();
             sim.new_transaction(SpendBundle::new(vec![complete], Signature::default()))?;
             let payout = Coin::new(pending.coin.coin_id(), pending.destination, outgoing);
             assert!(

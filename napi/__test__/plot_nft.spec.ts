@@ -208,6 +208,7 @@ test("delayed claim", (t) => {
   t.throws(() => sim.spendCoins(clvm.coinSpends(), []));
 
   sim.passTime(DELAY);
+  sim.createBlock();
   const swept = plotNft.info.claimDelayed(clvm, coin);
   sim.spendCoins(clvm.coinSpends(), []);
 

@@ -689,17 +689,19 @@ fn test_delayed_claim() -> anyhow::Result<()> {
 
     // An ordinary payment to the address can't be absorbed, so this is the only way to spend it
     let coin = t.sim.new_coin(plot_nft.info.p2_puzzle_hash().into(), 1234);
-    let created_timestamp = t.sim.next_timestamp();
+    let created_timestamp = t.sim.timestamp();
     t.sim.create_block();
 
     let _ = plot_nft.info.claim_delayed(&mut t.ctx, coin)?;
     assert_failed(t.push(), ErrorCode::AssertSecondsRelativeFailed);
 
     t.sim.set_next_timestamp(created_timestamp + DELAY - 1)?;
+    t.sim.create_block();
     let _ = plot_nft.info.claim_delayed(&mut t.ctx, coin)?;
     assert_failed(t.push(), ErrorCode::AssertSecondsRelativeFailed);
 
     t.sim.set_next_timestamp(created_timestamp + DELAY)?;
+    t.sim.create_block();
     let swept = plot_nft.info.claim_delayed(&mut t.ctx, coin)?;
     t.sim.spend_coins(t.ctx.take(), &[])?;
     assert_eq!(swept.puzzle_hash, DELAYED);

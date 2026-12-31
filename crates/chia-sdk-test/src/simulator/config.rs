@@ -1,3 +1,5 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use chia_consensus::consensus_constants::ConsensusConstants;
 use chia_sdk_types::TESTNET11_CONSTANTS;
 
@@ -21,11 +23,7 @@ pub struct SimulatorConfig {
     /// The seed for the random number generator used for coin parent ids, key pairs, and header
     /// hashes. Defaults to `1337`.
     pub seed: u64,
-    /// The intended timestamp behavior. Defaults to [`TimestampMode::Increment`] starting at 0
-    /// with a step of 1.
-    ///
-    /// This field is currently not read by the [`Simulator`](crate::Simulator), which always
-    /// starts at timestamp 0 and increments by one second per block.
+    /// Block timestamps, starting at genesis. Defaults to 0 with a step of 1.
     pub timestamp_mode: TimestampMode,
     /// Whether to save the coin spends of each transaction, so they can be looked up with methods
     /// like [`Simulator::coin_spend`](crate::Simulator::coin_spend). Defaults to `true`.
@@ -75,10 +73,10 @@ impl Default for SimulatorConfig {
 
 /// How block timestamps should advance, as configured by [`SimulatorConfig::timestamp_mode`].
 ///
-/// This setting is currently not read by the [`Simulator`](crate::Simulator).
+/// Manual time changes apply to the next block and subsequent increments start there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimestampMode {
-    /// Every block has the same timestamp.
+    /// Time stays at this value until manually advanced.
     Fixed(u64),
     /// Timestamps start at a value and increase by a fixed amount each block. This is the default,
     /// with `start: 0` and `step: 1`.
@@ -96,4 +94,37 @@ impl Default for TimestampMode {
     fn default() -> Self {
         Self::Increment { start: 0, step: 1 }
     }
+}
+
+impl TimestampMode {
+    pub(crate) fn genesis_timestamp(self) -> u64 {
+        match self {
+            Self::Fixed(timestamp) => timestamp,
+            Self::Increment { start, .. } => start,
+            Self::RealTime => now(),
+        }
+    }
+
+    /// The timestamp a block created now would have, given the timestamp scheduled for it.
+    pub(crate) fn pending_timestamp(self, scheduled: u64) -> u64 {
+        match self {
+            Self::Fixed(_) | Self::Increment { .. } => scheduled,
+            Self::RealTime => now().max(scheduled),
+        }
+    }
+
+    pub(crate) fn next_timestamp(self, previous: u64) -> u64 {
+        match self {
+            Self::Fixed(_) => previous,
+            Self::Increment { step, .. } => previous.saturating_add(step),
+            Self::RealTime => now().max(previous),
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
