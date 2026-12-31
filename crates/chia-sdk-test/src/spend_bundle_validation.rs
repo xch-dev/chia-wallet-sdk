@@ -399,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_simulator_uses_timestamp_mode() -> anyhow::Result<()> {
+    fn legacy_simulator_uses_timestamp_mode() {
         let mut sim = Simulator::with_config(SimulatorConfig {
             timestamp_mode: TimestampMode::Increment {
                 start: 1000,
@@ -424,8 +424,6 @@ mod tests {
         assert_eq!(sim.timestamp(), 505);
         assert_eq!(sim.next_timestamp(), 505);
         assert!(sim.set_next_timestamp(504).is_err());
-
-        Ok(())
     }
 
     #[test]
