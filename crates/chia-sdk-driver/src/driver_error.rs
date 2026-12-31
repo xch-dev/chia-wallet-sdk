@@ -406,7 +406,7 @@ pub enum DriverError {
     #[error("missing required singleton asset info")]
     MissingAssetInfo,
 
-    /// Offers being combined both offer the same coin or singleton.
+    /// The same coin or singleton is offered more than once.
     #[error("conflicting inputs in offers")]
     ConflictingOfferInputs,
 

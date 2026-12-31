@@ -1209,6 +1209,82 @@ mod tests {
     }
 
     #[test]
+    fn test_duplicate_offered_launchers() -> anyhow::Result<()> {
+        use crate::{OptionType, SettlementLayer};
+
+        let mut sim = Simulator::new();
+        let mut ctx = SpendContext::new();
+        let alice = sim.bls(3);
+        let settlement = SETTLEMENT_PAYMENT_HASH.into();
+        let mut spends = Spends::new(alice.puzzle_hash);
+        spends.add(alice.coin);
+        let deltas = spends.apply(
+            &mut ctx,
+            &[
+                Action::mint_empty_royalty_nft(alice.puzzle_hash, 0),
+                Action::mint_option(
+                    alice.puzzle_hash,
+                    100,
+                    Id::Xch,
+                    1,
+                    OptionType::Xch { amount: 1 },
+                    1,
+                ),
+                Action::send(Id::New(0), settlement, 1, Memos::None),
+                Action::send(Id::New(1), settlement, 1, Memos::None),
+            ],
+        )?;
+        let outputs = spends.finish_with_keys(
+            &mut ctx,
+            &deltas,
+            Relation::AssertConcurrent,
+            &indexmap! { alice.puzzle_hash => alice.pk },
+        )?;
+        sim.spend_coins(ctx.take(), &[alice.sk])?;
+
+        let mut nft = outputs.nfts[&Id::New(0)];
+        let mut option = outputs.options[&Id::New(1)];
+        for nonce in 1..=3 {
+            let spend = SettlementLayer.construct_spend(
+                &mut ctx,
+                SettlementPaymentsSolution::new(vec![NotarizedPayment::new(
+                    Bytes32::new([nonce; 32]),
+                    vec![Payment::new(settlement, 1, Memos::None)],
+                )]),
+            )?;
+            nft = nft.spend(&mut ctx, spend)?;
+            option = option.spend(&mut ctx, spend)?.unwrap();
+        }
+
+        let bundle = SpendBundle::new(ctx.take(), Signature::default());
+        sim.new_transaction(bundle.clone())?;
+        let offer = Offer::from_spend_bundle(&mut ctx, &bundle)?;
+        let coins = offer.offered_coins();
+        assert_eq!(coins.nfts[&nft.info.launcher_id].coin, nft.coin);
+        assert_eq!(coins.options[&option.info.launcher_id].coin, option.coin);
+
+        // Removing either middle spend leaves two settlement coins for that launcher.
+        for index in [2, 3] {
+            let mut broken = bundle.clone();
+            broken.coin_spends.remove(index);
+            assert!(matches!(
+                Offer::from_spend_bundle(&mut ctx, &broken),
+                Err(DriverError::ConflictingOfferInputs)
+            ));
+            assert!(matches!(
+                Offer::from_input_spend_bundle(
+                    &mut ctx,
+                    broken,
+                    RequestedPayments::new(),
+                    AssetInfo::new()
+                ),
+                Err(DriverError::ConflictingOfferInputs)
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn test_offer_nft_for_nft() -> anyhow::Result<()> {
         let mut sim = Simulator::new();
         let mut ctx = SpendContext::new();
