@@ -12,6 +12,10 @@ use std::{
 
 fn server(response: &'static str) -> (String, String) {
     let mut params = CertificateParams::default();
+    // OpenSSL treats a leaf with the same subject and issuer as self-signed.
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "RPC test CA");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let key = KeyPair::generate().unwrap();
     let ca = params.self_signed(&key).unwrap();
