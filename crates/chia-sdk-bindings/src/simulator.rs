@@ -47,6 +47,11 @@ impl Simulator {
         Ok(AggSigConstants(self.0.lock().unwrap().agg_sig_constants()))
     }
 
+    pub fn set_mempool_mode(&self, enabled: bool) -> Result<()> {
+        self.0.lock().unwrap().set_mempool_mode(enabled);
+        Ok(())
+    }
+
     pub fn height(&self) -> Result<u32> {
         Ok(self.0.lock().unwrap().height())
     }

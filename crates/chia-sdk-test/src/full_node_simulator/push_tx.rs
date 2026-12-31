@@ -215,7 +215,7 @@ impl FullNodeSimulator {
                 continue;
             }
 
-            let validated = self.validate_bundle(spend_bundle)?;
+            let validated = self.validate_submission(spend_bundle)?;
             if self.mempool_rejects(&validated) {
                 match self.fast_forward_mempool_spends(&validated) {
                     FastForwardResult::Rewritten(rewritten) => {
