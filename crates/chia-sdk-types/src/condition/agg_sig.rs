@@ -1,14 +1,14 @@
 use chia_bls::PublicKey;
 use chia_protocol::Bytes;
-use clvm_traits::{FromClvm, ToClvm};
+use clvm_traits::{ClvmDecoder, FromClvm, FromClvmError, ToClvm};
 
-use super::Condition;
+use super::{Canonical, Condition};
 
 /// The kind of an `AGG_SIG_*` condition, which decides what is appended to the message
 /// before it's signed.
 ///
 /// The discriminant of each variant is the condition's opcode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ToClvm, FromClvm, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ToClvm, Hash)]
 #[repr(u8)]
 #[clvm(atom)]
 pub enum AggSigKind {
@@ -35,6 +35,27 @@ pub enum AggSigKind {
     Unsafe = 49,
     /// `AGG_SIG_ME`, which appends the coin id. See [`AggSigMe`](super::conditions::AggSigMe).
     Me = 50,
+}
+
+/// The opcode is only matched by its exact encoding, like consensus does, so this can't be derived.
+impl<D: ClvmDecoder> FromClvm<D> for AggSigKind {
+    fn from_clvm(decoder: &D, node: D::Node) -> Result<Self, FromClvmError> {
+        let Canonical(opcode) = Canonical::<u8>::from_clvm(decoder, node)?;
+
+        [
+            Self::Parent,
+            Self::Puzzle,
+            Self::Amount,
+            Self::PuzzleAmount,
+            Self::ParentAmount,
+            Self::ParentPuzzle,
+            Self::Unsafe,
+            Self::Me,
+        ]
+        .into_iter()
+        .find(|kind| *kind as u8 == opcode)
+        .ok_or_else(|| FromClvmError::Custom(format!("unknown AGG_SIG opcode {opcode}")))
+    }
 }
 
 /// Any of the `AGG_SIG_*` conditions, with the kind stored as a field instead of in the type.

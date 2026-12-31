@@ -46,7 +46,9 @@ use impl_conditions::impl_conditions;
 /// - `field: Type if value` is a constant (such as the opcode) that's checked when parsing and
 ///   isn't stored in the struct. It only matches the canonical encoding of the value, since
 ///   consensus and puzzles compare constants by their exact bytes.
-/// - `...field: Type` captures the rest of the list.
+/// - `...field: Type` captures the rest of the list. If the type is a `Vec`, it captures every remaining argument,
+///   whatever the list ends in, since neither consensus nor puzzles check that a list of arguments ends in nil. The
+///   ending isn't kept.
 /// - `field?: Type` is optional and uses the type's default when missing.
 ///
 /// Doc comments (and any other outer attributes) on the enum, on each entry, and on each field are
