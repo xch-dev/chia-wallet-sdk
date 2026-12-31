@@ -13,6 +13,10 @@ pub enum ClientError {
     #[error("TLS method is not supported")]
     UnsupportedTls,
 
+    /// The message exceeds the size budget even at the start of a period.
+    #[error("Message too large for the peer rate limits")]
+    MessageTooLarge,
+
     /// A message couldn't be serialized or deserialized.
     #[error("Streamable error: {0}")]
     Streamable(#[from] chia_traits::Error),

@@ -92,7 +92,8 @@ impl Default for PeerOptions {
 /// background task stops processing messages, including responses, until there's room.
 ///
 /// Outgoing messages are rate limited according to [`PeerOptions::rate_limit_factor`]. If a
-/// message would exceed the limits, sending it waits until the next rate limit period.
+/// message would exceed the remaining budget, sending waits for a new period. A message
+/// too large even for an empty period returns [`ClientError::MessageTooLarge`].
 ///
 /// Requests don't have a timeout, so wrap them in [`tokio::time::timeout`] if needed. It's fine to
 /// stop waiting for a request, since a reply that arrives afterwards is discarded.
@@ -408,14 +409,28 @@ impl Peer {
     where
         T: Streamable + ChiaProtocolMessage,
     {
-        self.send_raw(Message {
+        self.send_raw(self.outbound_message(body).await?).await
+    }
+
+    async fn outbound_message<T: Streamable + ChiaProtocolMessage>(
+        &self,
+        body: T,
+    ) -> Result<Message, ClientError> {
+        let message = Message {
             msg_type: T::msg_type(),
             id: None,
             data: body.to_bytes()?.into(),
-        })
-        .await?;
-
-        Ok(())
+        };
+        if self
+            .0
+            .outbound_rate_limiter
+            .lock()
+            .await
+            .exceeds_size_limits(&message)
+        {
+            return Err(ClientError::MessageTooLarge);
+        }
+        Ok(message)
     }
 
     /// Sends a request to the peer and waits for a response of type `T` or a rejection of
@@ -467,11 +482,7 @@ impl Peer {
     where
         T: Streamable + ChiaProtocolMessage,
     {
-        let mut message = Message {
-            msg_type: T::msg_type(),
-            id: None,
-            data: body.to_bytes()?.into(),
-        };
+        let mut message = self.outbound_message(body).await?;
 
         // Waiting for the rate limit comes after this, so that requests which had to wait for an id
         // aren't all sent at once.
@@ -702,6 +713,59 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn oversized_messages_fail_on_both_paths() -> anyhow::Result<()> {
+        let (peer, _, _node) = connect(PeerOptions::default()).await?;
+        let mut limits = V2_RATE_LIMITS.clone();
+        let limit = limits
+            .tx
+            .get_mut(&ProtocolMessageTypes::RequestChildren)
+            .unwrap();
+        limit.max_size = 31.0;
+        *peer.0.outbound_rate_limiter.lock().await = RateLimiter::new(false, 60, 1.0, limits);
+        let body = RequestChildren::new(coin_id(1));
+        assert!(matches!(
+            timeout(Duration::from_secs(2), peer.send(body.clone())).await?,
+            Err(ClientError::MessageTooLarge)
+        ));
+        assert!(matches!(
+            timeout(Duration::from_secs(2), peer.request_raw(body)).await?,
+            Err(ClientError::MessageTooLarge)
+        ));
+        assert_eq!(peer.0.requests.len().await, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn temporary_limit_is_retried() -> anyhow::Result<()> {
+        let (peer, _, mut node) = connect(PeerOptions::default()).await?;
+        let fresh = || {
+            let mut limits = V2_RATE_LIMITS.clone();
+            limits
+                .tx
+                .get_mut(&ProtocolMessageTypes::RequestChildren)
+                .unwrap()
+                .frequency = 1.0;
+            RateLimiter::new(false, u64::MAX, 1.0, limits)
+        };
+        *peer.0.outbound_rate_limiter.lock().await = fresh();
+        let first = request(&peer, coin_id(1));
+        let id = node.receive(coin_id(1)).await?;
+        node.reply(id, coin_id(1)).await?;
+        assert_reply(first, coin_id(1)).await?;
+
+        let pending = request(&peer, coin_id(2));
+        assert!(
+            timeout(Duration::from_millis(100), node.receive(coin_id(2)))
+                .await
+                .is_err()
+        );
+        *peer.0.outbound_rate_limiter.lock().await = fresh();
+        let id = timeout(Duration::from_secs(3), node.receive(coin_id(2))).await??;
+        node.reply(id, coin_id(2)).await?;
+        assert_reply(pending, coin_id(2)).await
+    }
+
     /// Makes a request that can't be sent yet, and stops waiting for it.
     async fn drop_unsent(peer: &Peer) {
         let request = peer.request_raw(RequestChildren::new(coin_id(1)));
@@ -712,7 +776,7 @@ mod tests {
     async fn test_request_dropped_before_sending_does_not_reserve_id() -> anyhow::Result<()> {
         // Nothing can be sent with these limits.
         let options = PeerOptions {
-            rate_limit_factor: 0.0,
+            rate_limit_factor: 0.0001,
             ..PeerOptions::default()
         };
         let (peer, _receiver, _node) = connect(options).await?;
