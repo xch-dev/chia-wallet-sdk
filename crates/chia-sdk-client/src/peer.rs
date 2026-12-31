@@ -619,7 +619,7 @@ async fn handle_inbound_messages(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use chia_protocol::ProtocolMessageTypes;
     use tokio::{net::TcpListener, time::timeout};
     use tokio_tungstenite::{accept_async, connect_async};
@@ -628,7 +628,7 @@ mod tests {
     use crate::request_map::MAX_REQUESTS;
 
     /// The full node's side of a connection, which answers requests when it's told to.
-    struct Node(WebSocketStream<TcpStream>);
+    pub(crate) struct Node(WebSocketStream<TcpStream>);
 
     impl Node {
         /// Waits for the request with the given coin id, and returns its request id.
@@ -655,7 +655,7 @@ mod tests {
         }
     }
 
-    async fn connect(
+    pub(crate) async fn connect(
         options: PeerOptions,
     ) -> anyhow::Result<(Peer, mpsc::Receiver<Message>, Node)> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -795,12 +795,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_close_fails_pending_and_new_requests() -> anyhow::Result<()> {
+        let (peer, mut receiver, mut node) = connect(PeerOptions::default()).await?;
+        let waiting = request(&peer, coin_id(1));
+        node.receive(coin_id(1)).await?;
+        peer.clone().close().await?;
+        assert!(matches!(
+            timeout(Duration::from_secs(2), waiting).await??,
+            Err(ClientError::ConnectionClosed)
+        ));
+        assert_disconnected(&mut receiver).await?;
+        let result = peer.request_raw(RequestChildren::new(coin_id(2))).await;
+        assert!(matches!(result, Err(ClientError::ConnectionClosed)));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_request_that_fails_to_send_does_not_reserve_id() -> anyhow::Result<()> {
         let (peer, _receiver, _node) = connect(PeerOptions::default()).await?;
-        peer.close().await?;
-
+        peer.0.sink.lock().await.as_mut().unwrap().close().await?;
         let result = peer.request_raw(RequestChildren::new(coin_id(1))).await;
-        assert!(matches!(result, Err(ClientError::ConnectionClosed)));
+        assert!(matches!(result, Err(ClientError::WebSocket(..))));
         assert_eq!(peer.0.requests.len().await, 0);
         Ok(())
     }
