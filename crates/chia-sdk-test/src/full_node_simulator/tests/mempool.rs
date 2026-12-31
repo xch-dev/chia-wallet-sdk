@@ -364,6 +364,7 @@ fn farm_block_includes_transaction_accepted_without_mempool_mode() -> anyhow::Re
 
     // Blocks are validated without mempool rules, so the transaction is still included.
     sim.set_mempool_mode(true);
+    sim.reorg_blocks(0, 0);
     sim.farm_block(1);
     assert_eq!(
         sim.get_blockchain_state()

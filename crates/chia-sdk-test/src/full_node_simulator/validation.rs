@@ -46,14 +46,7 @@ impl FullNodeSimulator {
         self.validate_bundle_with_overlay(spend_bundle, Some(overlay), false)
     }
 
-    pub(super) fn validate_submission(
-        &self,
-        spend_bundle: SpendBundle,
-    ) -> Result<ValidatedBundle, SimulatorError> {
-        self.validate_bundle_with_overlay(spend_bundle, None, self.mempool_mode)
-    }
-
-    fn validate_bundle_with_overlay(
+    pub(super) fn validate_bundle_with_overlay(
         &self,
         spend_bundle: SpendBundle,
         overlay: Option<&ValidationOverlay>,

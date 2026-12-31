@@ -193,7 +193,15 @@ impl FullNodeSimulator {
 
     pub(super) fn normalize_and_insert(
         &mut self,
+        spend_bundle: SpendBundle,
+    ) -> Result<(), SimulatorError> {
+        self.normalize_with_policy(spend_bundle, self.mempool_mode)
+    }
+
+    pub(super) fn normalize_with_policy(
+        &mut self,
         mut spend_bundle: SpendBundle,
+        mempool_mode: bool,
     ) -> Result<(), SimulatorError> {
         let mut progress = NormalizationProgress::default();
         let mut cycle_error = ErrorCode::DoubleSpend;
@@ -215,7 +223,7 @@ impl FullNodeSimulator {
                 continue;
             }
 
-            let validated = self.validate_submission(spend_bundle)?;
+            let validated = self.validate_bundle_with_overlay(spend_bundle, None, mempool_mode)?;
             if self.mempool_rejects(&validated) {
                 match self.fast_forward_mempool_spends(&validated) {
                     FastForwardResult::Rewritten(rewritten) => {
