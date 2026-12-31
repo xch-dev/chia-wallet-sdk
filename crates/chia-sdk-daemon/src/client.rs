@@ -122,7 +122,8 @@ mod inner {
     struct DaemonClientInner {
         base_url: String,
         origin: String,
-        sink: Mutex<Option<Sink>>,
+        writer: Mutex<()>,
+        sink: std::sync::Mutex<Option<Sink>>,
         pending: Arc<Pending>,
         event_tx: broadcast::Sender<DaemonEvent>,
         timeout: Duration,
@@ -192,7 +193,8 @@ mod inner {
             let inner = Arc::new(DaemonClientInner {
                 base_url: url.to_string(),
                 origin,
-                sink: Mutex::new(Some(sink)),
+                writer: Mutex::new(()),
+                sink: std::sync::Mutex::new(Some(sink)),
                 pending,
                 event_tx,
                 timeout,
@@ -210,12 +212,7 @@ mod inner {
                 inner.clone(),
                 Arc::new(Reader(tokio::spawn(Self::read(inner, stream)))),
             );
-            // Hold the subscriptions lock until the origin is tracked for reconnect.
-            {
-                let mut subs = client.0.subscriptions.lock().await;
-                client.register_service(&client.0.origin).await?;
-                subs.push(client.0.origin.clone());
-            }
+            client.subscribe(&client.0.origin).await?;
 
             Ok(client)
         }
@@ -262,20 +259,38 @@ mod inner {
             };
 
             let msg = serde_json::to_string(&request)?;
-            let mut sink = self.0.sink.lock().await;
-            self.write(&mut sink, msg).await
+            let permit = self.0.writer.lock().await;
+            self.write(&permit, msg).await
         }
 
-        async fn write(&self, sink: &mut Option<Sink>, msg: String) -> Result<(), DaemonError> {
+        // Serialize writes, but hold the socket lock for only one poll at a
+        // time. Shutdown can then take the socket even if the caller stops
+        // polling a backpressured send while retaining its future.
+        async fn write(
+            &self,
+            _permit: &tokio::sync::MutexGuard<'_, ()>,
+            msg: String,
+        ) -> Result<(), DaemonError> {
             let mut connected = self.0.connected.subscribe();
             if !self.is_usable() {
                 return Err(DaemonError::ConnectionClosed);
             }
-            let writer = sink.as_mut().ok_or(DaemonError::ConnectionClosed)?;
+            let mut frame = Some(tungstenite::Message::Text(msg.into()));
+            let send = std::future::poll_fn(|cx| {
+                let mut socket = self.0.sink.lock().unwrap();
+                let sink = socket.as_mut().ok_or(DaemonError::ConnectionClosed)?;
+                if frame.is_some() {
+                    std::task::ready!(sink.poll_ready_unpin(cx))
+                        .map_err(|_| DaemonError::SendFailed)?;
+                    sink.start_send_unpin(frame.take().unwrap())
+                        .map_err(|_| DaemonError::SendFailed)?;
+                }
+                sink.poll_flush_unpin(cx)
+                    .map_err(|_| DaemonError::SendFailed)
+            });
             tokio::select! {
                 _ = connected.changed() => Err(DaemonError::ReceiveFailed),
-                result = writer.send(tungstenite::Message::Text(msg.into())) =>
-                    result.map_err(|_| DaemonError::SendFailed),
+                result = send => result,
             }
         }
 
@@ -348,7 +363,7 @@ mod inner {
             };
 
             let msg = serde_json::to_string(&request)?;
-            let mut sink = self.0.sink.lock().await;
+            let permit = self.0.writer.lock().await;
             let (tx, rx) = oneshot::channel();
             {
                 // Serialize insertion with the disconnect drain. Holding the sink
@@ -363,8 +378,8 @@ mod inner {
                 pending: &self.0.pending,
                 id: request.request_id,
             };
-            self.write(&mut sink, msg).await?;
-            drop(sink);
+            self.write(&permit, msg).await?;
+            drop(permit);
 
             let value = tokio::time::timeout(self.0.timeout, rx)
                 .await
@@ -406,7 +421,7 @@ mod inner {
             // Flush a local close or tungstenite's queued reply, then drop both
             // halves even when the peer never responds.
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
-                let sink = inner.sink.lock().await.take();
+                let sink = inner.sink.lock().unwrap().take();
                 if let Some(mut sink) = sink {
                     sink.close().await.ok();
                 }
@@ -458,7 +473,7 @@ mod inner {
                         let subs = inner.subscriptions.lock().await.clone();
 
                         {
-                            let mut sink = inner.sink.lock().await;
+                            let _permit = inner.writer.lock().await;
 
                             // Re-register all subscriptions (origin is first in the vec)
                             for service in &subs {
@@ -479,7 +494,7 @@ mod inner {
                                 }
                             }
 
-                            *sink = Some(new_sink);
+                            *inner.sink.lock().unwrap() = Some(new_sink);
 
                             // Serialize notification with close().
                             let closing = inner.closing.borrow();
@@ -584,11 +599,28 @@ mod inner {
         }
 
         #[tokio::test]
+        async fn shutdown_does_not_need_the_writer_permit() {
+            let (client, mut server) = connect().await;
+            let permit = client.0.writer.lock().await;
+            tokio::time::timeout(Duration::from_secs(3), client.close())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(client.0.sink.lock().unwrap().is_none());
+            drop(permit);
+            assert!(matches!(
+                server.next().await,
+                Some(Ok(tungstenite::Message::Close(_)))
+            ));
+            assert!(!client.is_usable());
+        }
+
+        #[tokio::test]
         async fn queued_request_cannot_miss_disconnect_drain() {
             let (client, server) = connect().await;
             client.set_max_reconnect_attempts(Some(0));
             let mut disconnect = client.on_disconnect();
-            let sink = client.0.sink.lock().await;
+            let sink = client.0.writer.lock().await;
             let request = client.get_network_info();
             tokio::pin!(request);
             assert!(futures_util::poll!(&mut request).is_pending());
@@ -622,16 +654,9 @@ mod inner {
             assert!(client.0.pending.lock().unwrap().is_empty());
 
             // Close only the writer so the reader hasn't marked the client disconnected.
-            client
-                .0
-                .sink
-                .lock()
-                .await
-                .as_mut()
-                .unwrap()
-                .close()
-                .await
-                .unwrap();
+            let mut sink = client.0.sink.lock().unwrap().take().unwrap();
+            sink.close().await.unwrap();
+            *client.0.sink.lock().unwrap() = Some(sink);
             assert!(matches!(
                 client.get_network_info().await,
                 Err(DaemonError::SendFailed)
