@@ -68,6 +68,13 @@ pub enum ClientError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// The configured queue capacity is zero or exceeds Tokio's permit limit.
+    #[error(
+        "Notification capacity must be between 1 and {}",
+        tokio::sync::Semaphore::MAX_PERMITS
+    )]
+    InvalidNotificationCapacity,
+
     /// The peer did not respond within the configured time after sending.
     #[error("Timed out waiting for a peer response")]
     RequestTimeout,

@@ -58,6 +58,7 @@ pub struct PeerOptions {
     pub mempool_updates: bool,
     pub request_timeout_secs: u32,
     pub handshake_timeout_secs: u32,
+    pub notification_capacity: u32,
 }
 
 impl PeerOptions {
@@ -69,6 +70,7 @@ impl PeerOptions {
 impl From<SdkPeerOptions> for PeerOptions {
     fn from(options: SdkPeerOptions) -> Self {
         Self {
+            notification_capacity: options.notification_capacity.try_into().unwrap_or(u32::MAX),
             request_timeout_secs: options
                 .request_timeout
                 .as_secs()
@@ -88,6 +90,7 @@ impl From<SdkPeerOptions> for PeerOptions {
 impl From<PeerOptions> for SdkPeerOptions {
     fn from(options: PeerOptions) -> Self {
         Self {
+            notification_capacity: options.notification_capacity as usize,
             request_timeout: Duration::from_secs(options.request_timeout_secs.into()),
             handshake_timeout: Duration::from_secs(options.handshake_timeout_secs.into()),
             rate_limit_factor: options.rate_limit_factor,
@@ -374,6 +377,7 @@ mod tests {
         assert!(!options.mempool_updates);
 
         let options = SdkPeerOptions::from(PeerOptions {
+            notification_capacity: 19,
             request_timeout_secs: 12,
             handshake_timeout_secs: 8,
             rate_limit_factor: 0.9,
@@ -381,6 +385,7 @@ mod tests {
         });
         assert_eq!(options.request_timeout, Duration::from_secs(12));
         assert_eq!(options.handshake_timeout, Duration::from_secs(8));
+        assert_eq!(options.notification_capacity, 19);
         assert!(options.mempool_updates);
         assert!((options.rate_limit_factor - 0.9).abs() < f64::EPSILON);
     }

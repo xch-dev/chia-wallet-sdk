@@ -2238,6 +2238,7 @@ class PeerOptions:
     mempool_updates: bool
     request_timeout_secs: int
     handshake_timeout_secs: int
+    notification_capacity: int
     def __init__(self) -> PeerOptions: ...
 class Peer:
     def clone(self) -> Peer: ...

@@ -3534,6 +3534,8 @@ export declare class PeerOptions {
   set requestTimeoutSecs(value: number)
   get handshakeTimeoutSecs(): number
   set handshakeTimeoutSecs(value: number)
+  get notificationCapacity(): number
+  set notificationCapacity(value: number)
 }
 
 export declare class PeerSimulator {
